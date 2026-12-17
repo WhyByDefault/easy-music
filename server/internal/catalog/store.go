@@ -16,6 +16,9 @@ import (
 //go:embed sql/001_init.up.sql
 var schema string
 
+//go:embed sql/002_events.up.sql
+var eventsSchema string
+
 const applicationID = 1162694704
 
 // Open 仅在显式新建的隔离文件初始化。重启时禁止自动修改旧库结构。
@@ -59,7 +62,7 @@ func prepare(ctx context.Context, db *sql.DB, mode string) error {
 	if mode == "open" {
 		var app, version int
 		if db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app) != nil || app != applicationID ||
-			db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || version != 1 {
+			db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || version != 2 {
 			return errors.New("实验库版本不符")
 		}
 	}
@@ -75,7 +78,7 @@ func prepare(ctx context.Context, db *sql.DB, mode string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, schema); err != nil {
+	if _, err = tx.ExecContext(ctx, schema+eventsSchema); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -124,4 +127,15 @@ func (a api) publishSnapshot(ctx context.Context) (any, error) {
 		return nil, conflict
 	}
 	return map[string]bool{"saved": true}, err
+}
+
+// 同一实例只让一个短写事务进入 SQLite。等候者可以取消，分页读继续使用连接池。
+func (a api) write(ctx context.Context, fn func() (any, error)) (any, error) {
+	select {
+	case a.writer <- struct{}{}:
+		defer func() { <-a.writer }()
+		return fn()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }

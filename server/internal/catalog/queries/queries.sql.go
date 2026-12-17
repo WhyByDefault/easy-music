@@ -56,7 +56,7 @@ func (q *Queries) ListTracks(ctx context.Context, arg ListTracksParams) ([]Track
 }
 
 const removeTrack = `-- name: RemoveTrack :execrows
-DELETE FROM tracks WHERE id = ?
+DELETE FROM tracks WHERE id = ? AND NOT EXISTS (SELECT 1 FROM play_events WHERE track_id = tracks.id)
 `
 
 func (q *Queries) RemoveTrack(ctx context.Context, id int64) (int64, error) {

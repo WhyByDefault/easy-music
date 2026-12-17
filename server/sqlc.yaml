@@ -1,7 +1,7 @@
 version: "2"
 sql:
   - engine: sqlite
-    schema: internal/catalog/sql/001_init.up.sql
+    schema: internal/catalog/sql
     queries: internal/catalog/sql/queries.sql
     gen:
       go:

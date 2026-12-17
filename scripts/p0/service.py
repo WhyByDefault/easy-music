@@ -10,8 +10,8 @@ import time
 BINARY = Path(os.environ.get("P0_BINARY", "server/bin/p0")).resolve()
 
 
-def request(port, method, path, data=None, status=200, member="demo"):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+def request(port, method, path, data=None, status=200, member="demo", connection=None):
+    conn = connection or http.client.HTTPConnection("127.0.0.1", port, timeout=15)
     try:
         body = json.dumps(data, ensure_ascii=False).encode() if data is not None else None
         headers = {"Content-Type": "application/json"}
@@ -31,7 +31,8 @@ def request(port, method, path, data=None, status=200, member="demo"):
                 raise AssertionError(result)
         return result
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
 
 
 class Service:

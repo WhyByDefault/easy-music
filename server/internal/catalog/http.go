@@ -16,11 +16,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/yongchangsong/easy-music/server/internal/catalog/queries"
+	"github.com/yongchangsong/easy-music/server/internal/history"
 )
 
 type api struct {
 	db       *sql.DB
 	snapshot string
+	writer   chan struct{}
 }
 
 type problem struct {
@@ -48,7 +50,9 @@ func (fn endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var result any
 	var err error
-	if r.Header.Get("X-P0-Member") != "demo" {
+	member := r.Header.Get("X-P0-Member")
+	peerAllowed := r.Pattern == "GET /v1/events" || r.Pattern == "POST /v1/events" || r.Pattern == "GET /v1/tracks"
+	if member != "demo" && !(member == "peer" && peerAllowed) {
 		err = problem{401, "unauthorized", "需要实验成员身份"}
 	} else {
 		r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
@@ -66,7 +70,9 @@ func (fn endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func Register(mux *http.ServeMux, db *sql.DB, dir string) {
-	a := api{db, filepath.Join(dir, "snapshot.db")}
+	a := api{db, filepath.Join(dir, "snapshot.db"), make(chan struct{}, 1)}
+	mux.Handle("GET /v1/events", endpoint(a.events))
+	mux.Handle("POST /v1/events", endpoint(a.events))
 	mux.Handle("GET /v1/tracks", endpoint(a.list))
 	mux.Handle("POST /v1/tracks", endpoint(a.add))
 	mux.Handle("PUT /v1/tracks/{id}", endpoint(a.change))
@@ -89,7 +95,7 @@ func (a api) add(r *http.Request) (any, error) {
 	if !decode(r, &rows) || len(rows) < 1 || len(rows) > 1000 {
 		return nil, invalid
 	}
-	return a.insertTracks(r.Context(), rows)
+	return a.write(r.Context(), func() (any, error) { return a.insertTracks(r.Context(), rows) })
 }
 
 func (a api) change(r *http.Request) (any, error) {
@@ -97,27 +103,38 @@ func (a api) change(r *http.Request) (any, error) {
 	if err != nil || id < 1 {
 		return nil, invalid
 	}
-	q := queries.New(a.db)
-	var n int64
-	var out any
-	if r.Method == "DELETE" {
-		n, err = q.RemoveTrack(r.Context(), id)
-		out = map[string]bool{"deleted": true}
-	} else {
-		var body struct{ Title string }
-		if !decode(r, &body) || !validTitle(body.Title) {
-			return nil, invalid
+	var body struct{ Title string }
+	if r.Method == "PUT" && (!decode(r, &body) || !validTitle(body.Title)) {
+		return nil, invalid
+	}
+	return a.write(r.Context(), func() (any, error) {
+		q := queries.New(a.db)
+		var n int64
+		var out any
+		if r.Method == "DELETE" {
+			n, err = q.RemoveTrack(r.Context(), id)
+			out = map[string]bool{"deleted": true}
+		} else {
+			n, err = q.RenameTrack(r.Context(), queries.RenameTrackParams{Title: body.Title, ID: id})
+			out = queries.Track{ID: id, Title: body.Title}
 		}
-		n, err = q.RenameTrack(r.Context(), queries.RenameTrackParams{Title: body.Title, ID: id})
-		out = queries.Track{ID: id, Title: body.Title}
-	}
-	if err != nil {
-		return nil, err
-	}
-	if n == 0 {
-		return nil, missing
-	}
-	return out, nil
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 && r.Method == "DELETE" {
+			var exists bool
+			if err = a.db.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM tracks WHERE id=?)", id).Scan(&exists); err != nil {
+				return nil, err
+			}
+			if exists {
+				return nil, conflict
+			}
+		}
+		if n == 0 {
+			return nil, missing
+		}
+		return out, nil
+	})
 }
 
 func page(r *http.Request) (url.Values, int64, int64, error) {
@@ -195,4 +212,30 @@ func (a api) save(r *http.Request) (any, error) {
 		return nil, invalid
 	}
 	return a.publishSnapshot(r.Context())
+}
+
+func (a api) events(r *http.Request) (any, error) {
+	member := r.Header.Get("X-P0-Member")
+	if r.Method == "POST" {
+		var batch []history.Event
+		if !decode(r, &batch) {
+			return nil, invalid
+		}
+		return a.write(r.Context(), func() (any, error) {
+			err := history.Record(r.Context(), a.db, member, batch)
+			switch err {
+			case history.ErrInvalid:
+				return nil, invalid
+			case history.ErrConflict:
+				return nil, problem{409, "event_conflict", "事件载荷冲突"}
+			}
+			return map[string]int{"accepted": len(batch)}, err
+		})
+	}
+	_, limit, offset, err := page(r)
+	if err != nil {
+		return nil, err
+	}
+	items, err := history.List(r.Context(), a.db, member, limit, offset)
+	return map[string]any{"items": items}, err
 }

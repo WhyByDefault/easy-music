@@ -7,7 +7,7 @@ FROM json_each(CAST(sqlc.arg(batch) AS TEXT));
 UPDATE tracks SET title = ? WHERE id = ?;
 
 -- name: RemoveTrack :execrows
-DELETE FROM tracks WHERE id = ?;
+DELETE FROM tracks WHERE id = ? AND NOT EXISTS (SELECT 1 FROM play_events WHERE track_id = tracks.id);
 
 -- name: ListTracks :many
 SELECT id, title FROM tracks ORDER BY id LIMIT ? OFFSET ?;
