@@ -2,7 +2,20 @@
 
 [阶段规格](../../specs/p0.md) · [性能实验](../../specs/benchmark.md) · [任务状态规则](../../agents/issue-tracker.md)
 
-每张票描述一条能独立展示的行为。`ready-for-agent` 表示规格可以交给开发者，开始前仍须检查前置票。按初始依赖，**起点为 P0-01**。下表保存立项基线，实际进度和阻塞状态见 [GitHub Issues](https://github.com/yongchangsong/easy-music/issues?q=is%3Aissue%20milestone%3AP0)。
+执行进度见 [P0 里程碑](https://github.com/yongchangsong/easy-music/milestone/1)。从 [P0-01 · #1](https://github.com/yongchangsong/easy-music/issues/1) 开始。`ready-for-agent` 表示规格完整，开工前还需确认 GitHub 上的直接前置任务已全部关闭。
+
+## GitHub Issues
+
+| 工作方向 | 任务链接 |
+| --- | --- |
+| 基础与存储 | [P0-01 启动 · #1](https://github.com/yongchangsong/easy-music/issues/1)　·　[P0-02 驱动对比 · #2](https://github.com/yongchangsong/easy-music/issues/2)　·　[P0-03 并发恢复 · #3](https://github.com/yongchangsong/easy-music/issues/3) |
+| 曲库与导入 | [P0-04 检索 · #4](https://github.com/yongchangsong/easy-music/issues/4)　·　[P0-05 扫描 · #5](https://github.com/yongchangsong/easy-music/issues/5)　·　[P0-08 AudioRelay · #8](https://github.com/yongchangsong/easy-music/issues/8) |
+| 播放与分发 | [P0-06 直传 · #6](https://github.com/yongchangsong/easy-music/issues/6)　·　[P0-07 转码 · #7](https://github.com/yongchangsong/easy-music/issues/7)　·　[P0-10 双架构分发 · #10](https://github.com/yongchangsong/easy-music/issues/10) |
+| 契约与验收 | [P0-09 跨端契约 · #9](https://github.com/yongchangsong/easy-music/issues/9)　·　[P0-11 性能对照 · #11](https://github.com/yongchangsong/easy-music/issues/11)　·　[P0-12 进入 P1 的条件 · #12](https://github.com/yongchangsong/easy-music/issues/12) |
+
+## 立项基线
+
+下表链接到仓库内的原始任务卡，前置列使用 P0 任务编号。
 
 | 任务 | 可演示成果 | 直接前置 | 验收 |
 | --- | --- | --- | --- |
