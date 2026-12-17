@@ -1,0 +1,29 @@
+# EasyMusic
+
+[English](README.md) · **简体中文** · [路线图](docs/product/roadmap.md) · [参与贡献](CONTRIBUTING.zh-CN.md)
+
+EasyMusic 是给个人、家庭和小型朋友圈使用的自托管音乐项目。一台服务器管理一份共享曲库，每位用户都有自己的收藏、歌单和听歌记录。
+
+> **当前处于立项阶段。** 仓库包含 Go 重建方案和验证计划，尚无可运行服务、Android 安装包或容器镜像。下一步是 [P0 技术验证](docs/specs/p0.md)。
+
+## 产品规划
+
+- **单服务部署。** Go 服务内嵌 Web 管理后台，SQLite 保存业务数据，镜像包含 FFmpeg 和 ffprobe。音乐可以留在 NAS。
+- **原生听歌。** 首先支持 Android 的后台播放、同步歌词、离线下载和账号切换，后续扩展 iOS、macOS 和 Windows。
+- **自主运行。** 管理员创建用户。局域网听歌无需官方账号，默认关闭遥测。
+- **可选导入。** 纯文本歌单在本地匹配。独立配置 AudioRelay 后可使用外部搜索、歌单链接解析和音乐导入。
+
+## 从哪里开始
+
+| 目标 | 入口 |
+| --- | --- |
+| 了解产品与交付计划 | [文档导航](docs/README.md) · [产品需求](docs/product/requirements.md) |
+| 准备部署环境 | [存储与部署规划](deploy/README.zh-CN.md) |
+| 从旧 Java 版带回音乐 | [迁移计划](docs/guides/migration.zh-CN.md) · [功能对照](docs/product/feature-matrix.md) |
+| 理解技术取舍 | [总体架构](docs/architecture/overview.md) · [架构决策](docs/adr/README.md) |
+| 认领验证工作 | [P0 任务清单](docs/tasks/p0/README.md) |
+| 私下报告安全问题 | [安全反馈](SECURITY.md) |
+
+工程规格使用简体中文，面向用户的说明提供中英文版本。在仓库根目录运行 `./scripts/check.sh`，需要 Git 和 Python 3.9+。当前只检查项目文档和任务依赖，应用测试随实现加入。
+
+[Apache License 2.0](LICENSE) · [第三方材料](THIRD_PARTY.md)

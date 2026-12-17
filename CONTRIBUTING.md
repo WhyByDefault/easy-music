@@ -1,0 +1,14 @@
+# Contributing to EasyMusic
+
+[简体中文](CONTRIBUTING.zh-CN.md)
+
+The most useful early contributions are reproducible experiments, small test fixtures and reviews of the [P0 plan](docs/specs/p0.md). The [task list](docs/tasks/p0/README.md) records dependencies. A planned ticket does not imply that a feature ships today.
+
+1. Check [project terms](GLOSSARY.md) and the relevant specification. For a behavior change, describe the expected outcome and a failure case first.
+2. Use a short branch from `main`. Keep one independently testable change per pull request. Update the contract before changing an API consumer.
+3. Run `./scripts/check.sh` from the repository root with Git and Python 3.9+. Include any relevant tests and the conditions you could not verify. Application build instructions will be added once the toolchains are selected.
+4. Update both editions of user-facing documentation. Include screenshots for UI changes and comparable measurements for performance claims.
+
+Prefer existing dependencies. Discuss new ones, their license and maintenance cost before introducing them. Use generated audio and invented metadata. Do not submit real libraries, private configuration, signing keys, unlicensed assets or third-party platform extraction code. Credit reused work as described in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+For suspected vulnerabilities, follow [SECURITY.md](SECURITY.md) privately.
