@@ -2,7 +2,7 @@
 
 [阶段规格](../../specs/p0.md) · [性能实验](../../specs/benchmark.md) · [任务状态规则](../../agents/issue-tracker.md)
 
-执行进度见 [P0 里程碑](https://github.com/yongchangsong/easy-music/milestone/1)。从 [P0-01 · #1](https://github.com/yongchangsong/easy-music/issues/1) 开始。`ready-for-agent` 表示规格完整，开工前还需确认 GitHub 上的直接前置任务已全部关闭。
+执行进度见 [P0 里程碑](https://github.com/yongchangsong/easy-music/milestone/1)。实测命令与结果见[工程入口](../../development/README.md)。`ready-for-agent` 表示规格完整，开工前还需确认 GitHub 上的直接前置任务已全部关闭。
 
 ## GitHub Issues
 

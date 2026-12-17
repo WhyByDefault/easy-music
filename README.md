@@ -4,7 +4,7 @@
 
 EasyMusic is a self-hosted music project for households and small groups. Point a server at your music, share one catalog, and let each listener keep their own favorites, playlists and listening history.
 
-> **Planning stage.** This repository contains the design and validation plan for the Go rewrite. There is no runnable music server, Android build or published container here yet. The next milestone is [P0](docs/specs/p0.md).
+> **[P0 experiments](docs/specs/p0.md) in progress.** The loopback prototype is for synthetic data only. Music playback, Android builds and a published container are still planned.
 
 ## What we are building
 
@@ -25,6 +25,6 @@ EasyMusic is a self-hosted music project for households and small groups. Point 
 
 Engineering specifications are currently in Simplified Chinese. The public guides are available in both languages.
 
-Run `./scripts/check.sh` from the repository root with Git and Python 3.9+. This checks project documents and task dependencies. It does not run application tests.
+Run `./scripts/check.sh` from the repository root with Git, Python 3.9+ and Go 1.26.12. It checks documents, builds the prototype and tests real HTTP requests. Start it with `server/bin/p0 -data "$(mktemp -d)"` and check `curl http://127.0.0.1:8080/v1/health`. Stop with Ctrl+C.
 
 [Apache License 2.0](LICENSE) · [Third-party materials](THIRD_PARTY.md)
