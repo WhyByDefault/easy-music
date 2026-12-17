@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -36,6 +37,23 @@ func writable(dir string) bool {
 	}
 	err = f.Close()
 	return os.Remove(f.Name()) == nil && err == nil
+}
+
+func separate(data, source string) bool {
+	a, err := filepath.EvalSymlinks(data)
+	if err != nil {
+		return false
+	}
+	b, err := filepath.EvalSymlinks(source)
+	if err != nil {
+		return false
+	}
+	a, err = filepath.Abs(a)
+	if err != nil {
+		return false
+	}
+	b, err = filepath.Abs(b)
+	return err == nil && !strings.HasPrefix(a+"/", b+"/") && !strings.HasPrefix(b+"/", a+"/") && a != "/" && b != "/"
 }
 
 func run() error {
@@ -67,6 +85,9 @@ func run() error {
 	if *data == "" {
 		return errors.New("必须指定 -data")
 	}
+	if *legacy != "" && !separate(*data, *legacy) {
+		return errors.New("来源与数据目录须存在且相互独立")
+	}
 	if !writable(*data) {
 		return errors.New("-data 目录不存在或不可写")
 	}
@@ -92,10 +113,7 @@ func run() error {
 			return errors.New("实验库启动失败，请检查 -store、文件及版本")
 		}
 		defer db.Close()
-		catalog.Register(mux, db, *data)
-		if *legacy != "" {
-			catalog.RegisterLegacy(mux, db, *legacy)
-		}
+		catalog.Register(mux, db, *data, *legacy)
 	}
 	if *sample {
 		audio, err := streaming.NewSample(*data)

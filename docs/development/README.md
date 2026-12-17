@@ -55,7 +55,7 @@ port=50885 ready_ms=5.632
 
 ## V03 · 并发与中断
 
-运行 `./scripts/check.sh` 或构建后运行 `GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p0 -p test_history.py -v`。默认 pure，指定 `P0_BINARY=server/bin/p0-cgo` 对照。[事件契约](../../api/openapi/storage.md) · [并发计划](../../scripts/p0/test_history.py)。仅在新临时库执行。启动版本 2，不自动迁移版本 1。
+运行 `./scripts/check.sh` 或构建后运行 `GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p0 -p test_history.py -v`。默认 pure，指定 `P0_BINARY=server/bin/p0-cgo` 对照。[事件契约](../../api/openapi/storage.md) · [并发计划](../../scripts/p0/test_history.py)。仅在新临时库执行。该轮历史基线为版本 2，不自动迁移版本 1。
 
 按 V01 本机条件，种子 20261218，预置 200 首。同一批事件经 6 线程重复提交 12 次，按成员去重，不同载荷 409，无效 ID 或未知曲目整批回滚，互不串号。每阶段用独立长连接并发循环读取前 10 页共 100 次，每页 20 首，同时提交 100 个单事件。第二阶段增加 20 批、每批 100 首的模拟扫描。计时含 HTTP 和等待。下表为 pure 前三轮，单位毫秒，WAL 为中断请求发送前字节数。
 
@@ -73,7 +73,7 @@ port=50885 ready_ms=5.632
 
 ## V04 · 中文、拼音与歌词检索
 
-[复现步骤和 10 万条实验](search.md) · [检索契约](../../api/openapi/storage.md)。使用 v3 新建隔离库，不迁移旧版实验数据。日常检查用小样本同时验证纯 Go 和 CGO。
+[复现步骤和 10 万条实验](search.md) · [检索契约](../../api/openapi/storage.md)。当时使用 v3 新建隔离库，不迁移旧版实验数据。日常检查用小样本同时验证纯 Go 和 CGO。
 
 ## V05 · 模拟旧目录
 

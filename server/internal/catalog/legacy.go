@@ -4,22 +4,26 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"sync"
+	"syscall"
 )
 
 type legacy struct {
-	db              *sql.DB
-	dir             string
-	mu              sync.Mutex
-	cancel          context.CancelFunc
-	token, manifest string
+	api
+	dir                     string
+	mu                      sync.Mutex
+	cancel                  context.CancelFunc
+	token, manifest, source string
 }
 
-func RegisterLegacy(mux *http.ServeMux, db *sql.DB, dir string) {
-	l := &legacy{db: db, dir: dir}
+func (a api) registerLegacy(mux *http.ServeMux, dir string) {
+	l := &legacy{api: a, dir: dir}
 	mux.Handle("POST /v1/legacy/{action}", endpoint(l.run))
 	mux.Handle("GET /v1/legacy/tracks", endpoint(l.list))
 	mux.Handle("POST /v1/legacy/tracks/{id}/delist", endpoint(l.delist))
@@ -27,6 +31,14 @@ func RegisterLegacy(mux *http.ServeMux, db *sql.DB, dir string) {
 
 func (l *legacy) run(r *http.Request) (any, error) {
 	action := r.PathValue("action")
+	var b struct{ Token string }
+	if action == "confirm" && !decode(r, &b) {
+		return nil, invalid
+	}
+	return l.scan(r.Context(), action, b.Token)
+}
+
+func (l *legacy) scan(parent context.Context, action, token string) (any, error) {
 	l.mu.Lock()
 	if action == "cancel" {
 		defer l.mu.Unlock()
@@ -40,7 +52,7 @@ func (l *legacy) run(r *http.Request) (any, error) {
 		l.mu.Unlock()
 		return nil, conflict
 	}
-	ctx, cancel := context.WithCancel(r.Context())
+	ctx, cancel := context.WithCancel(parent)
 	l.cancel = cancel
 	l.mu.Unlock()
 	defer func() { cancel(); l.mu.Lock(); l.cancel = nil; l.mu.Unlock() }()
@@ -48,8 +60,7 @@ func (l *legacy) run(r *http.Request) (any, error) {
 	var err error
 	switch action {
 	case "confirm":
-		var b struct{ Token string }
-		if !decode(r, &b) || b.Token == "" || b.Token != l.token {
+		if token == "" || token != l.token {
 			return nil, conflict
 		}
 	case "preview":
@@ -72,10 +83,23 @@ func (l *legacy) run(r *http.Request) (any, error) {
 	if err != nil || !before.IsDir() {
 		return nil, unavailable
 	}
+	info := before.Sys().(*syscall.Stat_t)
+	source := fmt.Sprintf("%d:%d", info.Dev, info.Ino)
+	var bound string
+	err = l.db.QueryRowContext(ctx, "SELECT identity FROM legacy_source").Scan(&bound)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	stats, files, err := inspect(ctx, l.dir, old)
 	after, e := os.Lstat(l.dir)
 	if err != nil || e != nil || !os.SameFile(before, after) || ctx.Err() != nil {
 		return nil, unavailable
+	}
+	if action != "preview" && (len(files) == 0 || stats.Errors != 0) {
+		return nil, unavailable
+	}
+	if bound != "" && (bound != source || action == "confirm") {
+		return nil, conflict
 	}
 	batch, err := json.Marshal(files)
 	if err != nil {
@@ -85,17 +109,24 @@ func (l *legacy) run(r *http.Request) (any, error) {
 		if stats.Errors == 0 && len(files) > 0 {
 			l.token = rand.Text()
 			l.manifest = string(batch)
+			l.source = source
 			stats.Token = l.token
 		}
 		return stats, nil
 	}
-	if len(files) == 0 || stats.Errors != 0 {
-		return nil, unavailable
-	}
-	if action == "confirm" && l.manifest != string(batch) {
+
+	if action == "confirm" && (l.source != source || l.manifest != string(batch)) {
 		return nil, conflict
 	}
-	if err = l.apply(ctx, string(batch), action == "full"); err != nil {
+	for _, item := range files {
+		if v, exists := old[item.Path]; exists && v.Track != item.Track {
+			return nil, conflict
+		}
+	}
+	_, err = l.write(ctx, func() (any, error) {
+		return nil, l.apply(ctx, string(batch), source, action != "incremental")
+	})
+	if err != nil {
 		return nil, err
 	}
 	l.token, l.manifest = "", ""
@@ -120,22 +151,29 @@ func (l *legacy) previous(ctx context.Context) (map[string]location, error) {
 }
 
 // 在完整校验后一次性关联路径。保留消失的指纹及其手工状态。
-func (l *legacy) apply(ctx context.Context, batch string, full bool) error {
+func (l *legacy) apply(ctx context.Context, batch, source string, full bool) error {
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	if full {
+		if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO legacy_source VALUES (?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))", source); err != nil {
+			return err
+		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM locations"); err != nil {
 			return err
 		}
+	} else if _, err = tx.ExecContext(ctx, "UPDATE locations SET seen=0 WHERE seen=1 AND path NOT IN (SELECT value->>'Path' FROM json_each(?))", batch); err != nil {
+		return err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO media(id) SELECT value->>'Track' FROM json_each(?)`, batch); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO locations(path,digest,track,lyrics)
- SELECT value->>'Path',value->>'Digest',value->>'Track',value->>'Lyrics' FROM json_each(?)`, batch)
+	_, err = tx.ExecContext(ctx, `INSERT INTO locations(path,digest,track,lyrics)
+ SELECT value->>'Path',value->>'Digest',value->>'Track',value->>'Lyrics' FROM json_each(?) WHERE true
+ ON CONFLICT(path) DO UPDATE SET digest=excluded.digest,track=excluded.track,lyrics=excluded.lyrics,seen=1
+ WHERE digest<>excluded.digest OR lyrics<>excluded.lyrics OR seen=0`, batch)
 	if err != nil {
 		return err
 	}
@@ -147,7 +185,7 @@ func (l *legacy) list(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := l.db.QueryContext(r.Context(), `SELECT id,count(path),coalesce(max(lyrics),''),
+	rows, err := l.db.QueryContext(r.Context(), `SELECT id,count(path),coalesce(max(CASE WHEN seen THEN lyrics END),''),
  CASE WHEN manual THEN 'manual' WHEN count(path)=0 THEN 'missing' ELSE 'active' END
  FROM media LEFT JOIN locations ON id=track GROUP BY id ORDER BY id LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
@@ -167,12 +205,21 @@ func (l *legacy) list(r *http.Request) (any, error) {
 }
 
 func (l *legacy) delist(r *http.Request) (any, error) {
-	res, err := l.db.ExecContext(r.Context(), "UPDATE media SET manual=1 WHERE id=?", r.PathValue("id"))
-	if err != nil {
-		return nil, err
+	id := r.PathValue("id")
+	if len(id) != 64 {
+		return nil, invalid
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, missing
+	if _, err := hex.DecodeString(id); err != nil {
+		return nil, invalid
 	}
-	return map[string]bool{"ok": true}, nil
+	return l.write(r.Context(), func() (any, error) {
+		res, err := l.db.ExecContext(r.Context(), "UPDATE media SET manual=1 WHERE id=?", id)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil, missing
+		}
+		return map[string]bool{"ok": true}, nil
+	})
 }

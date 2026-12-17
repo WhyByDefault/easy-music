@@ -26,4 +26,4 @@
 
 ### V05 只读旧目录
 
-显式指定 `-store new|open -legacy <隔离来源>`。模拟管理员 demo 在 /v1/legacy 下 POST preview 读取 files、unique、duplicates、unsupported、errors、parsed、warning 和 token。仅无错误的非空来源允许 POST confirm 携带 JSON 字段 token，内容已变或未预览返回 409。确认后 POST incremental 复用未变音频，仅更新和新增，POST full 成功后才清理缺失关联。失联、空源或解析异常时写入请求返回 503，POST cancel 可取消正在解析的扫描。GET tracks 按 id 分页（limit 默认 20，最多 100，offset 默认 0），items 含 id、copies、lyrics 和 status（active、missing、manual）。POST tracks/{id}/delist 手工下架。变更成功返回统计或 ok。禁止传入媒体路径。
+显式指定 `-store new|open -legacy <隔离来源>`。模拟管理员 demo 在 /v1/legacy 下 POST preview 读取 files、unique、duplicates、unsupported、errors、parsed、warning 和 token。仅无错误的非空来源允许 POST confirm 携带 JSON 字段 token，内容已变或未预览返回 409。确认后 POST incremental 复用未变音频，仅更新和新增，POST full 成功后才清理缺失关联。失联、空源或解析异常时写入请求返回 503，POST cancel 可取消正在解析的扫描。GET tracks 按 id 分页（limit 默认 20，最多 100，offset 默认 0），items 含 id、copies、lyrics 和 status（active、missing、manual）。POST tracks/{id}/delist 手工下架。变更成功返回统计或 ok。禁止传入媒体路径。findings 最多列 100 项，格式为原因和相对路径 SHA-256，以冒号分隔。已确认后只允许同一来源重扫，同路径换曲须全量，冲突返回 409。

@@ -130,3 +130,40 @@ class Scan(unittest.TestCase):
             self.scan("cancel")
             pending.result()
         self.assertEqual(initial, self.tracks())
+
+    def test_replacement_requires_full(self):
+        self.confirm()
+        self.copy.unlink()
+        self.scan("full")
+        initial = self.tracks()
+        self.source.unlink()
+        tone(self.source, 500)
+        self.scan("incremental", status=409)
+        self.assertEqual(initial, self.tracks())
+        self.scan("full")
+        self.assertIn(dict(initial[0], copies=0, status="missing"), self.tracks())
+
+    def test_source_and_lyrics(self):
+        self.source.with_suffix(".lrc").write_text("z")
+        self.confirm()
+        self.source.rename(self.root / "new.flac")
+        (self.root / "new.lrc").write_text("a")
+        self.scan("incremental")
+        self.assertEqual(self.tracks()[0]["lyrics"], "a")
+        initial = self.tracks()
+        self.root.rename(self.root.with_name("old"))
+        tone(self.root / "replacement.wav")
+        self.scan("full", status=409)
+        self.assertEqual(self.tracks(), initial)
+        self.scan("tracks/invalid/delist", status=400)
+
+    def test_source_isolation(self):
+        from service import BINARY
+        alias = self.data / "alias"
+        child = self.root / "nested"
+        child.mkdir()
+        alias.symlink_to(child)
+        result = subprocess.run([BINARY, "-data", alias, "-legacy", self.root, "-store", "new"],
+                                capture_output=True, timeout=3)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(list(child.iterdir()), [])

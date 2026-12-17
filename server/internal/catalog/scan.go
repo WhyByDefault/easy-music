@@ -19,14 +19,15 @@ type location struct {
 }
 
 type report struct {
-	Files       int    `json:"files"`
-	Unique      int    `json:"unique"`
-	Duplicates  int    `json:"duplicates"`
-	Parsed      int    `json:"parsed"`
-	Unsupported int    `json:"unsupported"`
-	Errors      int    `json:"errors"`
-	Warning     string `json:"warning"`
-	Token       string `json:"token"`
+	Findings    []string `json:"findings,omitempty"`
+	Files       int      `json:"files"`
+	Unique      int      `json:"unique"`
+	Duplicates  int      `json:"duplicates"`
+	Parsed      int      `json:"parsed"`
+	Unsupported int      `json:"unsupported"`
+	Errors      int      `json:"errors"`
+	Warning     string   `json:"warning"`
+	Token       string   `json:"token"`
 }
 
 // 仅处理隔离样本。复制主音频压缩包计算指纹，另一路完整解码验证，忽略封面和标签。
@@ -121,6 +122,7 @@ func inspect(ctx context.Context, dir string, old map[string]location) (report, 
 			return nil
 		default:
 			stats.Unsupported++
+			stats.note("unsupported", name)
 			return nil
 		}
 		stats.Files++
@@ -130,10 +132,12 @@ func inspect(ctx context.Context, dir string, old map[string]location) (report, 
 		}
 		if e != nil {
 			stats.Errors++
+			stats.note("parse", name)
 			return nil
 		}
 		if ids[item.Track] {
 			stats.Duplicates++
+			stats.note("duplicate", name)
 		}
 		ids[item.Track] = true
 		files = append(files, item)
@@ -141,4 +145,12 @@ func inspect(ctx context.Context, dir string, old map[string]location) (report, 
 	})
 	stats.Unique = len(ids)
 	return stats, files, err
+}
+
+// 仅给出相对路径的摘要，可用离线清单核对，不回传原始路径。
+func (r *report) note(kind, name string) {
+	if len(r.Findings) < 100 {
+		sum := sha256.Sum256([]byte(name))
+		r.Findings = append(r.Findings, kind+":"+hex.EncodeToString(sum[:]))
+	}
 }
