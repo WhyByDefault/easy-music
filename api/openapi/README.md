@@ -16,6 +16,6 @@
 
 仅 `-sample` 开启合成 WAV 实验。GET 或 HEAD `/v1/audio/{id}` 须带模拟成员头 `X-P0-Member: demo`。只有 ID 1 对应数据目录内的普通文件 `original.wav`，路径不可从请求指定。启动时读取一次内容摘要，测试期间只读且保持样本不变，更换文件后需重启。模拟身份仅供隔离环境。
 
-- 完整响应为 200 audio/wav，带 Content-Length、Accept-Ranges 和以 SHA-256 标记的强 ETag。HEAD 不发送正文。条件续传 If-Range 不匹配返回完整 200，客户端覆盖已有片段。
+- 完整响应为 200 audio/wav，带 Content-Length、Accept-Ranges 和以 SHA-256 标记的强 ETag。HEAD 忽略 Range 并且不发送正文。If-Match 校验失败返回 412。条件续传 If-Range 不匹配返回完整 200，客户端覆盖已有片段。
 - Range 使用 bytes，单段 206 含 Content-Range，多段 206 为 multipart/byteranges。每次最多 8 段，总读取量至多为文件大小，重叠导致总量超限时忽略范围并返回完整文件。无可用区间或段数超限返回 416，Content-Range 为 `bytes */总长`。
 - 缺少或无效模拟身份 401，未知曲目 404。数据目录出现 `delisted` 标记后新请求返回 410，文件失联、变更或不可读返回 503。错误返回统一 JSON，HEAD 仅返回头。不得从客户端展示文件路径。

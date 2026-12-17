@@ -33,7 +33,7 @@ port=50885 ready_ms=5.632
 
 ## V06 · 原音直传
 
-从 99a9e7d 起的 [#6](https://github.com/yongchangsong/easy-music/issues/6) 实验使用与 V01 相同的本机环境和软配额。运行 `./scripts/check.sh`，或构建后运行 `GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p0 -p test_audio.py -v`。脚本传入 `-sample -port 0 -data <临时目录>`，按[接口约定](../../api/openapi/README.md)模拟身份和下架。无生产鉴权，禁止使用真实音频。
+首轮实现 c8ed950 的 [#6](https://github.com/yongchangsong/easy-music/issues/6) 实验使用与 V01 相同的本机环境和软配额。运行 `./scripts/check.sh`，或构建后运行 `GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p0 -p test_audio.py -v`。脚本传入 `-sample -port 0 -data <临时目录>`，按[接口约定](../../api/openapi/README.md)模拟身份和下架。无生产鉴权，禁止使用真实音频。
 
 [合成与续传示例](../../scripts/p0/test_audio.py)生成单个 30 秒、48 kHz、双声道 16 位 PCM WAV，5,760,044 字节，文件 SHA-256 为 `c3d79352f17ba1fa3e028926196c5f772fb648060d04322ba89bf618bb42e056`。从原文件定位读取，不调用转码进程。完整 GET、HEAD、普通、开放、后缀和多段请求通过。读到 123,457 字节主动断开，使用原 ETag 续传得 206，旧 ETag 得 200，分别追加与覆盖后逐字节一致。修复零长度后缀与超过 8 段时误返 206，复验均为 416。未授权、未知、文件失联和已下架分别为 401、404、503、410。
 
@@ -46,3 +46,5 @@ port=50885 ready_ms=5.632
 ```
 
 缓存未清，计时不含启动阶段生成摘要的成本。未验证 NAS、持续播放和 20 路标准配额，结果不能用于容量承诺。
+
+审查复验覆盖原始 HEAD 响应头后零字节、符号链接拒绝和 If-Match 不匹配的 412 JSON 错误。完整下载与两次恢复结果均由 wave 解析并读出 1,440,000 个双声道 PCM 帧。使用 Go 构建依赖清单核对未引入 os/exec，未验证硬件音频输出。

@@ -1,7 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from email.parser import BytesParser
 from email.policy import default
+import io
 import json
+import socket
 import threading
 import time
 from contextlib import contextmanager
@@ -48,6 +50,11 @@ class Audio(unittest.TestCase):
         self.server.__enter__()
         self.addCleanup(self.server.__exit__)
 
+    def check_pcm(self, data):
+        with wave.open(io.BytesIO(data)) as audio:
+            self.assertEqual(audio.getparams()[:5], (2, 2, 48000, 1440000, "NONE"))
+            self.assertEqual(len(audio.readframes(1440000)), 5760000)
+
     def test_original_and_head(self):
         for method in ["HEAD", "GET"]:
             with stream(self.server, method) as response:
@@ -56,7 +63,29 @@ class Audio(unittest.TestCase):
                 self.assertEqual(response.getheader("Content-Type"), "audio/wav")
                 self.assertEqual(response.getheader("Accept-Ranges"), "bytes")
                 self.assertEqual(int(response.getheader("Content-Length")), self.size)
-                self.assertEqual(response.read(), b"" if method == "HEAD" else self.original)
+                data = response.read()
+                self.assertEqual(data, b"" if method == "HEAD" else self.original)
+                if method == "GET":
+                    self.check_pcm(data)
+
+    def test_head_ignores_range(self):
+        for span in ["0-3", f"{self.size}-"]:
+            with stream(self.server, "HEAD", Range="bytes=" + span) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(int(response.getheader("Content-Length")), self.size)
+
+    def test_head_wire(self):
+        # HTTP 高层客户端会忽略 HEAD 正文，直接检查直到连接关闭的全部字节。
+        with socket.create_connection(("127.0.0.1", self.server.port), timeout=5) as conn:
+            conn.sendall(b"HEAD /v1/audio/1 HTTP/1.1\r\nHost: localhost\r\n"
+                         b"X-P0-Member: demo\r\nConnection: close\r\n\r\n")
+            with conn.makefile("rb") as raw:
+                header, body = raw.read().split(b"\r\n\r\n", 1)
+        self.assertTrue(header.startswith(b"HTTP/1.1 200 "))
+        self.assertEqual(body, b"")
+
+    def test_precondition(self):
+        self.assert_denied(412, "precondition_failed", **{"If-Match": '"stale"'})
 
     def test_range(self):
         for span, lo, hi in [("7-45", 7, 45), ("128-", 128, self.size - 1),
@@ -106,6 +135,9 @@ class Audio(unittest.TestCase):
             self.assertEqual(response.read(), b"RIFF")
         moved = self.path.rename(self.path.with_suffix(".away"))
         self.assert_denied(503, "unavailable")
+        self.path.symlink_to(moved)
+        self.assert_denied(503, "unavailable")
+        self.path.unlink()
         moved.rename(self.path)
         self.path.with_name("delisted").touch()
         self.assert_denied(410, "delisted", Range="bytes=1-2")
@@ -124,6 +156,7 @@ class Audio(unittest.TestCase):
                 target.write_bytes(prefix)
                 resume(response, target, identity, self.size)
                 self.assertEqual(target.read_bytes(), self.original)
+                self.check_pcm(target.read_bytes())
 
     def test_concurrent(self):
         barrier = threading.Barrier(6, timeout=10)

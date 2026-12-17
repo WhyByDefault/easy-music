@@ -91,6 +91,10 @@ func (s *sample) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("ETag", s.etag)
 	w.Header().Set("Content-Type", "audio/wav")
 	out := &audioResponse{ResponseWriter: w, size: s.info.Size()}
+	if r.Method == http.MethodHead {
+		r = r.Clone(r.Context())
+		r.Header.Del("Range")
+	}
 	ranges := r.Header.Values("Range")
 	if len(ranges) > 1 || !validRange(r.Header.Get("Range")) {
 		out.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
@@ -118,7 +122,7 @@ func validRange(value string) bool {
 	return true
 }
 
-// 将 ServeContent 的范围错误转成契约 JSON，丢弃随后写入的纯文本。
+// 将 ServeContent 的错误转成契约 JSON，丢弃随后写入的纯文本。
 type audioResponse struct {
 	http.ResponseWriter
 	size     int64
@@ -126,14 +130,22 @@ type audioResponse struct {
 }
 
 func (w *audioResponse) WriteHeader(code int) {
-	if code == http.StatusRequestedRangeNotSatisfiable {
-		w.rejected = true
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", w.size))
-		w.Header().Del("ETag")
-		failure(w.ResponseWriter, code, "invalid_range", "无效的字节范围")
+	if code < 400 {
+		w.ResponseWriter.WriteHeader(code)
 		return
 	}
-	w.ResponseWriter.WriteHeader(code)
+	w.rejected = true
+	w.Header().Del("ETag")
+	w.Header().Del("Content-Length")
+	switch code {
+	case http.StatusRequestedRangeNotSatisfiable:
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", w.size))
+		failure(w.ResponseWriter, code, "invalid_range", "无效的字节范围")
+	case http.StatusPreconditionFailed:
+		failure(w.ResponseWriter, code, "precondition_failed", "原音已变更")
+	default:
+		failure(w.ResponseWriter, code, "stream_failed", "读取原音失败")
+	}
 }
 
 func (w *audioResponse) Write(b []byte) (int, error) {
