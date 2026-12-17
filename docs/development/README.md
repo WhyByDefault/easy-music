@@ -19,7 +19,7 @@ server/bin/p0 -data "$(mktemp -d)" -port 8080
 
 另开终端运行 `curl -i http://127.0.0.1:8080/v1/health`，预期见[健康契约](../../api/openapi/README.md)。用 Ctrl+C 或 SIGTERM 退出。必填 `-data` 指向现有可写目录，端口默认 8080，0 表示自动选取，标准输出首行给出实际回环地址。无效参数、不可写目录和端口占用会报错退出，不回显输入。
 
-[启动测试](../../scripts/p0/test_bootstrap.py)从创建进程前计至首次成功健康响应。macOS 27 arm64、10 核 24 GiB、本地磁盘、Go 1.26.12、Python 3.15.2，空目录，GOMAXPROCS=2、GOMEMLIMIT=512MiB（软约束，无系统硬配额），未清文件缓存。以 7a968e8 为基线的首轮原始记录如下。
+[启动测试](../../scripts/p0/test_bootstrap.py)从创建进程前计至首次成功健康响应。macOS 27 arm64、10 核 24 GiB、本地磁盘、Go 1.26.12、Python 3.15.2，空目录，GOMAXPROCS=2、GOMEMLIMIT=512MiB（软约束，无系统硬配额），未清文件缓存。8a817b3 的首轮原始记录如下。
 
 ```text
 port=50885 ready_ms=493.332
@@ -28,3 +28,5 @@ port=50885 ready_ms=5.632
 ```
 
 首次用 -port 0，后两轮指定同一端口，模拟目录失联时 503，恢复后 200。仅为功能实验，Linux 双架构与正式负载另验。
+
+8a817b3 本地干净克隆运行同一检查，三次分别为 5.007、4.703、4.147 ms。只读目录、端口占用、无效配置均按预期拒绝。审查后固定本轮二进制，补充分项参数错误、脱敏、响应头与布尔值断言，最终复验见 [#1](https://github.com/yongchangsong/easy-music/issues/1)。

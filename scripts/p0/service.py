@@ -19,6 +19,9 @@ def request(port, method, path, data=None, status=200):
         result = json.loads(response.read())
         if response.status != status:
             raise AssertionError((path, response.status, result))
+        if path == "health" and (not response.getheader("X-Request-Id")
+                                 or response.getheader("Cache-Control") != "no-store"):
+            raise AssertionError("健康检查缺少追踪或防缓存头")
         if status >= 400:
             if not (result["status"] == status and result["detail"] and result["code"]
                     and result["requestId"] == response.getheader("X-Request-Id")):

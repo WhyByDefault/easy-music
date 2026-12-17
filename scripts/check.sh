@@ -9,4 +9,4 @@ python3 scripts/check_docs.py
     go test ./...
     go build -trimpath -o bin/p0 ./cmd/p0
 )
-GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p0 -v
+P0_BINARY=server/bin/p0 GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p0 -v
