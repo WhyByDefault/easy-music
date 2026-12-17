@@ -4,7 +4,7 @@
 
 EasyMusic is a self-hosted music project for households and small groups. Point a server at your music, share one catalog, and let each listener keep their own favorites, playlists and listening history.
 
-> **[P0 experiments](docs/specs/p0.md) in progress.** The loopback prototype is for synthetic data only. Music playback, Android builds and a published container are still planned.
+> **[P0 experiments](docs/specs/p0.md) in progress.** The loopback prototype is for synthetic data only. The checks include a synthetic WAV range and resume experiment. Android builds and a published container are still planned.
 
 ## What we are building
 

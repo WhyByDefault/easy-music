@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/yongchangsong/easy-music/server/internal/streaming"
 )
 
 func main() {
@@ -39,6 +41,7 @@ func run() error {
 	flags := flag.NewFlagSet("p0", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	data := flags.String("data", "", "隔离数据目录")
+	sample := flags.Bool("sample", false, "启用合成原音实验")
 	portText := flags.String("port", "8080", "本机端口")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		for _, name := range []string{"data", "port"} {
@@ -46,7 +49,7 @@ func run() error {
 				return fmt.Errorf("-%s 缺少值", name)
 			}
 		}
-		return errors.New("未知参数，仅支持 -data 和 -port")
+		return errors.New("未知参数，仅支持 -data、-port 和 -sample")
 	}
 	if flags.NArg() != 0 {
 		return errors.New("存在多余的位置参数")
@@ -77,6 +80,13 @@ func run() error {
 		}
 		json.NewEncoder(w).Encode(map[string]bool{"ready": true})
 	})
+	if *sample {
+		audio, err := streaming.NewSample(*data)
+		if err != nil {
+			return err
+		}
+		mux.Handle("GET /v1/audio/{id}", audio)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
