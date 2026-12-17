@@ -32,14 +32,20 @@ exec ffmpeg "$@"
     def start(self, *args):
         return Service(self.data, 0, "-sample", "-ffmpeg", self.tool, "-jobs", "1", *args)
 
-    def play(self, quality, status=200, server=None, actual=None):
-        with stream(server or self.server, track=f"1?quality={quality}") as r:
+    def play(self, quality, status=200, actual=None):
+        with stream(self.server, track=f"1?quality={quality}") as r:
             self.assertEqual(r.status, status)
             if status == 200:
                 self.assertEqual(r.getheader("X-Quality"), actual or str(quality))
                 self.assertEqual(r.getheader("Content-Type"),
                                  "audio/wav" if quality == "original" else "audio/mp4")
-            return r.read()
+            body = r.read()
+            if status != 200:
+                error = json.loads(body)
+                self.assertEqual(error["requestId"], r.getheader("X-Request-Id"))
+                self.assertEqual(error["code"], {400: "invalid_quality", 409: "transcode_disabled",
+                                                 503: "transcode_failed", 410: "delisted"}[status])
+            return body
 
     def probe(self, data, rate):
         path = self.data / "result"
@@ -63,11 +69,11 @@ exec ffmpeg "$@"
     def count(self):
         return len(self.calls.read_text().splitlines())
 
-    def clear(self):
+    def clear(self, member="demo", status=204):
         conn = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=5)
         try:
-            conn.request("DELETE", "/v1/audio-cache", headers={"X-P0-Member": "demo"})
-            self.assertEqual(conn.getresponse().status, 204)
+            conn.request("DELETE", "/v1/audio-cache", headers={"X-P0-Member": member})
+            self.assertEqual(conn.getresponse().status, status)
         finally:
             conn.close()
 
@@ -103,7 +109,15 @@ exec ffmpeg "$@"
                 time.sleep(.005)
             results = [f.result() for f in futures if f.result()]
             self.assertEqual(len(results), 5)
+            self.clear("peer", 401)
             replay = self.play(128)
+            with stream(self.server, "HEAD", "1?quality=128") as r:
+                self.assertEqual(int(r.getheader("Content-Length")), len(replay))
+                etag = r.getheader("ETag")
+                self.assertEqual(r.read(), b"")
+            with stream(self.server, track="1?quality=128", Range="bytes=100-", **{"If-Range": etag}) as r:
+                self.assertEqual(r.status, 206)
+                self.assertEqual(r.read(), replay[100:])
             self.assertTrue(all(data == replay for data, _ in results))
             self.assertEqual(self.count(), 1)
             print("Go/FFmpeg KiB", peak, "首字节 ms", [t for _, t in results])
@@ -160,3 +174,40 @@ exec ffmpeg "$@"
             second.result()
             self.assertEqual(first.result(), self.play(64))
             self.assertEqual(self.count(), 3)
+
+    def test_partial_output(self):
+        wrapper = self.tool.read_text()
+        self.tool.write_text(wrapper.replace('exec ffmpeg "$@"', '''ffmpeg "$@" || exit 1
+for path do :; done
+truncate -s 64000 "$path"'''))
+        with self.start() as self.server:
+            self.play(128, 503)
+            self.tool.write_text(wrapper)
+            self.probe(self.play(128), 128)
+
+    def test_six_complete(self):
+        with self.start() as self.server, ThreadPoolExecutor(6) as pool:
+            gate = threading.Barrier(6)
+
+            def cold(_):
+                gate.wait()
+                return self.play(128)
+
+            results = list(pool.map(cold, range(6)))
+            self.assertEqual(len(set(results)), 1)
+            self.assertEqual(self.count(), 1)
+            subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-c", "copy",
+                            self.data / "original.m4a"], input=results[0], check=True)
+        with self.start("-aac") as self.server:
+            self.probe(self.play(64), 64)
+
+    def test_delist_during_encoding(self):
+        with self.start() as self.server, ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.play, 256, 410)
+            deadline = time.monotonic() + 4
+            while self.count() < 1 and time.monotonic() < deadline:
+                time.sleep(.005)
+            self.assertEqual(self.count(), 1)
+            (self.data / "delisted").touch()
+            self.play(256, 410)
+            pending.result()

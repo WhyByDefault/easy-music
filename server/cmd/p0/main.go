@@ -77,7 +77,7 @@ func run() error {
 				return fmt.Errorf("-%s 缺少值", name)
 			}
 		}
-		return errors.New("未知参数，仅支持 -data、-port、-store、-legacy 和 -sample")
+		return errors.New("未知参数或参数值无效")
 	}
 	if flags.NArg() != 0 {
 		return errors.New("存在多余的位置参数")
@@ -123,9 +123,11 @@ func run() error {
 		catalog.Register(mux, db, *data, *legacy)
 	}
 	if *sample {
-		if err := streaming.Register(mux, *data, audio); err != nil {
+		shutdown, err := streaming.Register(mux, *data, audio)
+		if err != nil {
 			return err
 		}
+		defer shutdown()
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

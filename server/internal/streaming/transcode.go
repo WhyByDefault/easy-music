@@ -24,6 +24,8 @@ type Options struct {
 }
 
 type mediaInfo struct {
+	Frames   string `json:"nb_frames"`
+	Packets  string `json:"nb_read_packets"`
 	Codec    string `json:"codec_name"`
 	Rate     string `json:"bit_rate"`
 	Duration string `json:"duration"`
@@ -33,8 +35,11 @@ var invalidAudio = errors.New("音频工具或样本无效")
 
 func (o Options) inspect(ctx context.Context, name string) (mediaInfo, error) {
 	var result struct{ Streams []mediaInfo }
-	out, err := exec.CommandContext(ctx, o.Probe, "-v", "error", "-protocol_whitelist", "file", "-select_streams", "a:0", "-show_entries", "stream=codec_name,bit_rate,duration", "-of", "json", name).Output()
-	if err != nil || json.Unmarshal(out, &result) != nil || len(result.Streams) != 1 {
+	var diagnostics bytes.Buffer
+	cmd := exec.CommandContext(ctx, o.Probe, "-v", "error", "-protocol_whitelist", "file", "-select_streams", "a:0", "-show_entries", "stream=codec_name,bit_rate,duration,nb_frames,nb_read_packets", "-count_packets", "-of", "json", name)
+	cmd.Stderr = &diagnostics
+	out, err := cmd.Output()
+	if err != nil || diagnostics.Len() > 0 || json.Unmarshal(out, &result) != nil || len(result.Streams) != 1 {
 		return mediaInfo{}, invalidAudio
 	}
 	m := result.Streams[0]
@@ -47,7 +52,7 @@ func (o Options) inspect(ctx context.Context, name string) (mediaInfo, error) {
 }
 
 func (s *sample) encode(q string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(s.cache.ctx, 20*time.Second)
 	defer cancel()
 	select {
 	case s.slots <- struct{}{}:
@@ -69,14 +74,14 @@ func (s *sample) encode(q string) ([]byte, error) {
 	if err = tmp.Close(); err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, s.options.FFmpeg, "-v", "error", "-xerror", "-y", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-map", "0:a:0", "-c:a", "aac", "-b:a", q+"k", "-movflags", "+faststart", name)
-	cmd.Stdin = f
+	cmd := exec.CommandContext(ctx, s.options.FFmpeg, "-v", "error", "-xerror", "-y", "-protocol_whitelist", "file", "-i", "/dev/fd/3", "-map", "0:a:0", "-c:a", "aac", "-b:a", q+"k", "-movflags", "+faststart", name)
+	cmd.ExtraFiles = []*os.File{f}
 	if err = cmd.Run(); err != nil {
 		return nil, err
 	}
 	meta, err := s.options.inspect(ctx, name)
 	duration, _ := strconv.ParseFloat(meta.Duration, 64)
-	if err != nil || meta.Codec != "aac" || duration < s.duration-0.1 || duration > s.duration+0.1 {
+	if err != nil || meta.Codec != "aac" || meta.Frames == "" || meta.Frames != meta.Packets || duration < s.duration-0.1 || duration > s.duration+0.1 {
 		return nil, invalidAudio
 	}
 	return os.ReadFile(name)
@@ -92,6 +97,9 @@ type product struct {
 
 // 每个样本绑定一个不可变内容摘要。等待者独立取消，清空时替换整代索引。
 type cache struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	running sync.WaitGroup
 	sync.Mutex
 	entries map[string]*product
 	clock   uint64
@@ -101,10 +109,15 @@ type cache struct {
 func (s *sample) get(ctx context.Context, q string) (*product, error) {
 	c := &s.cache
 	c.Lock()
+	if c.ctx.Err() != nil {
+		c.Unlock()
+		return nil, c.ctx.Err()
+	}
 	p := c.entries[q]
 	if p == nil {
 		p = &product{done: make(chan struct{})}
 		c.entries[q] = p
+		c.running.Add(1)
 		go s.generate(q, p)
 	}
 	c.clock++
@@ -119,6 +132,7 @@ func (s *sample) get(ctx context.Context, q string) (*product, error) {
 }
 
 func (s *sample) generate(q string, p *product) {
+	defer s.cache.running.Done()
 	data, err := s.encode(q)
 	tag := fmt.Sprintf(`"%x"`, sha256.Sum256(data))
 	c := &s.cache
@@ -159,9 +173,9 @@ func (s *sample) clear(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
-func Register(mux *http.ServeMux, dir string, o Options) error {
+func Register(mux *http.ServeMux, dir string, o Options) (func(), error) {
 	if o.Jobs < 0 || o.Jobs > 3 || o.Bytes < 0 {
-		return errors.New("转码并发须为 0–3，容量不能为负")
+		return nil, errors.New("转码并发须为 0–3，容量不能为负")
 	}
 	if o.Source == "" {
 		o.Source = dir
@@ -172,29 +186,35 @@ func Register(mux *http.ServeMux, dir string, o Options) error {
 	}
 	s, err := newSample(filepath.Join(o.Source, name), dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	s.dir, s.options = dir, o
 	s.slots = make(chan struct{}, o.Jobs)
 	s.cache.entries = make(map[string]*product)
 	if o.Jobs > 0 || o.AAC {
 		if _, err = exec.LookPath(o.FFmpeg); o.Jobs > 0 && err != nil {
-			return errors.New("FFmpeg 不可用")
+			return nil, errors.New("FFmpeg 不可用")
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		info, err := o.inspect(ctx, s.path)
 		if err != nil || o.AAC && info.Codec != "aac" || !o.AAC && info.Codec != "pcm_s16le" {
-			return invalidAudio
+			return nil, invalidAudio
 		}
 		s.duration, _ = strconv.ParseFloat(info.Duration, 64)
 		if o.AAC {
 			s.rate, _ = strconv.Atoi(info.Rate)
 		}
 	}
+	s.cache.ctx, s.cache.cancel = context.WithCancel(context.Background())
 	mux.Handle("GET /v1/audio/{id}", s)
 	mux.HandleFunc("DELETE /v1/audio-cache", s.clear)
-	return nil
+	return func() {
+		s.cache.Lock()
+		s.cache.cancel()
+		s.cache.Unlock()
+		s.cache.running.Wait()
+	}, nil
 }
 
 func (s *sample) deliver(w http.ResponseWriter, r *http.Request, q string) {
