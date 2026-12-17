@@ -30,3 +30,5 @@ GET /v1/storage 另返回 writerWaitNs，表示本次启动以来进入短写队
 
 - PUT /v1/search/documents 由 demo 装入 1–1000 个合成条目，正文至多 2 MiB，按正整数 id 整条替换。示例 `[{"id":1,"kind":"track","title":"星河渡","artists":["南枝"],"album":"夜行","lyrics":"风过白塔","pinyin":"xing he du","delisted":false}]`。歌单用 kind=playlist，owner 取 demo 或 peer，public 默认 false。owner 仅为实验数据标注，不能改变查询者身份。返回 written 数。标题、专辑、单个艺人上限 200 字符，艺人至多 16 人，歌词上限 4096 字符，标题拼音用空格分音节，上限 1000 字符。
 - GET /v1/search?q=星河渡，支持 demo、peer。q 为 1–100 字符，最多 8 个空白分隔词，忽略大小写，跨字段同时命中。可选 fuzzy=1 仅检索标题，查询词至少 4 字符且不含空白，除包含匹配外允许一次插入、删除或替换。分页同曲目。精确标题、标题前缀、标题包含、其他命中依次排列，同级按 ID 升序。返回 `{"total":1,"items":[{"id":1,"kind":"track","title":"星河渡"}]}`。统计及分页前排除下架和其他成员的私密歌单。
+
+投影导入按单条 SQL 原子替换。批内重复 ID、非布尔的 public 或 delisted（含 null）均整批返回 400。缺省布尔值为 false。单写入方在回执丢失时可原样重放整批，相同 ID 以后提交的完整内容为准，不支持多写入方版本冲突合并。歌单 owner 仅允许 demo 或 peer，曲目不得附带歌单所有者或设为公开歌单。

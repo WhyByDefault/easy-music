@@ -2,8 +2,10 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -19,15 +21,30 @@ type hit struct {
 	Title string `json:"title"`
 }
 
+// 缺省值为 false，显式 null 必须拒绝，避免误恢复已下架条目。
+type flagValue bool
+
+func (v *flagValue) UnmarshalJSON(data []byte) error {
+	switch string(data) {
+	case "true":
+		*v = true
+	case "false":
+		*v = false
+	default:
+		return errors.New("需要布尔值")
+	}
+	return nil
+}
+
 type document struct {
 	hit
-	Artists  []string `json:"artists"`
-	Album    string   `json:"album"`
-	Lyrics   string   `json:"lyrics"`
-	Pinyin   string   `json:"pinyin"`
-	Delisted bool     `json:"delisted"`
-	Owner    string   `json:"owner"`
-	Public   bool     `json:"public"`
+	Artists  []string  `json:"artists"`
+	Album    string    `json:"album"`
+	Lyrics   string    `json:"lyrics"`
+	Pinyin   string    `json:"pinyin"`
+	Delisted flagValue `json:"delisted"`
+	Owner    string    `json:"owner"`
+	Public   flagValue `json:"public"`
 }
 
 type projection struct {
@@ -55,7 +72,7 @@ func (d document) project() (projection, error) {
 	p := projection{hit: d.hit, Audience: "all", Folded: strings.ToLower(d.Title)}
 	switch d.Kind {
 	case "track":
-		if d.Owner != "" || d.Public {
+		if d.Owner != "" || bool(d.Public) {
 			return p, invalid
 		}
 	case "playlist":
@@ -150,11 +167,12 @@ func (a api) find(ctx context.Context, member, term string, words []string, fuzz
 	for i, word := range words {
 		phrases[i] = quote(tokens(word))
 	}
-	// 固定 SQL 排序后只保留所需页，常见词不会将全部结果积压到 Go 堆。
-	rows, err := a.db.QueryContext(ctx, `SELECT rowid,title,kind,folded FROM search_docs
-        WHERE search_docs MATCH ?1 AND audience IN ('all',?2)
-        ORDER BY CASE WHEN folded=?3 THEN 0 WHEN instr(folded,?3)=1 THEN 1
-        WHEN instr(folded,?3)>0 THEN 2 ELSE 3 END,rowid`, strings.Join(phrases, join), member, term)
+	// 将访问范围加入 FTS 查询；列限定避免文档内容和可见范围互相命中。
+	match := "tokens : (" + strings.Join(phrases, join) + ") AND audience : (all OR " + quote(member) + ")"
+	if !fuzzy {
+		return a.pageMatches(ctx, match, term, limit, offset)
+	}
+	rows, err := a.db.QueryContext(ctx, sortedMatches, match, term)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +185,7 @@ func (a api) find(ctx context.Context, member, term string, words []string, fuzz
 		if err = rows.Scan(&h.ID, &h.Title, &h.Kind, &title); err != nil {
 			return nil, err
 		}
-		if fuzzy && !strings.Contains(title, term) && !oneEdit([]rune(title), []rune(term)) {
+		if !strings.Contains(title, term) && !oneEdit([]rune(title), []rune(term)) {
 			continue
 		}
 		if total >= offset && int64(len(items)) < limit {
@@ -198,4 +216,42 @@ func oneEdit(a, b []rune) bool {
 		}
 	}
 	return true
+}
+
+const sortedMatches = `SELECT rowid,title,kind,folded FROM search_docs
+        WHERE search_docs MATCH ?1
+        ORDER BY CASE WHEN folded=?2 THEN 0 WHEN instr(folded,?2)=1 THEN 1
+        WHEN instr(folded,?2)>0 THEN 2 ELSE 3 END,rowid`
+
+// 同一读快照保证总数与分页一致，把普通查询的分页推到数据库。
+func (a api) pageMatches(ctx context.Context, match, term string, limit, offset int64) (any, error) {
+	tx, err := a.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var count int64
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM search_docs WHERE search_docs MATCH ?", match).Scan(&count); err != nil {
+		return nil, err
+	}
+	items := []hit{}
+	if offset < count {
+		rows, err := tx.QueryContext(ctx, sortedMatches+" LIMIT ?3 OFFSET ?4", match, term, limit, offset)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var h hit
+			var folded string
+			if err = rows.Scan(&h.ID, &h.Title, &h.Kind, &folded); err != nil {
+				return nil, err
+			}
+			items = append(items, h)
+		}
+		if err = rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"items": items, "total": count}, nil
 }

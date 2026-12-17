@@ -1,3 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import shutil
+import threading
 from tempfile import TemporaryDirectory
 import unittest
 from urllib.parse import urlencode
@@ -66,3 +70,56 @@ class Search(unittest.TestCase):
                 self.assertNotIn(2, [x["id"] for x in search(server, word)["items"]])
             for word in ["星晚", "芦花", "青石巷", "yunjian", "云间", "yj"]:
                 self.assertEqual([x["id"] for x in search(server, word)["items"]], [2])
+
+    def test_visibility_changes_and_invalid_batches(self):
+        with TemporaryDirectory() as root, Service(root, 0, "-store", "new") as server:
+            track = dict(id=1, kind="track", title="紫藤日记")
+            playlist = dict(id=2, kind="playlist", title="紫藤日记", owner="demo", public=True)
+            server.call("PUT", "search/documents", [track, playlist])
+            self.assertEqual(search(server, "紫藤", "peer")["total"], 2)
+            hidden = [dict(track, delisted=True), dict(playlist, public=False)]
+            server.call("PUT", "search/documents", hidden)
+            self.assertEqual(search(server, "紫藤", "peer"), {"total": 0, "items": []})
+            self.assertEqual(search(server, "紫藤")["total"], 1)
+            server.call("PUT", "search/documents", [track, track], 400)
+            server.call("PUT", "search/documents", [track, dict(playlist, owner="")], 400)
+            server.call("PUT", "search/documents", [dict(track, delisted=None)], 400)
+            self.assertEqual(search(server, "紫藤", "peer")["total"], 0)
+            request(server.port, "GET", "search?q=test", status=401, member=None)
+
+    def test_edit_distance(self):
+        with TemporaryDirectory() as root, Service(root, 0, "-store", "new") as server:
+            server.call("PUT", "search/documents", fixtures())
+            for q in ["mooxlight", "moonllight", "monlight"]:
+                self.assertEqual([r["id"] for r in search(server, q, fuzzy=1)["items"]], [7])
+            self.assertEqual(search(server, "moonliZZt", fuzzy=1)["total"], 0)
+
+    def test_read_snapshot_during_replacement(self):
+        with TemporaryDirectory() as root, TemporaryDirectory() as target:
+            with Service(root, 0, "-store", "new") as server:
+                docs = [dict(id=i, kind="playlist", title="远山", owner="peer")
+                        for i in range(1, 501)]
+                hidden = [dict(row, delisted=True) for row in docs]
+                server.call("PUT", "search/documents", docs)
+                barrier = threading.Barrier(2, timeout=5)
+
+                def update():
+                    barrier.wait()
+                    for batch in [hidden, docs] * 3:
+                        server.call("PUT", "search/documents", batch)
+
+                with ThreadPoolExecutor(1) as pool:
+                    writer = pool.submit(update)
+                    barrier.wait()
+                    for _ in range(20):
+                        page = search(server, "远山", "peer", offset=490)
+                        self.assertIn(page["total"], [0, 500])
+                        expected = list(range(491, 501)) if page["total"] else []
+                        self.assertEqual([h["id"] for h in page["items"]], expected)
+                    writer.result()
+                server.call("POST", "snapshot")
+                shutil.copyfile(Path(root, "snapshot.db"), Path(target, "p0.db"))
+            for directory in [root, target]:
+                with Service(directory, 0, "-store", "open") as server:
+                    self.assertEqual(search(server, "远山")["total"], 0)
+                    self.assertEqual(search(server, "远山", "peer")["total"], 500)

@@ -40,6 +40,28 @@ def run():
         print(json.dumps(dict(sha256=digest, rows=len(docs), seconds=full, bytes=indexed-before)))
         failures = 0
         with closing(http.client.HTTPConnection("127.0.0.1", server.port, timeout=15)) as conn:
+            for offset in (0, 50000, 99980):
+                expected = list(range(offset+10, min(offset+30, 100001)))
+                latencies = []
+                errors = 0
+                for i in range(110):
+                    start = time.monotonic_ns()
+                    try:
+                        page = search(server, "冬夜", limit=20, offset=offset, connection=conn)
+                        elapsed = (time.monotonic_ns() - start) / 1e6
+                        if page["total"] != 99991 or [x["id"] for x in page["items"]] != expected:
+                            raise AssertionError("高频分页不一致")
+                    except (OSError, http.client.HTTPException, AssertionError, ValueError):
+                        if i < 10:
+                            raise
+                        conn.close()
+                        errors += 1
+                        continue
+                    if i >= 10:
+                        latencies.append(elapsed)
+                failures += errors
+                print(json.dumps(dict(offset=offset, n=100, errors=errors,
+                                      p95=None if errors else sorted(latencies)[94])))
             for kind, word, ids in CASES:
                 elapsed, hits, extra, errors, ordered = [], 0, 0, 0, 0
                 for i in range(110):
