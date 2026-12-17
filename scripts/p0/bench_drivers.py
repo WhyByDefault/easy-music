@@ -4,11 +4,12 @@ import json
 import os
 from pathlib import Path
 import statistics
+import sys
 import tempfile
 import time
 
 from service import BINARY, Service
-from test_drivers import tracks
+from test_drivers import SEED, tracks
 
 
 def sample(server, method, path, data, expected):
@@ -36,7 +37,7 @@ def run():
         rss = int(next(line for line in status if line.startswith("VmRSS:")).split()[1])
         print(json.dumps({
             "arch": os.uname().machine, "binary": BINARY.name, "bytes": BINARY.stat().st_size,
-            "storage": stats, "seed": 20261218, "count": len(rows),
+            "storage": stats, "seed": SEED, "count": len(rows),
             "sha256": hashlib.sha256(json.dumps(rows, ensure_ascii=False).encode()).hexdigest(),
             "readyMs": server.start_ms, "writeMs": write, "rssKiB": rss,
             "readMedianMs": statistics.median(reads), "readP95Ms": sorted(reads)[94],
@@ -45,4 +46,10 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    try:
+        run()
+    except Exception as error:
+        print(json.dumps({"binary": BINARY.name, "failed": 1,
+                          "timeouts": int(isinstance(error, TimeoutError)),
+                          "error": type(error).__name__}), flush=True)
+        sys.exit(1)

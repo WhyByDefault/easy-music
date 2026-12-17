@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"encoding/json"
 	"errors"
+	"github.com/yongchangsong/easy-music/server/internal/catalog/queries"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,6 +25,10 @@ func Open(dir string, mode string) (*sql.DB, error) {
 		return nil, err
 	}
 	if mode == "new" {
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) > 0 {
+			return nil, errors.New("需要空目录")
+		}
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 		if err != nil {
 			return nil, err
@@ -73,4 +79,49 @@ func prepare(ctx context.Context, db *sql.DB, mode string) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (a api) insertTracks(ctx context.Context, rows []queries.Track) (any, error) {
+	for _, row := range rows {
+		if row.ID < 1 || !validTitle(row.Title) {
+			return nil, invalid
+		}
+	}
+	batch, err := json.Marshal(rows)
+	if err != nil {
+		return nil, err
+	}
+
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	n, err := queries.New(tx).AddTracks(ctx, string(batch))
+	if err != nil {
+		return nil, err
+	}
+	if n != int64(len(rows)) {
+		return nil, conflict
+	}
+	return map[string]int{"written": len(rows)}, tx.Commit()
+}
+
+// 快照写入独立临时文件，成功后用硬链接发布，绝不替换已有备份。
+func (a api) publishSnapshot(ctx context.Context) (any, error) {
+	f, err := os.CreateTemp(filepath.Dir(a.snapshot), ".snapshot-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(f.Name())
+	if err = f.Close(); err != nil {
+		return nil, err
+	}
+	if _, err = a.db.ExecContext(ctx, "VACUUM INTO ?", f.Name()); err != nil {
+		return nil, err
+	}
+	if err = os.Link(f.Name(), a.snapshot); errors.Is(err, os.ErrExist) {
+		return nil, conflict
+	}
+	return map[string]bool{"saved": true}, err
 }

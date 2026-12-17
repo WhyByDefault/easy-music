@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -90,29 +89,7 @@ func (a api) add(r *http.Request) (any, error) {
 	if !decode(r, &rows) || len(rows) < 1 || len(rows) > 1000 {
 		return nil, invalid
 	}
-	for _, row := range rows {
-		if row.ID < 1 || !validTitle(row.Title) {
-			return nil, invalid
-		}
-	}
-	batch, err := json.Marshal(rows)
-	if err != nil {
-		return nil, err
-	}
-	ctx := r.Context()
-	tx, err := a.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	n, err := queries.New(tx).AddTracks(ctx, string(batch))
-	if err != nil {
-		return nil, err
-	}
-	if n != int64(len(rows)) {
-		return nil, conflict
-	}
-	return map[string]int{"written": len(rows)}, tx.Commit()
+	return a.insertTracks(r.Context(), rows)
 }
 
 func (a api) change(r *http.Request) (any, error) {
@@ -213,21 +190,9 @@ func (a api) storage(r *http.Request) (any, error) {
 	return info, nil
 }
 
-// 快照写入独立临时文件，成功后用硬链接发布，绝不替换已有备份。
 func (a api) save(r *http.Request) (any, error) {
-	f, err := os.CreateTemp(filepath.Dir(a.snapshot), ".snapshot-*")
-	if err != nil {
-		return nil, err
+	if r.ContentLength != 0 || r.URL.RawQuery != "" {
+		return nil, invalid
 	}
-	defer os.Remove(f.Name())
-	if err = f.Close(); err != nil {
-		return nil, err
-	}
-	if _, err = a.db.ExecContext(r.Context(), "VACUUM INTO ?", f.Name()); err != nil {
-		return nil, err
-	}
-	if err = os.Link(f.Name(), a.snapshot); errors.Is(err, os.ErrExist) {
-		return nil, conflict
-	}
-	return map[string]bool{"saved": true}, err
+	return a.publishSnapshot(r.Context())
 }

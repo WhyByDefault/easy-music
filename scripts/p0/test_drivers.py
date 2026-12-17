@@ -2,14 +2,17 @@
 from pathlib import Path
 import random
 import shutil
+import subprocess
 import tempfile
 import unittest
 
-from service import Service, request
+from service import BINARY, Service, request
+
+SEED = 20261218
 
 
 def tracks(count=1000):
-    rng = random.Random(20261218)
+    rng = random.Random(SEED)
     return [{"id": i, "title": f"冬夜 {rng.randrange(1000000)} song{i}"}
             for i in range(1, count + 1)]
 
@@ -26,8 +29,19 @@ def read_all(server, term=""):
 
 
 class Drivers(unittest.TestCase):
+    def test_new_refuses_existing_snapshot(self):
+        with tempfile.TemporaryDirectory() as root:
+            old = Path(root, "snapshot.db")
+            old.write_bytes(b"existing")
+            result = subprocess.run([BINARY, "-data", root, "-store", "new", "-port", "0"],
+                                    timeout=3, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(old.read_bytes(), b"existing")
+            self.assertFalse(Path(root, "p0.db").exists())
+
     def test_rejections(self):
         with tempfile.TemporaryDirectory() as root, Service(root, 0, "-store", "new") as server:
+            request(server.port, "GET", "tracks", status=401, member=None)
             request(server.port, "GET", "tracks", status=401, member="guest")
             for path in ["tracks?limit=101", "tracks?offset=-1", "tracks?limit=1&limit=2"]:
                 server.call("GET", path, status=400)

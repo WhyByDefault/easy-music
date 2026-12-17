@@ -14,6 +14,8 @@ python3 --version
 for variant in pure cgo; do
   P0_BINARY="$out/$variant" python3 -m unittest discover -s scripts/p0 -p test_drivers.py
 done
+failed=0
 for variant in pure cgo cgo pure pure cgo; do
-  P0_BINARY="$out/$variant" python3 scripts/p0/bench_drivers.py
+  P0_BINARY="$out/$variant" python3 scripts/p0/bench_drivers.py || failed=1
 done
+exit "$failed"

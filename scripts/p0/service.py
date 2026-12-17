@@ -14,7 +14,10 @@ def request(port, method, path, data=None, status=200, member="demo"):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
     try:
         body = json.dumps(data, ensure_ascii=False).encode() if data is not None else None
-        conn.request(method, "/v1/" + path, body, {"Content-Type": "application/json", "X-P0-Member": member})
+        headers = {"Content-Type": "application/json"}
+        if path != "health" and member:
+            headers["X-P0-Member"] = member
+        conn.request(method, "/v1/" + path, body, headers)
         response = conn.getresponse()
         result = json.loads(response.read())
         if response.status != status:
