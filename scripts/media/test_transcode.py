@@ -1,0 +1,162 @@
+from concurrent.futures import ThreadPoolExecutor
+import http.client
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+from service import Service
+from test_audio import stream, sample
+
+
+class Transcode(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.data = Path(temp.name)
+        self.original = sample(self.data / "original.wav")
+        self.calls = self.data / "calls"
+        self.calls.touch()
+        self.tool = self.data / "encode"
+        self.tool.write_text("""#!/bin/sh
+cd "$(dirname "$0")"
+if test -f fail; then exit 1; fi
+echo $$ >> calls
+exec ffmpeg "$@"
+""")
+        self.tool.chmod(0o700)
+
+    def start(self, *args):
+        return Service(self.data, 0, "-sample", "-ffmpeg", self.tool, "-jobs", "1", *args)
+
+    def play(self, quality, status=200, server=None, actual=None):
+        with stream(server or self.server, track=f"1?quality={quality}") as r:
+            self.assertEqual(r.status, status)
+            if status == 200:
+                self.assertEqual(r.getheader("X-Quality"), actual or str(quality))
+                self.assertEqual(r.getheader("Content-Type"),
+                                 "audio/wav" if quality == "original" else "audio/mp4")
+            return r.read()
+
+    def probe(self, data, rate):
+        path = self.data / "result"
+        path.write_bytes(data)
+        audio = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_streams",
+                                                    "-of", "json", path]))["streams"][0]
+        self.assertEqual(audio["codec_name"], "aac" if rate else "pcm_s16le")
+        self.assertAlmostEqual(float(audio["duration"]), 30, delta=0.1)
+        if rate:
+            self.assertAlmostEqual(int(audio["bit_rate"]), rate * 1000, delta=rate * 200)
+        subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", path, "-f", "null", "-"], check=True)
+
+    def test_profiles(self):
+        with self.start() as self.server:
+            self.probe(self.play("original"), None)
+            for q in (64, 128, 256):
+                self.probe(self.play(q), q)
+            self.play(200, 400)
+            self.assertEqual(len(self.calls.read_text().splitlines()), 3)
+
+    def count(self):
+        return len(self.calls.read_text().splitlines())
+
+    def clear(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=5)
+        try:
+            conn.request("DELETE", "/v1/audio-cache", headers={"X-P0-Member": "demo"})
+            self.assertEqual(conn.getresponse().status, 204)
+        finally:
+            conn.close()
+
+    def test_sharing(self):
+        import socket
+        with self.start() as self.server, ThreadPoolExecutor(6) as pool:
+            gate = threading.Barrier(6)
+
+            def read(i):
+                gate.wait()
+                start = time.monotonic()
+                if i == 0:
+                    with socket.create_connection(("127.0.0.1", self.server.port)) as s:
+                        s.sendall(b"GET /v1/audio/1?quality=128 HTTP/1.1\r\nHost: localhost\r\nX-P0-Member: demo\r\n\r\n")
+                        time.sleep(.08)
+                    return None
+                with stream(self.server, track="1?quality=128") as r:
+                    first = r.read(1)
+                    elapsed = time.monotonic() - start
+                    self.assertEqual(r.status, 200)
+                    return first + r.read(), round(elapsed * 1000, 2)
+
+            futures = [pool.submit(read, i) for i in range(6)]
+            peak = [0, 0]
+            while not all(f.done() for f in futures):
+                for i, pid in enumerate([self.server.process.pid] + self.calls.read_text().splitlines()[:1]):
+                    try:
+                        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+                            if line.startswith("VmHWM:"):
+                                peak[i] = max(peak[i], int(line.split()[1]))
+                    except OSError:
+                        pass
+                time.sleep(.005)
+            results = [f.result() for f in futures if f.result()]
+            self.assertEqual(len(results), 5)
+            replay = self.play(128)
+            self.assertTrue(all(data == replay for data, _ in results))
+            self.assertEqual(self.count(), 1)
+            print("Go/FFmpeg KiB", peak, "首字节 ms", [t for _, t in results])
+            with stream(self.server, track="1?quality=128") as r:
+                first = r.read(1)
+                self.clear()
+                (self.data / "delisted").touch()
+                self.play(128, 410)
+                self.assertEqual(first + r.read(), replay)
+            (self.data / "delisted").unlink()
+            self.play(128)
+            self.assertEqual(self.count(), 2)
+            (self.data / "delisted").touch()
+            self.play(128, 410)
+
+    def test_cache(self):
+        with self.start("-cache-bytes", "1340000") as self.server:
+            for q in (64, 128, 64, 256, 64):
+                self.play(q)
+            self.assertEqual(self.count(), 3)
+            self.play(128)
+            self.assertEqual(self.count(), 4)
+        with self.start("-cache-bytes", "1") as self.server:
+            (self.data / "fail").touch()
+            self.play(64, 503)
+            self.assertFalse(list(self.data.glob("aac-*")))
+            (self.data / "fail").unlink()
+            self.assertEqual(self.play(64), self.play(64))
+            self.assertEqual(self.count(), 6)
+
+    def test_disabled_and_compatible(self):
+        with Service(self.data, 0, "-sample") as self.server:
+            self.play(128, 409)
+            self.assertEqual(self.play("original"), self.original)
+        path = self.data / "original.m4a"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", self.data / "original.wav",
+                        "-b:a", "64k", "-movflags", "+faststart", path], check=True)
+        with self.start("-aac") as self.server:
+            self.assertEqual(self.play(128, actual="original"), path.read_bytes())
+            self.assertEqual(self.count(), 0)
+
+    def test_clear_during_encoding(self):
+        with self.start() as self.server, ThreadPoolExecutor(2) as pool:
+            first = pool.submit(self.play, 64)
+            deadline = time.monotonic() + 4
+            while self.count() < 1 and time.monotonic() < deadline:
+                time.sleep(.005)
+            self.assertEqual(self.count(), 1)
+            second = pool.submit(self.play, 128)
+            time.sleep(.05)
+            self.assertEqual(self.count(), 1)
+            self.assertFalse(first.done())
+            self.clear()
+            second.result()
+            self.assertEqual(first.result(), self.play(64))
+            self.assertEqual(self.count(), 3)

@@ -63,6 +63,13 @@ func run() error {
 	store := flags.String("store", "", "实验库 new 或 open")
 	legacy := flags.String("legacy", "", "模拟只读旧目录")
 	sample := flags.Bool("sample", false, "启用合成原音实验")
+	var audio streaming.Options
+	flags.IntVar(&audio.Jobs, "jobs", 0, "并行转码数")
+	flags.IntVar(&audio.Bytes, "cache-bytes", 8<<20, "容量")
+	flags.StringVar(&audio.FFmpeg, "ffmpeg", "ffmpeg", "音频工具")
+	flags.StringVar(&audio.Probe, "ffprobe", "ffprobe", "探测工具")
+	flags.StringVar(&audio.Source, "source", "", "合成原音目录")
+	flags.BoolVar(&audio.AAC, "aac", false, "AAC 原音")
 	portText := flags.String("port", "8080", "本机端口")
 	if err := flags.Parse(os.Args[1:]); err != nil {
 		for _, name := range []string{"data", "port", "store"} {
@@ -116,11 +123,9 @@ func run() error {
 		catalog.Register(mux, db, *data, *legacy)
 	}
 	if *sample {
-		audio, err := streaming.NewSample(*data)
-		if err != nil {
+		if err := streaming.Register(mux, *data, audio); err != nil {
 			return err
 		}
-		mux.Handle("GET /v1/audio/{id}", audio)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

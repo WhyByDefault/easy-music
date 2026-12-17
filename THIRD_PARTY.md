@@ -17,3 +17,4 @@ The planning snapshot contains no repackaged application code, music, fonts, art
 - [mattn/go-sqlite3 v1.14.55](https://github.com/mattn/go-sqlite3/tree/v1.14.55)，MIT，Yasuhiro Matsumoto，启用 FTS5 的 CGO 候选。原声明位于模块 LICENSE。
 - [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/tree/v1.31.1)，MIT，仅构建时生成[查询](server/internal/catalog/queries/)，保留生成标记。Go 1.26.12 与官方 golang:1.26.12 镜像用于构建测试。
 - 两种 SQLite 实现均未经修改，每个实验二进制只链接其一。传递依赖与校验记录见 [go.mod](server/go.mod) 和 [go.sum](server/go.sum)。当前仅验证，不分发工具、驱动或二进制，选型后需按实际随包依赖收齐声明。
+- V05、V07 使用 Debian 13 提供的 [FFmpeg 与 ffprobe](https://ffmpeg.org/) 7.1.6，独立命令行工具，未修改。实验只调用本机工具，未随服务二进制打包。分发镜像前须核对具体构建开关、许可和源码提供义务。

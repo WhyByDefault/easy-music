@@ -9,20 +9,28 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
 
 type sample struct {
+	dir                  string
+	options              Options
+	slots                chan struct{}
+	duration             float64
+	rate                 int
+	cache                cache
 	path, delisted, etag string
 	info                 os.FileInfo
 }
 
-// NewSample 在启动阶段计算强标识，范围读取不重复扫描整首音频。
-func NewSample(dir string) (http.Handler, error) {
-	s := &sample{path: filepath.Join(dir, "original.wav"), delisted: filepath.Join(dir, "delisted")}
+// newSample 在启动阶段计算强标识，范围读取不重复扫描整首音频。
+func newSample(name, dir string) (*sample, error) {
+	s := &sample{path: name, delisted: filepath.Join(dir, "delisted")}
 	f, info, err := s.open()
 	if err != nil {
 		return nil, err
@@ -75,11 +83,7 @@ func (s *sample) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		failure(w, 404, "unknown_track", "曲目不存在")
 		return
 	}
-	if _, err := os.Lstat(s.delisted); err == nil {
-		failure(w, 410, "delisted", "曲目已下架")
-		return
-	} else if !errors.Is(err, os.ErrNotExist) {
-		failure(w, 503, "unavailable", "无法核实曲目状态")
+	if !s.available(w) {
 		return
 	}
 	f, _, err := s.open()
@@ -88,9 +92,40 @@ func (s *sample) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+	params, e := url.ParseQuery(r.URL.RawQuery)
+	q := params.Get("quality")
+	if e != nil || len(params["quality"]) > 1 || params.Has("quality") && q != "original" && q != "64" && q != "128" && q != "256" {
+		failure(w, 400, "invalid_quality", "音质无效")
+		return
+	}
+	rate, _ := strconv.Atoi(q)
+	if rate > 0 && (s.rate == 0 || s.rate > rate*1000) {
+		s.deliver(w, r, q)
+		return
+	}
+	w.Header().Set("X-Quality", "original")
 	w.Header().Set("ETag", s.etag)
-	w.Header().Set("Content-Type", "audio/wav")
-	out := &audioResponse{ResponseWriter: w, size: s.info.Size()}
+	if s.options.AAC {
+		w.Header().Set("Content-Type", "audio/mp4")
+	} else {
+		w.Header().Set("Content-Type", "audio/wav")
+	}
+	serve(w, r, f, s.info.Size())
+}
+
+func (s *sample) available(w http.ResponseWriter) bool {
+	if _, err := os.Lstat(s.delisted); err == nil {
+		failure(w, 410, "delisted", "曲目已下架")
+		return false
+	} else if !errors.Is(err, os.ErrNotExist) {
+		failure(w, 503, "unavailable", "无法核实曲目状态")
+		return false
+	}
+	return true
+}
+
+func serve(w http.ResponseWriter, r *http.Request, f io.ReadSeeker, size int64) {
+	out := &audioResponse{ResponseWriter: w, size: size}
 	if r.Method == http.MethodHead {
 		r = r.Clone(r.Context())
 		r.Header.Del("Range")
