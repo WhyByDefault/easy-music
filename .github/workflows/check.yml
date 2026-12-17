@@ -19,3 +19,5 @@ jobs:
           persist-credentials: false
       - name: 校验文档、构建并实测本机服务
         run: ./scripts/check.sh
+      - name: 合成媒体回归
+        run: PYTHONPATH=scripts/p0 python3 -m unittest discover -s scripts/media -v

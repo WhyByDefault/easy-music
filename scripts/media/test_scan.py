@@ -1,0 +1,132 @@
+from hashlib import sha256
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from service import Service, request
+
+
+def tone(path, hz=440):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                    f"sine=frequency={hz}:duration=1", str(path)], check=True)
+
+
+def manifest(root):
+    return {p.relative_to(root): sha256(p.read_bytes()).hexdigest()
+            for p in root.rglob("*") if p.is_file()}
+
+
+class Scan(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name, "music")
+        self.data = Path(temp.name, "data")
+        self.data.mkdir()
+        self.source = self.root / ".easymusic/uploads/song.flac"
+        tone(self.source)
+        self.copy = self.root / ".easymusic/imports/song.flac"
+        self.copy.parent.mkdir()
+        shutil.copyfile(self.source, self.copy)
+        self.server = self.start("new")
+        self.addCleanup(lambda: self.server.__exit__())
+
+    def start(self, mode):
+        return Service(self.data, 0, "-store", mode, "-legacy", self.root).__enter__()
+
+    def scan(self, action, data=None, status=200):
+        before = manifest(self.root)
+        try:
+            return self.server.call("POST", "legacy/" + action, data, status)
+        finally:
+            self.assertEqual(manifest(self.root), before)
+
+    def tracks(self):
+        return self.server.call("GET", "legacy/tracks")["items"]
+
+    def test_preview(self):
+        for skip in ["staging", "external-staging", "covers", "unknown"]:
+            tone(self.root / ".easymusic" / skip / "skip.mp3")
+        (self.root / "bad.flac").write_bytes(b"bad")
+        (self.root / "link.flac").symlink_to(self.source)
+        (self.root / "unknown.xyz").touch()
+        request(self.server.port, "POST", "legacy/preview", member="peer", status=401)
+        result = self.scan("preview")
+        for key, value in dict(files=3, unique=1, errors=1, duplicates=1, unsupported=1).items():
+            self.assertEqual(result[key], value)
+        self.assertIn("下架", result["warning"])
+        self.assertEqual(self.tracks(), [])
+
+    def confirm(self):
+        self.scan("confirm", {"token": "unseen"}, 409)
+        token = self.scan("preview")["token"]
+        self.assertTrue(token)
+        return self.scan("confirm", {"token": token})
+
+    def test_identity(self):
+        stale = self.scan("preview")["token"]
+        tone(self.root / "other.mp3")
+        self.scan("confirm", {"token": stale}, 409)
+        self.assertEqual(self.tracks(), [])
+        self.assertEqual(self.confirm()["parsed"], 3)
+        tracks = self.tracks()
+        self.assertEqual(len(tracks), 2)
+        track = next(t for t in tracks if t["copies"] == 2)
+        self.assertEqual(self.scan("incremental")["parsed"], 0)
+        moved = self.root / "moved.flac"
+        self.copy.rename(moved)
+        self.source.unlink()
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(moved), "-c", "copy",
+                        "-metadata", "title=新名字", str(self.source)], check=True)
+        moved.with_suffix(".lrc").write_text("第一句")
+        self.scan("full")
+        moved.with_suffix(".lrc").write_text("第二句")
+        self.assertEqual(self.scan("incremental")["parsed"], 0)
+        self.assertIn(dict(track, lyrics="第二句"), self.tracks())
+
+    def test_interruption_and_recovery(self):
+        self.confirm()
+        initial = self.tracks()
+        offline = self.root.rename(self.root.with_name("offline"))
+        self.scan("full", status=503)
+        self.root.mkdir()
+        self.scan("full", status=503)
+        self.root.rmdir()
+        offline.rename(self.root)
+        self.copy.unlink()
+        self.source.write_bytes(b"broken")
+        self.scan("full", status=503)
+        self.assertEqual(initial, self.tracks())
+        tone(self.root / "keeper.wav", 600)
+        self.source.unlink()
+        self.scan("incremental")
+        self.assertIn(initial[0], self.tracks())
+        self.scan("full")
+        self.assertIn(dict(initial[0], copies=0, status="missing"), self.tracks())
+        tone(self.source)
+        self.scan("full")
+        restored = dict(initial[0], copies=1)
+        self.assertIn(restored, self.tracks())
+        self.scan("tracks/" + restored["id"] + "/delist")
+        self.server.__exit__()
+        self.server = self.start("open")
+        self.scan("full")
+        self.assertIn(dict(restored, status="manual"), self.tracks())
+
+    def test_cancel(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import time
+        self.confirm()
+        initial = self.tracks()
+        self.copy.unlink()
+        for i in range(20):
+            shutil.copyfile(self.source, self.root / f"{i}.flac")
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.scan, "full", status=503)
+            time.sleep(0.08)
+            self.scan("cancel")
+            pending.result()
+        self.assertEqual(initial, self.tracks())

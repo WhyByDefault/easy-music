@@ -17,6 +17,9 @@ import (
 //go:embed sql/001_init.up.sql
 var schema string
 
+//go:embed sql/004_media.up.sql
+var mediaSchema string
+
 const applicationID = 1162694704
 
 // Open 仅在显式新建的隔离文件初始化。重启时禁止自动修改旧库结构。
@@ -60,7 +63,7 @@ func prepare(ctx context.Context, db *sql.DB, mode string) error {
 	if mode == "open" {
 		var app, version int
 		if db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app) != nil || app != applicationID ||
-			db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || version != 3 {
+			db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || version != 4 {
 			return errors.New("实验库版本不符")
 		}
 	}
@@ -76,7 +79,7 @@ func prepare(ctx context.Context, db *sql.DB, mode string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, schema+history.Schema+searchSchema); err != nil {
+	if _, err = tx.ExecContext(ctx, schema+history.Schema+searchSchema+mediaSchema); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -43,6 +43,7 @@ func run() error {
 	flags.SetOutput(io.Discard)
 	data := flags.String("data", "", "隔离数据目录")
 	store := flags.String("store", "", "实验库 new 或 open")
+	legacy := flags.String("legacy", "", "模拟只读旧目录")
 	sample := flags.Bool("sample", false, "启用合成原音实验")
 	portText := flags.String("port", "8080", "本机端口")
 	if err := flags.Parse(os.Args[1:]); err != nil {
@@ -51,7 +52,7 @@ func run() error {
 				return fmt.Errorf("-%s 缺少值", name)
 			}
 		}
-		return errors.New("未知参数，仅支持 -data、-port、-store 和 -sample")
+		return errors.New("未知参数，仅支持 -data、-port、-store、-legacy 和 -sample")
 	}
 	if flags.NArg() != 0 {
 		return errors.New("存在多余的位置参数")
@@ -82,6 +83,9 @@ func run() error {
 		}
 		json.NewEncoder(w).Encode(map[string]bool{"ready": true})
 	})
+	if *legacy != "" && *store == "" {
+		return errors.New("-legacy 需要实验库")
+	}
 	if *store != "" {
 		db, err := catalog.Open(*data, *store)
 		if err != nil {
@@ -89,6 +93,9 @@ func run() error {
 		}
 		defer db.Close()
 		catalog.Register(mux, db, *data)
+		if *legacy != "" {
+			catalog.RegisterLegacy(mux, db, *legacy)
+		}
 	}
 	if *sample {
 		audio, err := streaming.NewSample(*data)

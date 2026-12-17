@@ -2,7 +2,7 @@
 
 [简体中文](migration.zh-CN.md) · [Deployment plan](../../deploy/README.md)
 
-**Planned workflow only.** The preview and import tools have not been built. Keep the previous installation available and do not modify its database or media.
+**Synthetic tests only.** The [P0 preview](../development/README.md) is not approved for real libraries. Keep the previous installation available and do not modify its database or media.
 
 1. Prepare a read-only view of the music roots. Include finalized audio in the hidden `.easymusic/uploads/` and `.easymusic/imports/` folders. Exclude staging, external staging, generated cover directories and symbolic links.
 2. Preview the sources. Compare file counts, unique audio fingerprints, duplicates, unsupported formats, missing mounts and parsing errors. A preview must not publish tracks or move files.

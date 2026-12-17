@@ -74,3 +74,7 @@ port=50885 ready_ms=5.632
 ## V04 · 中文、拼音与歌词检索
 
 [复现步骤和 10 万条实验](search.md) · [检索契约](../../api/openapi/storage.md)。使用 v3 新建隔离库，不迁移旧版实验数据。日常检查用小样本同时验证纯 Go 和 CGO。
+
+## V05 · 模拟旧目录
+
+[接口](../../api/openapi/README.md)和[回归](../../scripts/media/test_scan.py)仅供临时单来源。当前新建 v4 实验库，旧实验库不执行迁移。构建后在 PATH 提供 FFmpeg，运行 `PYTHONPATH=scripts/p0 python3 -m unittest discover -s scripts/media -v`。本组在 Linux arm64、Go 1.26.12、FFmpeg 7.1.6 上实测。3 份单声道 1 秒样本（两份 FLAC、一份 MP3）得到两个身份，首次解析 3 次，无变更增量 0 次。增量仍读文件摘要和同名 LRC。预览失败不发确认凭据，断挂、空目录、坏文件和取消均保留上次结果。每轮核对相对路径与 SHA-256。未验证真实旧库、网络挂载及大型目录，单请求限时 10 秒。
