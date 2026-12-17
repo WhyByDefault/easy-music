@@ -10,3 +10,10 @@ The planning snapshot contains no repackaged application code, music, fonts, art
 - Android 源码和测试按模块评审，单独确认字体、图标、风景图等素材来源。无法核实授权的素材不迁入。
 - P0 核对 SQLite 驱动、sqlc、生成器及 FFmpeg 的实际版本与构建选项。发布前分别清点二进制、容器、前端包、APK 随附内容。
 - 测试音频由脚本合成，歌词与标签使用原创样本。外部平台实现、插件和用户音乐不进入发行物。
+
+## P0 实验工具与驱动
+
+- [modernc.org/sqlite v1.64.0](https://pkg.go.dev/modernc.org/sqlite@v1.64.0)，BSD-3-Clause，The Sqlite Authors，纯 Go 候选。原声明位于模块 LICENSE。
+- [mattn/go-sqlite3 v1.14.55](https://github.com/mattn/go-sqlite3/tree/v1.14.55)，MIT，Yasuhiro Matsumoto，启用 FTS5 的 CGO 候选。原声明位于模块 LICENSE。
+- [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/tree/v1.31.1)，MIT，仅构建时生成[查询](server/internal/catalog/queries/)，保留生成标记。Go 1.26.12 与官方 golang:1.26.12 镜像用于构建测试。
+- 两种 SQLite 实现均未经修改，每个实验二进制只链接其一。传递依赖与校验记录见 [go.mod](server/go.mod) 和 [go.sum](server/go.sum)。当前仅验证，不分发工具、驱动或二进制，选型后需按实际随包依赖收齐声明。

@@ -1,0 +1,11 @@
+version: "2"
+sql:
+  - engine: sqlite
+    schema: internal/catalog/sql/001_init.up.sql
+    queries: internal/catalog/sql/queries.sql
+    gen:
+      go:
+        package: queries
+        out: internal/catalog/queries
+        emit_json_tags: true
+        emit_empty_slices: true

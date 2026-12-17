@@ -7,6 +7,11 @@ python3 scripts/check_docs.py
     cd server
     go vet ./...
     go test ./...
-    go build -trimpath -o bin/p0 ./cmd/p0
+    CGO_ENABLED=0 go build -trimpath -o bin/p0 ./cmd/p0
 )
 P0_BINARY=server/bin/p0 GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p0 -v
+(
+    cd server
+    CGO_ENABLED=1 go build -trimpath -tags sqlite_cgo,sqlite_fts5 -o bin/p0-cgo ./cmd/p0
+)
+P0_BINARY=server/bin/p0-cgo GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p0 -p test_drivers.py -v

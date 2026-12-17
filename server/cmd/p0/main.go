@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yongchangsong/easy-music/server/internal/catalog"
 	"github.com/yongchangsong/easy-music/server/internal/streaming"
 )
 
@@ -41,15 +42,16 @@ func run() error {
 	flags := flag.NewFlagSet("p0", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	data := flags.String("data", "", "隔离数据目录")
+	store := flags.String("store", "", "实验库 new 或 open")
 	sample := flags.Bool("sample", false, "启用合成原音实验")
 	portText := flags.String("port", "8080", "本机端口")
 	if err := flags.Parse(os.Args[1:]); err != nil {
-		for _, name := range []string{"data", "port"} {
+		for _, name := range []string{"data", "port", "store"} {
 			if strings.HasPrefix(err.Error(), "flag needs an argument: -"+name) {
 				return fmt.Errorf("-%s 缺少值", name)
 			}
 		}
-		return errors.New("未知参数，仅支持 -data、-port 和 -sample")
+		return errors.New("未知参数，仅支持 -data、-port、-store 和 -sample")
 	}
 	if flags.NArg() != 0 {
 		return errors.New("存在多余的位置参数")
@@ -80,6 +82,14 @@ func run() error {
 		}
 		json.NewEncoder(w).Encode(map[string]bool{"ready": true})
 	})
+	if *store != "" {
+		db, err := catalog.Open(*data, *store)
+		if err != nil {
+			return errors.New("实验库启动失败，请检查 -store、文件及版本")
+		}
+		defer db.Close()
+		catalog.Register(mux, db, *data)
+	}
 	if *sample {
 		audio, err := streaming.NewSample(*data)
 		if err != nil {

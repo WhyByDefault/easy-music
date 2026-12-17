@@ -10,11 +10,11 @@ import time
 BINARY = Path(os.environ.get("P0_BINARY", "server/bin/p0")).resolve()
 
 
-def request(port, method, path, data=None, status=200):
+def request(port, method, path, data=None, status=200, member="demo"):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
     try:
         body = json.dumps(data, ensure_ascii=False).encode() if data is not None else None
-        conn.request(method, "/v1/" + path, body, {"Content-Type": "application/json"})
+        conn.request(method, "/v1/" + path, body, {"Content-Type": "application/json", "X-P0-Member": member})
         response = conn.getresponse()
         result = json.loads(response.read())
         if response.status != status:
