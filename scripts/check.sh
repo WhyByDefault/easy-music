@@ -16,3 +16,4 @@ P0_BINARY=server/bin/p0 GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest disco
 )
 P0_BINARY=server/bin/p0-cgo GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p0 -p test_drivers.py -v
 P0_BINARY=server/bin/p0-cgo GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p0 -p test_history.py -v
+P0_BINARY=server/bin/p0-cgo GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p0 -p test_search.py -v

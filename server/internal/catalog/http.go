@@ -53,7 +53,7 @@ func (fn endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var result any
 	var err error
 	member := r.Header.Get("X-P0-Member")
-	peerAllowed := r.Pattern == "GET /v1/events" || r.Pattern == "POST /v1/events" || r.Pattern == "GET /v1/tracks"
+	peerAllowed := r.Pattern == "GET /v1/search" || r.Pattern == "GET /v1/events" || r.Pattern == "POST /v1/events" || r.Pattern == "GET /v1/tracks"
 	if member != "demo" && !(member == "peer" && peerAllowed) {
 		err = problem{401, "unauthorized", "需要实验成员身份"}
 	} else {
@@ -73,6 +73,8 @@ func (fn endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func Register(mux *http.ServeMux, db *sql.DB, dir string) {
 	a := api{db, filepath.Join(dir, "snapshot.db"), make(chan struct{}, 1), new(atomic.Int64)}
+	mux.Handle("GET /v1/search", endpoint(a.search))
+	mux.Handle("PUT /v1/search/documents", endpoint(a.index))
 	mux.Handle("GET /v1/events", endpoint(a.events))
 	mux.Handle("POST /v1/events", endpoint(a.events))
 	mux.Handle("GET /v1/tracks", endpoint(a.list))

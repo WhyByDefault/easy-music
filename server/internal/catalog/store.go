@@ -60,7 +60,7 @@ func prepare(ctx context.Context, db *sql.DB, mode string) error {
 	if mode == "open" {
 		var app, version int
 		if db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app) != nil || app != applicationID ||
-			db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || version != 2 {
+			db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version) != nil || version != 3 {
 			return errors.New("实验库版本不符")
 		}
 	}
@@ -76,7 +76,7 @@ func prepare(ctx context.Context, db *sql.DB, mode string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, schema+history.Schema); err != nil {
+	if _, err = tx.ExecContext(ctx, schema+history.Schema+searchSchema); err != nil {
 		return err
 	}
 	return tx.Commit()
