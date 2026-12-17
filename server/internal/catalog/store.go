@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/yongchangsong/easy-music/server/internal/catalog/queries"
+	"github.com/yongchangsong/easy-music/server/internal/history"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -15,9 +16,6 @@ import (
 
 //go:embed sql/001_init.up.sql
 var schema string
-
-//go:embed sql/002_events.up.sql
-var eventsSchema string
 
 const applicationID = 1162694704
 
@@ -78,7 +76,7 @@ func prepare(ctx context.Context, db *sql.DB, mode string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, schema+eventsSchema); err != nil {
+	if _, err = tx.ExecContext(ctx, schema+history.Schema); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -131,11 +129,43 @@ func (a api) publishSnapshot(ctx context.Context) (any, error) {
 
 // 同一实例只让一个短写事务进入 SQLite。等候者可以取消，分页读继续使用连接池。
 func (a api) write(ctx context.Context, fn func() (any, error)) (any, error) {
+	start := time.Now()
 	select {
 	case a.writer <- struct{}{}:
+		a.wait.Add(time.Since(start).Nanoseconds())
 		defer func() { <-a.writer }()
 		return fn()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+func (a api) changeTrack(ctx context.Context, id int64, title string, remove bool) (any, error) {
+	q := queries.New(a.db)
+	var n int64
+	var err error
+	var out any
+	if remove {
+		n, err = q.RemoveTrack(ctx, id)
+		out = map[string]bool{"deleted": true}
+	} else {
+		n, err = q.RenameTrack(ctx, queries.RenameTrackParams{Title: title, ID: id})
+		out = queries.Track{ID: id, Title: title}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 && remove {
+		var exists bool
+		if err = a.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tracks WHERE id=?)", id).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if exists {
+			return nil, conflict
+		}
+	}
+	if n == 0 {
+		return nil, missing
+	}
+	return out, nil
 }

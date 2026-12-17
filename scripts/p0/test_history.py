@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 import threading
+import shutil
 import time
 import unittest
 
@@ -39,11 +40,43 @@ class History(unittest.TestCase):
             server.call("POST", "events", [event(3), event(2, 2)], 409)
             server.call("POST", "events", [event(3), event(4, 99)], 400)
             server.call("POST", "events", [event(3), event(0)], 400)
+            server.call("POST", "events", [event(5), event(5, 2)], 409)
+            server.call("POST", "events", [dict(event(3), playedAt="invalid")], 400)
+            request(server.port, "DELETE", "tracks/2", status=401, member="peer")
             server.call("DELETE", "tracks/1", status=409)
             self.assertEqual(all_items(server, "events", "peer"), [])
             request(server.port, "POST", "events", [event(1, 2)], member="peer")
             self.assertEqual(all_items(server, "events", "peer"), [event(1, 2)])
             self.assertEqual(all_items(server, "events"), batch)
+            request(server.port, "GET", "events", status=401, member=None)
+            server.call("POST", "events", [dict(event(3), member="peer")], 400)
+            server.call("POST", "snapshot")
+            with tempfile.TemporaryDirectory() as target:
+                shutil.copyfile(Path(root, "snapshot.db"), Path(target, "p0.db"))
+                with Service(target, 0, "-store", "open") as restored:
+                    restored.call("POST", "events", batch)
+                    self.assertEqual(all_items(restored, "events"), batch)
+                    self.assertEqual(all_items(restored, "events", "peer"), [event(1, 2)])
+
+    def test_lost_receipt_after_commit(self):
+        # 不读取 POST 响应。用独立读者确认提交已可见后立即中断。
+        with tempfile.TemporaryDirectory() as root:
+            batch = [event(1), event(2)]
+            with Service(root, 0, "-store", "new") as server:
+                server.call("POST", "tracks", tracks(1))
+                with closing(http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)) as conn:
+                    conn.request("POST", "/v1/events", json.dumps(batch).encode(),
+                                 {"X-P0-Member": "demo", "Content-Type": "application/json"})
+                    deadline = time.monotonic() + 5
+                    while not all_items(server, "events"):
+                        self.assertLess(time.monotonic(), deadline)
+                        time.sleep(0.01)
+                    server.process.kill()
+                    server.process.wait(5)
+            with Service(root, 0, "-store", "open") as restored:
+                self.assertEqual(all_items(restored, "events"), batch)
+                restored.call("POST", "events", batch)
+                self.assertEqual(all_items(restored, "events"), batch)
 
     def test_crash_replay(self):
         with tempfile.TemporaryDirectory() as root:
@@ -85,13 +118,20 @@ class History(unittest.TestCase):
     def workload(self, server, scan_rows, first):
         barrier = threading.Barrier(3 if scan_rows else 2, timeout=10)
         retries = []
+        wal_path = Path(server.directory, "p0.db-wal")
+        before = wal_path.stat().st_size
+        wait = server.call("GET", "storage")["writerWaitNs"]
+        scan_times = []
+        completed = {"GET": [], "POST": []}
 
         def timed(conn, method, path, data=None):
             start = time.monotonic_ns()
             for attempt in range(3):
                 try:
                     result = request(server.port, method, path, data, connection=conn)
-                    return result, (time.monotonic_ns() - start) / 1e6
+                    end = time.monotonic_ns()
+                    completed[method].append(end)
+                    return result, (end - start) / 1e6
                 except AssertionError as error:
                     if error.args[0][1] != 503 or attempt == 2:
                         raise
@@ -122,6 +162,7 @@ class History(unittest.TestCase):
             for i in range(0, len(scan_rows), 100):
                 receipt = request(server.port, "POST", "tracks", scan_rows[i:i+100], connection=scan_conn)
                 self.assertEqual(receipt, {"written": 100})
+                scan_times.append(time.monotonic_ns())
 
         with ExitStack() as stack, ThreadPoolExecutor(3) as pool:
             browse_conn, play_conn, scan_conn = [
@@ -131,5 +172,12 @@ class History(unittest.TestCase):
             if scan_rows:
                 pool.submit(scan).result()
             read, write = reader.result(), writer.result()
-        print(f"scan={len(scan_rows)} readP95={sorted(read)[94]:.3f}",
+        if scan_times:
+            counts = [sum(scan_times[0] < end < scan_times[-1] for end in times)
+                      for times in completed.values()]
+            self.assertGreater(min(counts), 0)
+            print("overlap", counts)
+        queued = server.call("GET", "storage")["writerWaitNs"] - wait
+        print(f"waitMs={queued/1e6:.3f} walDelta={wal_path.stat().st_size-before}",
+              f"scan={len(scan_rows)} readP95={sorted(read)[94]:.3f}",
               f"writeP95={sorted(write)[94]:.3f} retries={len(retries)}")

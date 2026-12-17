@@ -4,10 +4,15 @@ package history
 import (
 	"context"
 	"database/sql"
+	_ "embed"
 	"encoding/json"
 	"errors"
+	"github.com/yongchangsong/easy-music/server/internal/history/queries"
 	"time"
 )
+
+//go:embed sql/002_events.up.sql
+var Schema string
 
 type Event struct {
 	ID       int64  `json:"id"`
@@ -65,19 +70,13 @@ func Record(ctx context.Context, db *sql.DB, member string, events []Event) erro
 }
 
 func List(ctx context.Context, db *sql.DB, member string, limit, offset int64) ([]Event, error) {
-	rows, err := db.QueryContext(ctx, `SELECT event_id,track_id,played_at FROM play_events
-        WHERE member=? ORDER BY event_id LIMIT ? OFFSET ?`, member, limit, offset)
+	rows, err := queries.New(db).ListEvents(ctx, queries.ListEventsParams{Member: member, Limit: limit, Offset: offset})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	items := []Event{}
-	for rows.Next() {
-		var e Event
-		if err = rows.Scan(&e.ID, &e.TrackID, &e.PlayedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, e)
+	items := make([]Event, len(rows))
+	for i, row := range rows {
+		items[i] = Event{ID: row.EventID, TrackID: row.TrackID, PlayedAt: row.PlayedAt}
 	}
-	return items, rows.Err()
+	return items, nil
 }

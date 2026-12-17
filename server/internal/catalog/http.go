@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -23,6 +24,7 @@ type api struct {
 	db       *sql.DB
 	snapshot string
 	writer   chan struct{}
+	wait     *atomic.Int64
 }
 
 type problem struct {
@@ -70,7 +72,7 @@ func (fn endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func Register(mux *http.ServeMux, db *sql.DB, dir string) {
-	a := api{db, filepath.Join(dir, "snapshot.db"), make(chan struct{}, 1)}
+	a := api{db, filepath.Join(dir, "snapshot.db"), make(chan struct{}, 1), new(atomic.Int64)}
 	mux.Handle("GET /v1/events", endpoint(a.events))
 	mux.Handle("POST /v1/events", endpoint(a.events))
 	mux.Handle("GET /v1/tracks", endpoint(a.list))
@@ -107,34 +109,7 @@ func (a api) change(r *http.Request) (any, error) {
 	if r.Method == "PUT" && (!decode(r, &body) || !validTitle(body.Title)) {
 		return nil, invalid
 	}
-	return a.write(r.Context(), func() (any, error) {
-		q := queries.New(a.db)
-		var n int64
-		var out any
-		if r.Method == "DELETE" {
-			n, err = q.RemoveTrack(r.Context(), id)
-			out = map[string]bool{"deleted": true}
-		} else {
-			n, err = q.RenameTrack(r.Context(), queries.RenameTrackParams{Title: body.Title, ID: id})
-			out = queries.Track{ID: id, Title: body.Title}
-		}
-		if err != nil {
-			return nil, err
-		}
-		if n == 0 && r.Method == "DELETE" {
-			var exists bool
-			if err = a.db.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM tracks WHERE id=?)", id).Scan(&exists); err != nil {
-				return nil, err
-			}
-			if exists {
-				return nil, conflict
-			}
-		}
-		if n == 0 {
-			return nil, missing
-		}
-		return out, nil
-	})
+	return a.write(r.Context(), func() (any, error) { return a.changeTrack(r.Context(), id, body.Title, r.Method == "DELETE") })
 }
 
 func page(r *http.Request) (url.Values, int64, int64, error) {
@@ -196,7 +171,7 @@ func (a api) list(r *http.Request) (any, error) {
 func quote(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
 func (a api) storage(r *http.Request) (any, error) {
-	info := map[string]any{}
+	info := map[string]any{"writerWaitNs": a.wait.Load()}
 	for name, stmt := range map[string]string{"engine": "SELECT sqlite_version()", "journal": "PRAGMA journal_mode", "busyMs": "PRAGMA busy_timeout", "synchronous": "PRAGMA synchronous", "integrity": "PRAGMA integrity_check"} {
 		var v any
 		if err := a.db.QueryRowContext(r.Context(), stmt).Scan(&v); err != nil {
