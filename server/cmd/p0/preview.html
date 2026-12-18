@@ -15,22 +15,38 @@ audio { width:100%; margin-top:1.4rem }
 <strong>EasyMusic · P0</strong>
 <h1>测试曲目试听</h1>
 <p>合成样本 · 01</p>
-<button value="original">原音</button>
+<button value="original" disabled>原音</button>
 <button value="128" disabled>AAC 128 kbps</button>
+<button id="retry" hidden>重新检查</button>
 <audio controls></audio>
 <p role="status">正在检查转码能力…</p>
 </main>
 <script>
 const player = document.querySelector('audio')
 const message = document.querySelector('[role=status]')
-const buttons = document.querySelectorAll('button')
+const buttons = document.querySelectorAll('button[value]')
+const transcode = document.querySelector('button[value="128"]')
+const retry = document.querySelector('#retry')
+let transcodeEnabled = false
 async function init() {
+  retry.hidden = true
+  buttons.forEach(b => b.disabled = true)
+  message.textContent = '正在检查转码能力…'
   try {
-    const info = await (await fetch('/v1/info')).json()
-    buttons[1].disabled = !info.transcode
+    const response = await fetch('/v1/info')
+    const info = await response.json()
+    if (!response.ok) {
+      message.textContent = info.detail || '服务暂不可用'
+      retry.hidden = false
+      return
+    }
+    transcodeEnabled = info.transcode === true
+    buttons.forEach(b => b.disabled = false)
+    transcode.disabled = !transcodeEnabled
     message.textContent = info.transcode ? '选择音质开始试听' : '转码未启用，可试听原音'
   } catch {
-    message.textContent = '无法读取转码能力，可尝试原音'
+    message.textContent = '无法读取转码能力，请重试'
+    retry.hidden = false
   }
 }
 async function listen(button) {
@@ -53,13 +69,11 @@ async function listen(button) {
     message.textContent = error.name === 'NotAllowedError' ? '请按播放键试听' : '加载或播放失败，请重试'
   } finally {
     buttons[0].disabled = false
-    buttons[1].disabled = !enabled
+    transcode.disabled = !transcodeEnabled
   }
 }
-let enabled = false
-init().then(() => {
-  enabled = !buttons[1].disabled
-  buttons.forEach(b => b.onclick = () => listen(b))
-})
+retry.onclick = init
+buttons.forEach(b => b.onclick = () => listen(b))
+init()
 </script>
 </html>
