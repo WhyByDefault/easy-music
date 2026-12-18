@@ -4,7 +4,7 @@
 
 EasyMusic 是给个人、家庭和小型朋友圈使用的自托管音乐项目。一台服务器管理一份共享曲库，每位用户都有自己的收藏、歌单和听歌记录。
 
-> **[P1 核心服务](docs/specs/p1.md)开发中，尚未完成阶段验收。** 当前正在推进[服务启动与存储恢复](https://github.com/yongchangsong/easy-music/issues/14)。[P0 结项复核](docs/development/p0-decision.md)批准有条件进入 P1，记录了性能与环境补验要求。Android 安装包和公开容器镜像尚未发布。
+> **项目仍在开发中，尚未发布稳定版。** 当前阶段和交付目标见[路线图](docs/product/roadmap.md)，任务进度见 [GitHub Issues](https://github.com/yongchangsong/easy-music/issues)。
 
 ## 产品规划
 
@@ -17,16 +17,16 @@ EasyMusic 是给个人、家庭和小型朋友圈使用的自托管音乐项目�
 
 | 目标 | 入口 |
 | --- | --- |
-| 了解产品与交付计划 | [文档导航](docs/README.md) · [产品需求](docs/product/requirements.md) |
+| 了解产品定位与需求 | [产品定位](docs/product/vision.md) · [产品需求](docs/product/requirements.md) |
 | 准备部署环境 | [存储与部署规划](deploy/README.zh-CN.md) |
 | 从旧 Java 版带回音乐 | [迁移计划](docs/guides/migration.zh-CN.md) · [功能对照](docs/product/feature-matrix.md) |
 | 理解技术取舍 | [总体架构](docs/architecture/overview.md) · [架构决策](docs/adr/README.md) |
-| 查看核心服务计划 | [P1 规格](docs/specs/p1.md) · [任务与 Issue](docs/tasks/p1/README.md) · [P0 归档](docs/tasks/p0/README.md) |
+| 查阅规格与验证记录 | [项目手册](docs/README.md) · [工程实测](docs/development/README.md) |
 | 私下报告安全问题 | [安全反馈](SECURITY.md) |
 
 工程规格使用简体中文，面向用户的说明提供中英文版本。
 
-## 本地试运行 P1 服务
+## 本地试运行
 
 准备 Git、Python 3.9+、sqlc v1.31.1、Go 1.26.12 和 P0 驱动对照所需的 C 编译器。在仓库根目录运行[工程检查](docs/development/README.md)，通过后用独立的临时目录启动服务。
 
@@ -35,6 +35,6 @@ EasyMusic 是给个人、家庭和小型朋友圈使用的自托管音乐项目�
 EASYMUSIC_DATA_DIR="$(mktemp -d)" server/bin/easymusic
 ```
 
-另开终端执行 `curl http://127.0.0.1:8080/v1/health`，就绪时返回 `{"ready":true}`。在服务终端按 Ctrl+C 停止。P0 原型仅用于合成数据实验，请勿与 P1 共用数据目录。
+另开终端执行 `curl http://127.0.0.1:8080/v1/health`，就绪时返回 `{"ready":true}`。在服务终端按 Ctrl+C 停止。P0 原型仅用于合成数据实验，请勿与正式服务共用数据目录。
 
 [Apache License 2.0](LICENSE) · [第三方材料](THIRD_PARTY.md)

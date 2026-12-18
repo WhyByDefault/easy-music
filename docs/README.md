@@ -1,14 +1,13 @@
 # EasyMusic 项目手册
 
-**[P1 核心服务](specs/p1.md)开发中，尚未完成阶段验收。** 正在推进 [P1-01 启动与存储恢复](https://github.com/yongchangsong/easy-music/issues/14)，已有[本地实测记录](development/README.md)。6 份专题规格对应 [16 张任务卡](tasks/p1/README.md)和 24 个验收场景。最新进度见 [P1 里程碑](https://github.com/yongchangsong/easy-music/milestone/2)。
-
-[P0 技术验证](specs/p0.md)已结项。[P0-12 结论](development/p0-decision.md)批准有条件进入 P1，[ADR 0008](adr/0008-sqlite-driver.md) 选定纯 Go SQLite 驱动。历史任务与实验依据见 [P0 归档](tasks/p0/README.md)。
+查[路线图](product/roadmap.md)了解当前阶段和交付目标，查 [GitHub Issues](https://github.com/yongchangsong/easy-music/issues) 确认任务进度和前置依赖。
 
 | 想解决的问题 | 先读 | 接下来 |
 | --- | --- | --- |
 | 谁会使用、什么算完成？ | [定位](product/vision.md) · [需求](product/requirements.md) | [迁移对照](product/feature-matrix.md) · [路线图](product/roadmap.md) |
 | 为什么这样设计？ | [决策索引](product/decisions.md) · [术语](../GLOSSARY.md) | [架构](architecture/overview.md) · [ADR](adr/README.md) |
-| P1 从哪里开始？ | [核心服务规格](specs/p1.md) · [任务依赖](tasks/p1/README.md) | [P1-01 启动与存储](../.scratch/p1/issues/01-bootstrap.md) · [测试与验收](agents/testing.md) |
+| 核心服务如何验收？ | [P1 规格](specs/p1.md) · [任务与依赖](tasks/p1/README.md) | [验收规则](agents/testing.md) · [实测记录](development/README.md) |
+| 技术验证得出了哪些结论？ | [P0 规格](specs/p0.md) · [任务归档](tasks/p0/README.md) | [结项复核](development/p0-decision.md) · [SQLite 选型](adr/0008-sqlite-driver.md) |
 
 ## 按角色阅读
 

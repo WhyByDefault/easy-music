@@ -2,7 +2,7 @@
 
 [English](README.md) · [旧版音乐迁移](../docs/guides/migration.zh-CN.md) · [JSON 配置示例](config.example.json) · [环境变量示例](easymusic.env.example)
 
-**当前新仓库没有已发布的镜像或预编译程序。** 以下是 P1-01 已实现的正式服务端最小启动、配置表和存储边界；完整业务接口与容器发布将在后续任务逐步交付。
+**本仓库尚未发布镜像或预编译程序。** 本文说明如何从源码启动服务、配置运行环境和隔离存储目录。交付计划见[路线图](../docs/product/roadmap.md)。
 
 ## 准备条件
 

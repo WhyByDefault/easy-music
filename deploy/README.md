@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Music migration](../docs/guides/migration.md) · [JSON config example](config.example.json) · [Env example](easymusic.env.example)
 
-**No image or prebuilt binary has been published from this repository yet.** This document covers the P1-01 production server entrypoint, configuration reference, and storage boundaries; full business APIs and container releases will follow in later tasks.
+**No image or prebuilt binary has been published from this repository yet.** This guide covers starting the server from source, configuring the runtime and keeping storage directories separate. See the [roadmap](../docs/product/roadmap.md) for planned releases.
 
 ## Prerequisites
 

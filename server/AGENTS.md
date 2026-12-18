@@ -1,6 +1,6 @@
 # Go 服务端
 
-实现前读[模块边界](../docs/architecture/server.md)、[存储](../docs/architecture/storage.md)、[流媒体](../docs/architecture/streaming.md)和[契约](../api/openapi/README.md)。
+按[模块边界](../docs/architecture/server.md)确定职责。改持久化时查[存储](../docs/architecture/storage.md)，改播放链路时查[流媒体](../docs/architecture/streaming.md)，改 API 时先核对[契约](../api/openapi/README.md)。
 
 - 模块名为 `github.com/yongchangsong/easy-music/server`。Go 版本、启动入口及逐项验证见[工程说明](../docs/development/README.md)。
 - 入口只做传输与基础校验，业务操作负责归属、状态和幂等。除刻意公开的最小入口外默认要求有效身份。

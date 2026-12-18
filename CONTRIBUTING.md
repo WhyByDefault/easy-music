@@ -2,7 +2,7 @@
 
 [简体中文](CONTRIBUTING.zh-CN.md)
 
-We are developing the [P1 core service](docs/specs/p1.md). Specification reviews, implementations and reproducible tests are welcome. Start with the [task list](docs/tasks/p1/README.md), then check issue status and dependencies in the [P1 milestone](https://github.com/yongchangsong/easy-music/milestone/2). See the [P0 archive](docs/tasks/p0/README.md) for earlier validation work.
+Specification reviews, implementations and reproducible tests are welcome. Find the phase specification and task list on the [roadmap](docs/product/roadmap.md), then check task status and dependencies in [GitHub Issues](https://github.com/yongchangsong/easy-music/issues).
 
 1. Check [project terms](GLOSSARY.md) and the relevant specification. For a behavior change, describe the expected outcome and a failure case first.
 2. Use a short branch from `main`. Keep one independently testable change per pull request. Update the contract before changing an API consumer.

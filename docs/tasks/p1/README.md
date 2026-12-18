@@ -2,7 +2,7 @@
 
 [阶段规格与验收](../../specs/p1.md) · [进入 P1 的依据](../../development/p0-decision.md) · [任务跟踪规则](../../agents/issue-tracker.md)
 
-执行进度见 [P1 里程碑](https://github.com/yongchangsong/easy-music/milestone/2)。任务卡与直接前置使用阶段内编号，GitHub 列为实际 Issue 编号。16 张卡对应 24 个验收场景。合并卡按 V 编号分别留证，全部满足后才完成该卡。卡片分诊描述规格准备情况，执行时以 GitHub 回读为准。P0-12 已关闭，P1-01 是唯一无阶段内前置的任务。
+执行进度与原生依赖见 [P1 里程碑](https://github.com/yongchangsong/easy-music/milestone/2)。任务卡与直接前置使用阶段内编号，GitHub 列为实际 Issue 编号。16 张卡对应 24 个验收场景。合并卡按 V 编号分别留证，全部满足后才完成该卡。卡片分诊仅描述规格准备情况。
 
 | 任务 | 可演示成果 | 直接前置 | 验收 | GitHub |
 | --- | --- | --- | --- | --- |

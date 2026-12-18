@@ -1,6 +1,6 @@
 # HTTP 契约工作区
 
-先定义版本化 REST 契约，再实现各端。[P1-01 服务](../../docs/development/README.md)已提供 `/v1/health` 和 `/v1/info`，三端正式契约校验由 [P1-02](../../.scratch/p1/issues/02-contract.md)推进。下方 P0 实验接口和样例仅供历史复验。
+先定义版本化 REST 契约，再实现各端。[服务启动检查](../../docs/development/README.md)使用 `/v1/health` 和 `/v1/info`。三端兼容性要求见[契约规格](../../docs/specs/p1/s6-admin.md)。下方 P0 实验接口和样例仅供历史复验。
 
 - 服务说明发布 API 版本、程序版本和可用能力。客户端按能力降级，无需推测服务器配置。旧版 Java 接口只作语义参照。
 - 约定统一的 HTTP 状态和可机读业务码 `code`，响应包含 `status`、用户可见的 `detail`、可追踪的 `requestId`，字段错误按需提供 `errors`。不暴露内部异常和私有路径。
