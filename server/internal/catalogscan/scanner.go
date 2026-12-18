@@ -436,7 +436,17 @@ func (c *Scanner) recheckSource(ctx context.Context, id string) error {
 }
 
 func (c *Scanner) verifiedRoot(source scanSource) (*os.Root, error) {
-	root, identity, err := c.openSource(source.path)
+	var root *os.Root
+	var identity string
+	var err error
+	if source.id == managedUploadSourceID {
+		if source.path != filepath.Join(c.config.DataDir, platform.UploadsDirName) {
+			return nil, errSource
+		}
+		root, identity, err = openManagedUploadRoot(c.config.DataDir, false)
+	} else {
+		root, identity, err = c.openSource(source.path)
+	}
 	if err != nil {
 		return nil, err
 	}

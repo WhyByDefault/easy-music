@@ -756,3 +756,145 @@ export function readCatalogTrackAvailability(value: unknown): CatalogTrackAvaila
   if (!isCatalogTrackAvailability(value)) throw Error("契约不匹配")
   return value
 }
+
+export interface CatalogUploadItem {
+  itemId: string
+  status: "pending" | "created" | "duplicate" | "failed"
+  trackId?: string
+  code?: "invalid_filename" | "unsupported_format" | "item_too_large" | "invalid_audio" | "item_unavailable" | "processing_timeout" | "interrupted"
+}
+export function isCatalogUploadItem(value: unknown): value is CatalogUploadItem {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.itemId === "string" && o.itemId.length >= 1 && o.itemId.length <= 64) &&
+    (typeof o.status === "string" && (o.status === "pending" || o.status === "created" || o.status === "duplicate" || o.status === "failed")) &&
+    (o.trackId === undefined || (typeof o.trackId === "string" && o.trackId.length >= 1 && o.trackId.length <= 64)) &&
+    (o.code === undefined || (typeof o.code === "string" && (o.code === "invalid_filename" || o.code === "unsupported_format" || o.code === "item_too_large" || o.code === "invalid_audio" || o.code === "item_unavailable" || o.code === "processing_timeout" || o.code === "interrupted")))
+}
+export function readCatalogUploadItem(value: unknown): CatalogUploadItem {
+  if (!isCatalogUploadItem(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogUploadBatch {
+  batchId: string
+  items: CatalogUploadItem[]
+}
+export function isCatalogUploadBatch(value: unknown): value is CatalogUploadBatch {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.batchId === "string" && o.batchId.length >= 1 && o.batchId.length <= 64) &&
+    (Array.isArray(o.items) && o.items.length >= 1 && o.items.length <= 8 && o.items.every((v0: unknown) => isCatalogUploadItem(v0)))
+}
+export function readCatalogUploadBatch(value: unknown): CatalogUploadBatch {
+  if (!isCatalogUploadBatch(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface MemberTrack {
+  id: string
+  copies: number
+  status: "active" | "unavailable"
+  metadata: CatalogMetadata
+}
+export function isMemberTrack(value: unknown): value is MemberTrack {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.id === "string" && o.id.length <= 64) &&
+    (typeof o.copies === "number" && Number.isSafeInteger(o.copies) && o.copies >= 0) &&
+    (typeof o.status === "string" && (o.status === "active" || o.status === "unavailable")) &&
+    isCatalogMetadata(o.metadata)
+}
+export function readMemberTrack(value: unknown): MemberTrack {
+  if (!isMemberTrack(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface MemberTrackPage {
+  items: MemberTrack[]
+  nextCursor?: string
+  total: number
+}
+export function isMemberTrackPage(value: unknown): value is MemberTrackPage {
+  if (!isRecord(value)) return false
+  const o = value
+  return (Array.isArray(o.items) && o.items.length <= 100 && o.items.every((v0: unknown) => isMemberTrack(v0))) &&
+    (o.nextCursor === undefined || (typeof o.nextCursor === "string" && o.nextCursor.length <= 512)) &&
+    (typeof o.total === "number" && Number.isSafeInteger(o.total) && o.total >= 0)
+}
+export function readMemberTrackPage(value: unknown): MemberTrackPage {
+  if (!isMemberTrackPage(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface MemberCatalogGroup {
+  id: string
+  name: string
+  trackCount: number
+  albumArtists?: string[]
+  sourceAlias?: string
+  relativePath?: string
+  parentId?: string
+}
+export function isMemberCatalogGroup(value: unknown): value is MemberCatalogGroup {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.id === "string" && o.id.length <= 64) &&
+    (typeof o.name === "string" && o.name.length <= 4096) &&
+    (typeof o.trackCount === "number" && Number.isSafeInteger(o.trackCount) && o.trackCount >= 0) &&
+    (o.albumArtists === undefined || (Array.isArray(o.albumArtists) && o.albumArtists.length <= 64 && o.albumArtists.every((v0: unknown) => (typeof v0 === "string" && v0.length <= 512)))) &&
+    (o.sourceAlias === undefined || (typeof o.sourceAlias === "string" && o.sourceAlias.length <= 64)) &&
+    (o.relativePath === undefined || (typeof o.relativePath === "string" && o.relativePath.length <= 4096)) &&
+    (o.parentId === undefined || (typeof o.parentId === "string" && o.parentId.length <= 64))
+}
+export function readMemberCatalogGroup(value: unknown): MemberCatalogGroup {
+  if (!isMemberCatalogGroup(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface MemberCatalogGroupPage {
+  items: MemberCatalogGroup[]
+  nextCursor?: string
+  total: number
+}
+export function isMemberCatalogGroupPage(value: unknown): value is MemberCatalogGroupPage {
+  if (!isRecord(value)) return false
+  const o = value
+  return (Array.isArray(o.items) && o.items.length <= 100 && o.items.every((v0: unknown) => isMemberCatalogGroup(v0))) &&
+    (o.nextCursor === undefined || (typeof o.nextCursor === "string" && o.nextCursor.length <= 512)) &&
+    (typeof o.total === "number" && Number.isSafeInteger(o.total) && o.total >= 0)
+}
+export function readMemberCatalogGroupPage(value: unknown): MemberCatalogGroupPage {
+  if (!isMemberCatalogGroupPage(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface MemberSearchPage {
+  items: MemberTrack[]
+  nextCursor?: string
+  truncated: boolean
+}
+export function isMemberSearchPage(value: unknown): value is MemberSearchPage {
+  if (!isRecord(value)) return false
+  const o = value
+  return (Array.isArray(o.items) && o.items.length <= 100 && o.items.every((v0: unknown) => isMemberTrack(v0))) &&
+    (o.nextCursor === undefined || (typeof o.nextCursor === "string" && o.nextCursor.length <= 512)) &&
+    typeof o.truncated === "boolean"
+}
+export function readMemberSearchPage(value: unknown): MemberSearchPage {
+  if (!isMemberSearchPage(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface MemberSearchRebuild {
+  indexed: number
+}
+export function isMemberSearchRebuild(value: unknown): value is MemberSearchRebuild {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.indexed === "number" && Number.isSafeInteger(o.indexed) && o.indexed >= 0)
+}
+export function readMemberSearchRebuild(value: unknown): MemberSearchRebuild {
+  if (!isMemberSearchRebuild(value)) throw Error("契约不匹配")
+  return value
+}

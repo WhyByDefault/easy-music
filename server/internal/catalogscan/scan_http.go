@@ -44,8 +44,12 @@ func (c *Scanner) Register(mux *http.ServeMux, admin func(bool, http.HandlerFunc
 }
 
 func serveCatalog(status int, handler catalogHandler) http.HandlerFunc {
+	return serveCatalogWithTimeout(status, 5*time.Second, handler)
+}
+
+func serveCatalogWithTimeout(status int, timeout time.Duration, handler catalogHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		value, err := handler(w, r.WithContext(ctx))
 		if err == nil {
@@ -66,6 +70,14 @@ func serveCatalog(status int, handler catalogHandler) http.HandlerFunc {
 		switch {
 		case errors.Is(err, errSource):
 			problem.Status, problem.Code, problem.Detail = 400, "invalid_source", "来源或探针不在允许范围内，或暂时不可读取"
+		case errors.Is(err, errStaleCursor):
+			problem.Status, problem.Code, problem.Detail = 400, "stale_cursor", "曲库已更新，请重新查询"
+		case errors.Is(err, errMemberQuery):
+			problem.Status, problem.Code, problem.Detail = 400, "invalid_request", "请检查曲库查询参数"
+		case errors.Is(err, errSearchTimeout):
+			problem.Status, problem.Code, problem.Detail = 503, "search_timeout", "搜索超时，请缩小查询范围或重试"
+		case errors.Is(err, errRebuildBusy):
+			problem.Status, problem.Code, problem.Detail = 409, "search_rebuild_busy", "曲库索引正在重建"
 		case errors.Is(err, errScanRequest):
 			problem.Status, problem.Code, problem.Detail = 400, "invalid_request", "请检查扫描请求参数"
 		case errors.Is(err, sql.ErrNoRows):

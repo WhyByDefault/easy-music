@@ -16,22 +16,22 @@
 | M06 | R02 目录扫描 · 保留 | CatalogIntegrationTest、catalog-api.md | P1 | 全量与增量结果一致，增量不重复解析未变音频，检查配套歌词，保存错误摘要 | 待验 |
 | M07 | R02 指纹与多路径 · 保留 | CatalogIntegrationTest | P1 | 改名、移动、改标签和新增同内容副本均不改 ID。移除一个副本仍可播 | 待验 |
 | M08 | R02 缺失与恢复 · 增强 | CatalogIntegrationTest | P1 | 断挂或部分失败不误下架。完整扫描确认最后一份缺失才下架，文件恢复沿用 ID | 待验 |
-| M09 | R02 批量上传 · 保留 | adminFlows.test.tsx | P1 | 多音频逐项反馈，处理失败不出现半成品，保留只读源目录 | 待验 |
-| M10 | R02 手动下架 · 保留 | TrackAvailabilityTest、AudioStreamingIntegrationTest | P2 | 下架后不出现在检索、漫游、推荐，所有档位拒播，重扫及外部导入不自动恢复 | 待验 |
+| M09 | R02 批量上传 · 保留 | adminFlows.test.tsx | P1 | 多音频逐项反馈，处理失败不出现半成品，保留只读源目录 | [V10 服务端通过](../development/README.md#p1-07--批量上传并逐项恢复失败)，浏览器待 V19 |
+| M10 | R02 手动下架 · 保留 | TrackAvailabilityTest、AudioStreamingIntegrationTest | P2 | 下架后不出现在检索、漫游、推荐，所有档位拒播，重扫及外部导入不自动恢复 | 成员浏览、搜索、原音与重启回归通过 [V10–V13](../development/member-search.md#实测结果)。漫游、推荐、转码及外部导入待验 |
 | M11 | R02 旧目录预览 · 新增 | LocalAudioStorage.java | P3 | 包含隐藏上传和导入目录，排除暂存，预览不入库，确认后原文件摘要不变 | 待验 |
 | M12 | R02 定时扫描与监听 · 新增 | 旧版手工扫描 | P4 | 可分别禁用，事件遗漏可被定时扫描补齐，失联保护同 M08 | 待验 |
 | M13 | R02 主动恢复与永久删除 · 新增 | 旧版逻辑下架 | P4 | 管理员可恢复，删除须独立确认且范围仅限受管文件，挂载路径不可删 | 待验 |
 | M14 | R03 元数据治理 · 保留 | adminFlows.test.tsx、CatalogIntegrationTest | P3 | 编辑曲目、艺人、专辑，三类封面替换生效，重扫保持手工覆盖 | 待验 |
 | M15 | R03 歌词来源 · 保留 | TrackDetailPage.tsx、catalog-api.md | P3 | 手工编辑可预览，清除后依次回落到同名 LRC 和内嵌歌词 | 待验 |
-| M16 | R03 搜索与浏览 · 保留 | LibraryScreen.kt、CatalogIntegrationTest | P2 | 歌名与艺人、多词匹配、精确优先、分页、艺人曲目、全部播放、清空历史可用 | 待验 |
-| M17 | R03 完整检索 · 增强 | CatalogIntegrationTest 与 catalog-api.md 存在差异 | P4 | 增加歌词、专辑、可见歌单、拼音首字母及模糊匹配，专辑和流派原接口能力在 P3 保留 | 待验 |
-| M18 | R03 分类与补全 · 增强 | CatalogController.java | P4 | 客户端按专辑、碟序、流派、文件夹浏览，补全默认关闭，启用后不覆盖手工值 | 待验 |
+| M16 | R03 搜索与浏览 · 保留 | LibraryScreen.kt、CatalogIntegrationTest | P2 | 歌名与艺人、多词匹配、精确优先、分页、艺人曲目、全部播放、清空历史可用 | 服务端匹配、排序、分页及艺人曲目通过 [V11–V12](../development/member-search.md#实测结果)。客户端全部播放与清空历史待验 |
+| M17 | R03 完整检索 · 增强 | CatalogIntegrationTest 与 catalog-api.md 存在差异 | P4 | 增加歌词、专辑、可见歌单、拼音首字母及模糊匹配，专辑和流派原接口能力在 P3 保留 | 歌词、专辑、拼音首字母、模糊搜索及专辑和流派接口通过 [V11–V12](../development/member-search.md#实测结果)。可见歌单搜索待验 |
+| M18 | R03 分类与补全 · 增强 | CatalogController.java | P4 | 客户端按专辑、碟序、流派、文件夹浏览，补全默认关闭，启用后不覆盖手工值 | 服务端分类和碟序通过 [V11](../development/member-search.md#实测结果)。客户端分类浏览与补全待验 |
 
 ## 播放和个人音乐资产
 
 | ID | 能力与去向 | 旧版证据 | 阶段 | 可观察的验收条件 | 结果 |
 | --- | --- | --- | --- | --- | --- |
-| M19 | R04 原音直传 · 保留 | AudioStreamingIntegrationTest、StreamResponsePlanTest | P1 | 原音逐字节一致，HEAD 无正文，单段、后缀、多段、越界分别校验 | 待验 |
+| M19 | R04 原音直传 · 保留 | AudioStreamingIntegrationTest、StreamResponsePlanTest | P1 | 原音逐字节一致，HEAD 无正文，单段、后缀、多段、越界分别校验 | 正式服务原音与续传通过 [V13](../development/README.md#p1-09--原音范围读取与续传)。Android 播放待验 |
 | M20 | R04 转码与缓存 · 保留 | TranscodeCacheIntegrationTest | P1 | 原音与 AAC 256/128 可用，同档同内容六请求只生成一次，失败可重试，缓存超额按 LRU 回收 | 待验 |
 | M21 | R04 设备音质 · 重做 | SettingsScreen.kt、MemberLibraryIntegrationTest | P2 | Wi-Fi、蜂窝、离线分别选档，设备间不相互覆盖，原音优先 | 待验 |
 | M22 | R04 省流与限额 · 新增 | 旧版三档 | P4 | AAC 64、关闭转码、兼容低码率直传、转码并发限额可验证 | 待验 |

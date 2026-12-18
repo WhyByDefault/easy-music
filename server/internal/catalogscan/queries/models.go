@@ -4,10 +4,25 @@
 
 package queries
 
+import (
+	"database/sql"
+)
+
 type CatalogSource struct {
 	ID          string
 	Path        string
 	Identity    string
 	Probe       string
 	ProbeDigest string
+}
+
+type CatalogUploadItem struct {
+	BatchID   string
+	ItemID    string
+	Position  int64
+	ObjectKey string
+	Extension string
+	Status    string
+	Code      string
+	TrackID   sql.NullString
 }

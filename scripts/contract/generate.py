@@ -471,7 +471,7 @@ def validate_document(doc: dict) -> None:
                 validate_standard_response_headers(resp_ctx, doc, headers)
 
                 content = resp.get("content")
-                if status_code == "204" or method == "head":
+                if status_code in {"204", "304"} or method == "head":
                     if content:
                         raise ValueError(f"{resp_ctx} 不得包含响应正文 content")
                     continue

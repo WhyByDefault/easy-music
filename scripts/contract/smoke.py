@@ -215,8 +215,9 @@ def verify_formal_service(root: Path, android: list[str] | None = None) -> None:
         "EASYMUSIC_PORT": "0",
     }
     with EasyMusicProcess(env) as server:
+        expected_info = "v1 0.1.0-dev true false false"
         runner.expect_ok(server.port, "/v1/health", "ready=true", suffix_args=["GET"])
-        runner.expect_ok(server.port, "/v1/info", "v1 0.1.0-dev false false false", suffix_args=["GET"])
+        runner.expect_ok(server.port, "/v1/info", expected_info, suffix_args=["GET"])
 
         # 真实服务的 404 与 405 错误契约核对
         runner.expect_ok(server.port, "/v1/not-registered", "404 not_found", suffix_args=["GET"])
@@ -226,11 +227,11 @@ def verify_formal_service(root: Path, android: list[str] | None = None) -> None:
         info = http_json(server.port, "/v1/info", 200)
         minimal_info = {"apiVersion": info["apiVersion"], "version": info["version"], "audio": info["audio"]}
         with replay(minimal_info) as port:
-            runner.expect_ok(port, "/v1/info", "v1 0.1.0-dev false false false", suffix_args=["GET"])
+            runner.expect_ok(port, "/v1/info", expected_info, suffix_args=["GET"])
 
         # 旧读者忽略新增未知可选字段（标量、嵌套对象、数组）
         with replay({**info, "futureFlag": True, "futureObj": {"nested": [1, 2]}}) as port:
-            runner.expect_ok(port, "/v1/info", "v1 0.1.0-dev false false false", suffix_args=["GET"])
+            runner.expect_ok(port, "/v1/info", expected_info, suffix_args=["GET"])
 
         # 缺失必填字段、错误类型、非法可选字段、非对象根节点
         missing = info.copy()
@@ -289,7 +290,7 @@ def verify_formal_service(root: Path, android: list[str] | None = None) -> None:
 
         offline.rename(data)
         runner.expect_ok(server.port, "/v1/health", "ready=true", suffix_args=["GET"])
-        runner.expect_ok(server.port, "/v1/info", "v1 0.1.0-dev false false false", suffix_args=["GET"])
+        runner.expect_ok(server.port, "/v1/info", expected_info, suffix_args=["GET"])
 
 
 def verify_complex_fixture(root: Path, android_serial: str | None = None) -> None:

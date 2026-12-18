@@ -547,3 +547,97 @@ fun readCatalogTrackAvailability(o: JSONObject) = CatalogTrackAvailability(
     if (o.has("delistedAt")) readString(o.get("delistedAt"), null, null, null, null, true) else null,
     if (o.has("restoredAt")) readString(o.get("restoredAt"), null, null, null, null, true) else null
 )
+
+data class CatalogUploadItem(
+    val itemId: String,
+    val status: String,
+    val trackId: String?,
+    val code: String?,
+)
+fun readCatalogUploadItem(o: JSONObject) = CatalogUploadItem(
+    readString(o.get("itemId"), 1, 64, null, null, false),
+    readString(o.get("status"), null, null, setOf("pending", "created", "duplicate", "failed"), null, false),
+    if (o.has("trackId")) readString(o.get("trackId"), 1, 64, null, null, false) else null,
+    if (o.has("code")) readString(o.get("code"), null, null, setOf("invalid_filename", "unsupported_format", "item_too_large", "invalid_audio", "item_unavailable", "processing_timeout", "interrupted"), null, false) else null
+)
+
+data class CatalogUploadBatch(
+    val batchId: String,
+    val items: List<CatalogUploadItem>,
+)
+fun readCatalogUploadBatch(o: JSONObject) = CatalogUploadBatch(
+    readString(o.get("batchId"), 1, 64, null, null, false),
+    readList(o.get("items"), 1, 8) { v0 -> readCatalogUploadItem(v0 as JSONObject) }
+)
+
+data class MemberTrack(
+    val id: String,
+    val copies: Long,
+    val status: String,
+    val metadata: CatalogMetadata,
+)
+fun readMemberTrack(o: JSONObject) = MemberTrack(
+    readString(o.get("id"), null, 64, null, null, false),
+    readLong(o.get("copies"), 0L, null),
+    readString(o.get("status"), null, null, setOf("active", "unavailable"), null, false),
+    readCatalogMetadata(o.get("metadata") as JSONObject)
+)
+
+data class MemberTrackPage(
+    val items: List<MemberTrack>,
+    val nextCursor: String?,
+    val total: Long,
+)
+fun readMemberTrackPage(o: JSONObject) = MemberTrackPage(
+    readList(o.get("items"), null, 100) { v0 -> readMemberTrack(v0 as JSONObject) },
+    if (o.has("nextCursor")) readString(o.get("nextCursor"), null, 512, null, null, false) else null,
+    readLong(o.get("total"), 0L, null)
+)
+
+data class MemberCatalogGroup(
+    val id: String,
+    val name: String,
+    val trackCount: Long,
+    val albumArtists: List<String>?,
+    val sourceAlias: String?,
+    val relativePath: String?,
+    val parentId: String?,
+)
+fun readMemberCatalogGroup(o: JSONObject) = MemberCatalogGroup(
+    readString(o.get("id"), null, 64, null, null, false),
+    readString(o.get("name"), null, 4096, null, null, false),
+    readLong(o.get("trackCount"), 0L, null),
+    if (o.has("albumArtists")) readList(o.get("albumArtists"), null, 64) { v0 -> readString(v0, null, 512, null, null, false) } else null,
+    if (o.has("sourceAlias")) readString(o.get("sourceAlias"), null, 64, null, null, false) else null,
+    if (o.has("relativePath")) readString(o.get("relativePath"), null, 4096, null, null, false) else null,
+    if (o.has("parentId")) readString(o.get("parentId"), null, 64, null, null, false) else null
+)
+
+data class MemberCatalogGroupPage(
+    val items: List<MemberCatalogGroup>,
+    val nextCursor: String?,
+    val total: Long,
+)
+fun readMemberCatalogGroupPage(o: JSONObject) = MemberCatalogGroupPage(
+    readList(o.get("items"), null, 100) { v0 -> readMemberCatalogGroup(v0 as JSONObject) },
+    if (o.has("nextCursor")) readString(o.get("nextCursor"), null, 512, null, null, false) else null,
+    readLong(o.get("total"), 0L, null)
+)
+
+data class MemberSearchPage(
+    val items: List<MemberTrack>,
+    val nextCursor: String?,
+    val truncated: Boolean,
+)
+fun readMemberSearchPage(o: JSONObject) = MemberSearchPage(
+    readList(o.get("items"), null, 100) { v0 -> readMemberTrack(v0 as JSONObject) },
+    if (o.has("nextCursor")) readString(o.get("nextCursor"), null, 512, null, null, false) else null,
+    o.get("truncated") as Boolean
+)
+
+data class MemberSearchRebuild(
+    val indexed: Long,
+)
+fun readMemberSearchRebuild(o: JSONObject) = MemberSearchRebuild(
+    readLong(o.get("indexed"), 0L, null)
+)

@@ -32,14 +32,15 @@ const (
 type audioFormat struct {
 	demuxer string
 	codecs  []string
+	mime    string
 }
 
 var scanFormats = map[string]audioFormat{
-	".flac": {"flac", []string{"flac"}},
-	".m4a":  {"mov", []string{"alac", "aac"}},
-	".alac": {"mov", []string{"alac"}},
-	".mp3":  {"mp3", []string{"mp3"}},
-	".aac":  {"aac", []string{"aac"}},
+	".flac": {"flac", []string{"flac"}, "audio/flac"},
+	".m4a":  {"mov", []string{"alac", "aac"}, "audio/mp4"},
+	".alac": {"mov", []string{"alac"}, "audio/mp4"},
+	".mp3":  {"mp3", []string{"mp3"}, "audio/mpeg"},
+	".aac":  {"aac", []string{"aac"}, "audio/aac"},
 }
 
 var (
@@ -142,6 +143,8 @@ func runMedia(ctx context.Context, f *os.File, tool string, max int, args ...str
 	out := &cappedOutput{max: max}
 	cmd := exec.CommandContext(ctx, tool, args...)
 	cmd.Stdin, cmd.Stdout, cmd.WaitDelay = f, out, time.Second
+	// 媒体工具只需要命令路径和固定语言环境，无需读取服务部署变量。
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C"}
 	if err := cmd.Run(); err != nil {
 		return nil, errScanAudio
 	}

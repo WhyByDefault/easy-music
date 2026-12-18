@@ -37,4 +37,8 @@ EASYMUSIC_DATA_DIR="$(mktemp -d)" server/bin/easymusic
 
 Run `curl http://127.0.0.1:8080/v1/health` in another terminal. Expect `{"ready":true}` when the service is ready. Press Ctrl+C in the server terminal to stop it. Use the P0 prototype only with synthetic data and keep its data directory separate from the service.
 
+## Play an original track
+
+Sign in as a member and request `GET /v1/audio/{id}` for a track in the shared catalog. `HEAD` gives you the media type, length and strong ETag. To resume a download, send a byte `Range` with the previous ETag in `If-Range`. A stale `If-Range` makes the server ignore the entire range, including invalid ranges or requests for more than eight ranges. Check the response body against `Content-Length`. Append a complete matching `206 Partial Content` response or replace the partial file with a complete `200 OK` response. Administrator previews use the same availability rules. See the [original audio API](api/openapi/README.md#正式原音读取).
+
 [Apache License 2.0](LICENSE) · [Third-party materials](THIRD_PARTY.md)

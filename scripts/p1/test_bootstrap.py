@@ -166,7 +166,7 @@ class P1BootstrapTest(unittest.TestCase):
                 self.assertEqual(info["apiVersion"], "v1")
                 self.assertTrue(info["version"])
                 self.assertNotEqual(info["version"], "p0")
-                self.assertIs(info["audio"], False)
+                self.assertIs(info["audio"], True)
                 self.assertIs(info["transcode"], False)
                 self.assertIs(info["relay"], False)
 
@@ -196,14 +196,21 @@ class P1BootstrapTest(unittest.TestCase):
                     st, _, _ = wire_request(bound_port, "GET", path)
                     self.assertEqual(st, 200)
 
-                # 排除所有 P0/实验路由，检查 404 与 405 + Allow
+                # 正式音频入口必须拒绝模拟身份，HEAD 拒绝时同样无正文
+                for method in ("GET", "HEAD"):
+                    st, hdrs, raw_body = wire_request(bound_port, method, "/v1/audio/1")
+                    self.assertEqual(st, 401)
+                    self.assertEqual(hdrs.get("Cache-Control"), "no-store")
+                    if method == "HEAD":
+                        self.assertEqual(raw_body, b"")
+
+                # 排除仅属于 P0 的实验路由，检查 404 与 405 + Allow
                 for exp_path in (
                     "/",
                     "/v1/tracks",
                     "/v1/events",
                     "/v1/storage",
                     "/v1/snapshot",
-                    "/v1/audio/1",
                     "/v1/legacy/preview",
                     "/v1/imports/preview",
                     "/v1/audio-cache",
@@ -229,7 +236,7 @@ class P1BootstrapTest(unittest.TestCase):
             self.assertTrue(db_path.is_file())
             with sqlite3.connect(db_path) as conn:
                 self.assertEqual(conn.execute("PRAGMA application_id").fetchone()[0], 1162691650)
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 4)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 6)
                 self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
                 conn.execute(
                     "INSERT INTO platform_settings (key, value, updated_at) VALUES (?, ?, ?)",
