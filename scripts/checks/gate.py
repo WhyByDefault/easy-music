@@ -13,7 +13,7 @@ def run(*args):
 def wait(sha):
     for _ in range(90):
         runs = json.loads(run("gh", "run", "list", "--repo", REPO, "--workflow", "check.yml",
-                              "--event", "push", "--branch", "main", "--commit", sha,
+                              "--branch", "main", "--commit", sha,
                               "--json", "headSha,status,conclusion,url", "--limit", "1"))
         if runs and runs[0]["headSha"] == sha and runs[0]["status"] == "completed":
             print(runs[0]["url"])

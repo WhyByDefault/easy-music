@@ -31,4 +31,4 @@
 
 沿用用户指定的工作流。调用 `implement` 时逐票完成开发、测试、审查和修复。提交、推送和远端操作分别遵循实际授权。中断后先保留未提交改动，核对原票、分支、远端提交、CI、评论和关闭状态，沿用原来的单票或批量范围，只补缺失步骤。
 
-获授权推送 main 后，在干净的对应检出运行 `python3 scripts/checks/gate.py`。失败先修复，超时或主干变化先核对，保持任务开放。只有退出码为零且获授权时，才用 `gh issue comment` 将输出的提交、CI 链接和验收证据附到该票。回读确认评论后用 `gh issue close` 关闭，再核对关闭状态，按所选模式停止或继续。
+日常开发阶段 `.github/workflows/check.yml` 改为手动触发（`workflow_dispatch`），单票合并推送 `main` 后不再强等远端 CI。获授权推送 `main` 前须在本地干净检出通过 `./scripts/local.sh ./scripts/check.sh` 及受影响的专项/竞态测试；推送完成后核对远端 `main` 提交一致，且获授权时用 `gh issue comment` 将提交 SHA、本地验收证据（并注明远端 CI 未运行）附到该票，回读确认评论后用 `gh issue close` 关闭并核对关闭状态。仅在阶段结项、发布门禁或维护者显式要求触发远端 CI 时，手动运行 `check.yml` 并使用 `python3 scripts/checks/gate.py` 核对通过后再附 CI 链接关票。
