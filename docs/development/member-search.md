@@ -30,11 +30,10 @@ shasum -a 256 server/internal/catalogscan/unihan/kMandarin.txt
 
 ## 复现
 
-在根目录构建正式服务，在具备 FFmpeg 和 ffprobe 的环境运行回归。测试使用独立 SQLite、虚构账号和可再生 FLAC，并联验上传、成员搜索、原音范围读取与手工下架。
+从根目录运行[本地媒体验收](README.md#本地媒体验收)。测试使用独立 SQLite、虚构账号和可再生 FLAC，并联验上传、成员搜索、原音范围读取与手工下架。
 
 ```sh
-./scripts/local.sh sh -c 'cd server && CGO_ENABLED=0 go build -o bin/easymusic ./cmd/easymusic'
-EASYMUSIC_BINARY=server/bin/easymusic python3 -m unittest discover -s scripts/p1 -p test_member_catalog.py -v
+./scripts/local.sh --media test_member_catalog
 ```
 
 520 首性能样本通过正式扫描和正式会话准备。每轮校对全部分页后，在首、中、末页分别预热 10 次和计时 100 次。HTTP 响应解析计入延迟。P95 取升序第 95 项。近似高候选、查询超时、取消和故障恢复单独报告。原始输出使用 JSONL，便于复核分位数。

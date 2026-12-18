@@ -8,6 +8,20 @@
 
 脚本检查文档链接、P0 任务依赖与生成文件，运行 Go 静态检查、测试和构建，分别对 P1 服务和 P0 原型执行回环测试。CI 使用同一入口。[P1 任务依赖](../tasks/p1/README.md)按[任务跟踪规则](../agents/issue-tracker.md)在 GitHub 核对。新增文件也参与检查，交付前另查 `git status --short --untracked-files=all`。性能实验只使用隔离合成数据。
 
+## 本地媒体验收
+
+宿主机没有 FFmpeg 时，用现有本地实验镜像运行正式服务的扫描、上传、成员检索和原音回归。入口根据镜像架构交叉构建 Linux 服务，在断网容器里使用合成媒体、临时 SQLite 和容器内回环端口。[本地媒体验收脚本](../../scripts/p1/check-media.sh)
+
+```sh
+# 跑完整媒体验收
+./scripts/local.sh --media
+
+# 按 unittest 模块、测试类或方法补验
+./scripts/local.sh --media test_uploads test_original
+```
+
+需要已缓存 Go 模块和一个含 Python 3.11+、FFmpeg、ffprobe 的本地 Linux arm64 或 amd64 镜像。默认复用 `easy-p0-lab:local`，可用 `LAB_IMAGE` 指定同类镜像。执行时打印用例明细、实际执行数和跳过数。镜像或工具缺失、零用例、跳过或测试失败均返回非零。保留完整标准输出、标准错误和退出码作为验收证据。
+
 ## P1-01 · 正式服务启动与存储恢复
 
 正式服务端入口位于 `server/cmd/easymusic`，由 `server/internal/platform` 承载两阶段配置解析（`EASYMUSIC_*` > JSON 配置文件 > 数据库持久化设置 > 默认值）、纯 Go SQLite 连接池与有界可取消单写者队列（[ADR 0008](../adr/0008-sqlite-driver.md)，独立应用标识 `1162691650`）、版本化迁移与升级前原子快照，以及结构化 JSON 脱敏诊断日志。完整配置表、目录隔离规则与双语示例见[部署说明](../../deploy/README.zh-CN.md)与 [Deployment Guide](../../deploy/README.md)。
@@ -118,11 +132,10 @@ GORACE=halt_on_error=1 EASYMUSIC_BINARY=server/bin/easymusic-member-race GOMAXPR
 
 [扫描接口](../../api/openapi/README.md#正式曲库扫描)由正式扫描模块实现。源文件仅通过只读描述符传给媒体工具。首次登记提交全扫，后续扫描独立保存任务和检查点。增量按源文件摘要跳过音频解析，每次重新检查配套歌词和封面。中断时以当前来源及已保存候选的摘要为依据继续，无法核对时保留上次已发布的曲库。
 
-构建正式服务，并在 PATH 提供 FFmpeg 和 ffprobe 后执行专项回归。脚本只使用临时 SQLite 库及合成媒体。
+通过[本地媒体验收](#本地媒体验收)执行正式服务的扫描回归，另跑 Go 竞态检查。
 
 ```sh
-./scripts/local.sh sh -c 'cd server && CGO_ENABLED=0 go build -o bin/easymusic ./cmd/easymusic'
-./scripts/local.sh python3 -m unittest discover -s scripts/p1 -p test_catalog.py -v
+./scripts/local.sh --media test_catalog
 ./scripts/local.sh sh -c 'cd server && go test -race ./internal/catalogscan'
 ```
 
@@ -138,12 +151,11 @@ GORACE=halt_on_error=1 EASYMUSIC_BINARY=server/bin/easymusic-member-race GOMAXPR
 [批量上传接口](../../api/openapi/README.md#正式批量上传)使用正式管理员会话，上传片段受批次和条目标识约束。首次提交即固定清单，客户端保留批次标识即可在重启后按原顺序回读和重试失败项。
 
 ```sh
-(cd server && CGO_ENABLED=0 go build -o bin/easymusic ./cmd/easymusic)
-python3 -m unittest discover -s scripts/p1 -p test_uploads.py -v
-(cd server && go test -race ./internal/catalogscan ./internal/auth ./internal/platform)
+./scripts/local.sh --media test_uploads
+./scripts/local.sh sh -c 'cd server && go test -race ./internal/catalogscan ./internal/auth ./internal/platform'
 ```
 
-媒体专项需要 PATH 中提供 FFmpeg 与 ffprobe。测试从空隔离目录启动正式服务，仅使用合成音频、一次性 SQLite 和虚构账号。发布故障测试用实际音频探测包装器与隔离库写锁控制强杀窗口。
+测试从空隔离目录启动正式服务。发布故障测试用实际音频探测包装器与隔离库写锁控制强杀窗口。
 
 | 场景 | 基线和环境 | 操作与预期 | 实际与证据 | 判定 |
 | --- | --- | --- | --- | --- |
@@ -165,12 +177,8 @@ V10–V13 交付前按 `security-audit` 只读核对仓库鉴权与 P0 隔离、
 
 [正式原音接口](../../api/openapi/README.md#正式原音读取)在真实账号、隔离 SQLite 与合成媒体上验收。改动前，匿名请求得到未注册路由的 404。改动后，正式入口按会话返回 401，并且在 `/v1/info` 公布原音能力。
 
-在 Linux arm64 环境提供 Go 1.26.12、FFmpeg 和 ffprobe 后，从仓库根目录执行：
-
 ```sh
-(cd server && CGO_ENABLED=0 go build -trimpath -o bin/easymusic ./cmd/easymusic)
-EASYMUSIC_BINARY=server/bin/easymusic GOMAXPROCS=2 GOMEMLIMIT=512MiB \
-  python3 -m unittest discover -s scripts/p1 -p test_original.py -v
+./scripts/local.sh --media test_original
 ```
 
 在本地断网 Linux arm64 容器运行，使用正式纯 Go 服务与 FFmpeg 合成音频。完整输入与预期字节由回归脚本生成。本机 macOS 运行了账号入口及全仓检查，缺少 FFmpeg 的媒体用例由容器补验。
