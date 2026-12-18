@@ -54,9 +54,22 @@ VALUES(sqlc.arg(track_id),1,sqlc.arg(delisted_at))
 ON CONFLICT(track_id) DO UPDATE SET delisted=1,delisted_at=excluded.delisted_at
 WHERE catalog_track_overrides.delisted=0;
 
+-- name: OpenTrackDelistWindow :exec
+INSERT INTO catalog_track_delist_windows(track_id,delisted_at,restored_at)
+SELECT sqlc.arg(track_id),sqlc.arg(delisted_at),NULL
+WHERE NOT EXISTS (
+    SELECT 1 FROM catalog_track_delist_windows
+    WHERE track_id=sqlc.arg(track_id) AND restored_at IS NULL
+);
+
 -- name: RestoreTrack :exec
 UPDATE catalog_track_overrides SET delisted=0,restored_at=sqlc.arg(restored_at)
 WHERE track_id=sqlc.arg(track_id);
+
+-- name: CloseTrackDelistWindow :exec
+UPDATE catalog_track_delist_windows
+SET restored_at=sqlc.arg(restored_at)
+WHERE track_id=sqlc.arg(track_id) AND restored_at IS NULL;
 
 -- name: ListRestorableCopies :many
 SELECT c.source_id,c.path,c.digest,c.file_key, src.path AS source_path,src.identity,src.probe,src.probe_digest

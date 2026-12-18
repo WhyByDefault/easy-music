@@ -17,6 +17,7 @@ import (
 
 	"github.com/yongchangsong/easy-music/server/internal/catalogscan"
 	"github.com/yongchangsong/easy-music/server/internal/contract"
+	"github.com/yongchangsong/easy-music/server/internal/platform"
 	"github.com/yongchangsong/easy-music/server/internal/streaming/transcode"
 )
 
@@ -268,5 +269,131 @@ func TestTranscodeHTTPHeadersRangesConditionsAndRechecks(t *testing.T) {
 	revokedRec := <-doneAuth
 	if revokedRec.Code != http.StatusUnauthorized {
 		t.Fatalf("auth revoked during wait status = %d, want 401", revokedRec.Code)
+	}
+}
+
+func TestTranscodeRecheckRejectsSourceDigestChange(t *testing.T) {
+	root := t.TempDir()
+	tid := strings.Repeat("b", 64)
+	encodeStarted := make(chan struct{})
+	encodeRelease := make(chan struct{})
+	var sourceContent atomic.Value
+	sourceContent.Store([]byte("original-version-1"))
+
+	runner := &stubRunner{
+		encodeFn: func(ctx context.Context, in *os.File, demuxer string, q transcode.Quality, outPath string) error {
+			close(encodeStarted)
+			<-encodeRelease
+			return os.WriteFile(outPath, bytes.Repeat([]byte("m4a-v1-"), 32), 0o600)
+		},
+	}
+	svc, err := transcode.NewService(transcode.Options{
+		CacheDir:          filepath.Join(root, "cache"),
+		Enabled:           true,
+		ConfiguredMaxJobs: 1,
+		CPUQuota:          1,
+		CacheMaxBytes:     1 << 20,
+		Runner:            runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	mux := http.NewServeMux()
+	passAuth := func(_ bool, next http.HandlerFunc) http.HandlerFunc { return next }
+	Register(mux, Options{
+		Transcoder:  svc,
+		RequireAuth: passAuth,
+		openMedia: func(ctx context.Context, id string) (*openedMedia, error) {
+			data := sourceContent.Load().([]byte)
+			return makeOpenedMedia(t, root, id, "audio/flac", "flac", data), nil
+		},
+	})
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/audio/"+tid+"?quality=aac_128", nil))
+		done <- rec
+	}()
+
+	<-encodeStarted
+	// 等待转码期间源副本被替换为不同字节
+	sourceContent.Store([]byte("replaced-version-2"))
+	close(encodeRelease)
+
+	rec := <-done
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("digest change during wait status = %d, want 503 (body=%s)", rec.Code, rec.Body.String())
+	}
+	var prob contract.Problem
+	if err := json.Unmarshal(rec.Body.Bytes(), &prob); err != nil || prob.Code != "audio_unavailable" {
+		t.Fatalf("digest change problem = %+v err=%v, want audio_unavailable", prob, err)
+	}
+}
+
+func TestTranscodeClientCancelDoesNotWrite503OrTranscodeFailed(t *testing.T) {
+	root := t.TempDir()
+	tid := strings.Repeat("c", 64)
+	encodeStarted := make(chan struct{})
+
+	runner := &stubRunner{
+		encodeFn: func(ctx context.Context, in *os.File, demuxer string, q transcode.Quality, outPath string) error {
+			close(encodeStarted)
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}
+	svc, err := transcode.NewService(transcode.Options{
+		CacheDir:          filepath.Join(root, "cache"),
+		Enabled:           true,
+		ConfiguredMaxJobs: 1,
+		CPUQuota:          1,
+		CacheMaxBytes:     1 << 20,
+		Runner:            runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	var logBuf bytes.Buffer
+	logger, err := platform.NewLogger(&logBuf, "info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	passAuth := func(_ bool, next http.HandlerFunc) http.HandlerFunc { return next }
+	handler := platform.NewHTTPHandler(platform.HTTPOptions{
+		Logger: logger,
+		Register: func(mux *http.ServeMux) {
+			Register(mux, Options{
+				Transcoder:  svc,
+				RequireAuth: passAuth,
+				openMedia: func(ctx context.Context, id string) (*openedMedia, error) {
+					return makeOpenedMedia(t, root, id, "audio/flac", "flac", []byte("cancel-source")), nil
+				},
+			})
+		},
+	})
+
+	reqCtx, cancel := context.WithCancel(context.Background())
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req := httptest.NewRequest(http.MethodGet, "/v1/audio/"+tid+"?quality=aac_128", nil).WithContext(reqCtx)
+		handler.ServeHTTP(rec, req)
+	}()
+
+	<-encodeStarted
+	cancel()
+	<-done
+
+	if rec.Body.Len() != 0 {
+		t.Fatalf("canceled request should not write problem body, got status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(logBuf.String(), "transcode_failed") {
+		t.Fatalf("canceled request polluted diagnostic error_code with transcode_failed: %s", logBuf.String())
 	}
 }

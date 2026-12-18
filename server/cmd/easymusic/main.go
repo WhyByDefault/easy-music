@@ -72,7 +72,6 @@ func main() {
 				Enabled:           cfg.Runtime.TranscodeEnabled,
 				ConfiguredMaxJobs: cfg.Runtime.TranscodeMaxJobs,
 				CacheMaxBytes:     cfg.Runtime.TranscodeCacheMaxBytes,
-				Logger:            logger,
 			})
 			if err != nil {
 				stopScan()

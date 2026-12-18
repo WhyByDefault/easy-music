@@ -188,4 +188,134 @@ describe("AdminApiClient", () => {
         err.requestId === "req-429-1",
     )
   })
+
+  it("refreshes expired access session before retrying logout so server session and cookies are revoked", async () => {
+    let refreshCount = 0
+    let logoutAttempts = 0
+    let currentCsrf = "csrf-old-token-0123456789"
+    const logoutCsrfHeaders: Array<string | null> = []
+
+    const client = createAdminApiClient({
+      getCsrfToken: () => currentCsrf,
+      onSessionRotated: (resp) => {
+        if (resp.csrfToken) {
+          currentCsrf = resp.csrfToken
+        }
+      },
+      fetchImpl: async (input, init) => {
+        const url = String(input)
+        const headers = new Headers(init?.headers)
+        if (url === "/v1/auth/logout") {
+          logoutAttempts++
+          logoutCsrfHeaders.push(headers.get("X-CSRF-Token"))
+          if (logoutAttempts === 1) {
+            return jsonResponse(401, {
+              status: 401,
+              code: "session_expired",
+              detail: "expired",
+              requestId: "req-logout-exp",
+            })
+          }
+          return new Response(null, { status: 204, headers: { "X-Request-Id": "req-logout-ok" } })
+        }
+        if (url === "/v1/auth/refresh") {
+          refreshCount++
+          return jsonResponse(200, sampleAuthSession)
+        }
+        throw new Error(`unexpected url ${url}`)
+      },
+    })
+
+    await client.logout()
+    assert.equal(refreshCount, 1)
+    assert.equal(logoutAttempts, 2)
+    assert.deepEqual(logoutCsrfHeaders, [
+      "csrf-old-token-0123456789",
+      sampleAuthSession.csrfToken,
+    ])
+  })
+
+  it("does not abort shared single-flight refresh when one concurrent caller aborts its signal", async () => {
+    let refreshCount = 0
+    let refreshAborted = false
+    const gate: { release: (() => void) | null } = { release: null }
+    let statusAttempts = 0
+    let memberAttempts = 0
+    let currentCsrf = "csrf-initial-token-0123456789"
+
+    const client = createAdminApiClient({
+      getCsrfToken: () => currentCsrf,
+      onSessionRotated: (resp) => {
+        if (resp.csrfToken) {
+          currentCsrf = resp.csrfToken
+        }
+      },
+      fetchImpl: async (input, init) => {
+        const url = String(input)
+        if (url === "/v1/auth/refresh") {
+          refreshCount++
+          return await new Promise<Response>((resolve, reject) => {
+            if (init?.signal) {
+              init.signal.addEventListener("abort", () => {
+                refreshAborted = true
+                const err = new Error("aborted")
+                err.name = "AbortError"
+                reject(err)
+              })
+            }
+            gate.release = () => resolve(jsonResponse(200, sampleAuthSession))
+          })
+        }
+        if (url === "/v1/admin/status") {
+          statusAttempts++
+          if (statusAttempts === 1) {
+            return jsonResponse(401, {
+              status: 401,
+              code: "session_expired",
+              detail: "expired",
+              requestId: "req-st-1",
+            })
+          }
+          return jsonResponse(200, { initialized: true, activeUsers: 3, activeAdmins: 1 })
+        }
+        if (url.startsWith("/v1/admin/members")) {
+          memberAttempts++
+          if (memberAttempts === 1) {
+            return jsonResponse(401, {
+              status: 401,
+              code: "session_expired",
+              detail: "expired",
+              requestId: "req-mem-1",
+            })
+          }
+          return jsonResponse(200, { items: [sampleAuthSession.user] })
+        }
+        throw new Error(`unexpected url ${url}`)
+      },
+    })
+
+    const controllerA = new AbortController()
+    const reqA = client.getAdminStatus(controllerA.signal)
+    const reqB = client.listMembers(undefined)
+
+    // 等待共享 refresh 已发起
+    for (let i = 0; i < 20 && !gate.release; i++) {
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    assert.ok(gate.release, "expected shared refresh to start")
+
+    // 取消首个触发 refresh 的请求 A
+    controllerA.abort()
+    await assert.rejects(
+      () => reqA,
+      (err: unknown) => err instanceof ApiError && err.kind === "aborted",
+    )
+
+    // 放行共享 refresh：不能被 reqA 连带中止，请求 B 必须顺利续期并重试成功
+    assert.equal(refreshAborted, false)
+    gate.release()
+    const page = await reqB
+    assert.equal(refreshCount, 1)
+    assert.equal(page.items.length, 1)
+  })
 })

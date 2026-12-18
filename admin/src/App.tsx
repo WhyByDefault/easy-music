@@ -119,6 +119,10 @@ export function App() {
         return
       }
 
+      const isUnauthenticatedBootErr = (err: unknown): boolean =>
+        err instanceof ApiError &&
+        (err.status === 401 || (err.status === 403 && err.code === "csrf_rejected"))
+
       try {
         const me = await api.getMe()
         if (me.user.role !== "admin") {
@@ -149,14 +153,16 @@ export function App() {
             })
             return
           }
-          if (adminErr instanceof ApiError && adminErr.status === 401) {
+          if (isUnauthenticatedBootErr(adminErr)) {
+            api.clearCachedCsrf()
             dispatch({ type: "SET_UNAUTHENTICATED", serviceInfo: info })
             return
           }
           throw adminErr
         }
       } catch (meErr) {
-        if (meErr instanceof ApiError && meErr.status === 401) {
+        if (isUnauthenticatedBootErr(meErr)) {
+          api.clearCachedCsrf()
           dispatch({ type: "SET_UNAUTHENTICATED", serviceInfo: info })
           return
         }
@@ -211,6 +217,10 @@ export function App() {
           adminStatus,
         })
       } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          dispatch({ type: "SET_UNAUTHENTICATED" })
+          return
+        }
         if (err instanceof ApiError && err.status === 403 && err.code === "forbidden") {
           dispatch({
             type: "SET_FORBIDDEN",
@@ -219,12 +229,12 @@ export function App() {
           })
           return
         }
-        // 即便状态概要瞬时波动，也先进入管理视图并在页内可重试
+        // 非 401/403 瞬时错误时允许进入管理视图，但不伪造统计数（留空由页内拉取或重试）
         dispatch({
           type: "SET_AUTHENTICATED",
           user: resp.user,
           session: resp.session,
-          adminStatus: { initialized: true, activeUsers: 1, activeAdmins: 1 },
+          adminStatus: null,
         })
       }
     },
@@ -260,6 +270,13 @@ export function App() {
   const handleMembersLoaded = useCallback(
     (items: AuthUser[], nextCursor: string | null, append: boolean) => {
       dispatch({ type: "SET_MEMBERS", items, nextCursor, append })
+    },
+    [],
+  )
+
+  const handleMemberStatusPatched = useCallback(
+    (memberId: string, status: "active" | "disabled") => {
+      dispatch({ type: "PATCH_MEMBER_STATUS", memberId, status })
     },
     [],
   )
@@ -392,6 +409,7 @@ export function App() {
           memberSessions={state.protectedData.memberSessions}
           onAdminStatusLoaded={handleAdminStatusLoaded}
           onMembersLoaded={handleMembersLoaded}
+          onMemberStatusPatched={handleMemberStatusPatched}
           onSelectMember={handleSelectMember}
           onMemberSessionsLoaded={handleMemberSessionsLoaded}
           onSelfSessionRevoked={handleSelfSessionRevoked}

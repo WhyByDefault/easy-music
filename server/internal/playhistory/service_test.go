@@ -88,9 +88,9 @@ func TestRecordBatchIdempotencyConflictRollbackAndIsolation(t *testing.T) {
 		t.Fatalf("首次提交计数 = %+v，预期 Accepted=2 Deduplicated=1", res)
 	}
 
-	// 2. 重放相同事件（.5Z 与 .500Z 等价）
+	// 2. 重放相同事件（.5Z 与 .500Z 等价，+00:00 与 Z 等价归一化）
 	res, err = svc.RecordBatch(ctx, userA, []playhistory.EventInput{
-		{EventID: "evt-1", TrackID: trackA, PlayedAt: "2026-01-01T10:00:00Z"},
+		{EventID: "evt-1", TrackID: trackA, PlayedAt: "2026-01-01T10:00:00+00:00"},
 		{EventID: "evt-2", TrackID: trackB, PlayedAt: "2026-01-01T10:05:00.5Z"},
 	})
 	if err != nil {
@@ -98,6 +98,23 @@ func TestRecordBatchIdempotencyConflictRollbackAndIsolation(t *testing.T) {
 	}
 	if res.Accepted != 0 || res.Deduplicated != 2 {
 		t.Fatalf("重放计数 = %+v，预期 Accepted=0 Deduplicated=2", res)
+	}
+
+	// 2b. 直接使用 +00:00 提交新事件，应成功入账并归一化为 UTC Z 存储
+	res, err = svc.RecordBatch(ctx, userA, []playhistory.EventInput{
+		{EventID: "evt-utc-offset", TrackID: trackA, PlayedAt: "2026-01-01T10:06:00.250+00:00"},
+	})
+	if err != nil {
+		t.Fatalf("+00:00 新事件提交失败: %v", err)
+	}
+	if res.Accepted != 1 || res.Deduplicated != 0 {
+		t.Fatalf("+00:00 提交计数 = %+v，预期 Accepted=1 Deduplicated=0", res)
+	}
+	res, err = svc.RecordBatch(ctx, userA, []playhistory.EventInput{
+		{EventID: "evt-utc-offset", TrackID: trackA, PlayedAt: "2026-01-01T10:06:00.25Z"},
+	})
+	if err != nil || res.Accepted != 0 || res.Deduplicated != 1 {
+		t.Fatalf("+00:00 与 Z 幂等重放失败: res=%+v err=%v", res, err)
 	}
 
 	// 3. 另一成员用完全相同的 eventId 但不同曲目/时刻提交：独立入账，不冲突！
@@ -168,15 +185,15 @@ func TestRecordBatchIdempotencyConflictRollbackAndIsolation(t *testing.T) {
 		}
 	}
 
-	// 验证上述全部失败均完整回滚：userA 仍只有 2 条，userB 只有 1 条
+	// 验证上述全部失败均完整回滚：userA 仍只有 3 条（含 evt-utc-offset），userB 只有 1 条
 	pageA, err := svc.ListEvents(ctx, userA, 20, "")
 	if err != nil {
 		t.Fatalf("读取 userA 列表失败: %v", err)
 	}
-	if pageA.Total != 2 || len(pageA.Items) != 2 {
-		t.Fatalf("userA 事件数 = (%d, %d)，预期 (2, 2)", pageA.Total, len(pageA.Items))
+	if pageA.Total != 3 || len(pageA.Items) != 3 {
+		t.Fatalf("userA 事件数 = (%d, %d)，预期 (3, 3)", pageA.Total, len(pageA.Items))
 	}
-	if pageA.Items[0].EventID != "evt-2" || pageA.Items[1].EventID != "evt-1" {
+	if pageA.Items[0].EventID != "evt-utc-offset" || pageA.Items[1].EventID != "evt-2" || pageA.Items[2].EventID != "evt-1" {
 		t.Fatalf("userA 排序异常: %+v", pageA.Items)
 	}
 
@@ -202,20 +219,13 @@ func TestDelistWindowPrecisionAndMultiCycleEnforcement(t *testing.T) {
 
 	// 第 1 轮下架：10:00:00.5Z -> 恢复：12:00:00.25Z
 	// 第 2 轮下架：14:00:00Z（未恢复）
+	// 下架窗口由 catalogscan 在写事务中显式维护，此处通过测试夹具写入历史窗口供 playhistory 只读核验。
 	err := store.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO catalog_track_overrides(track_id, delisted, delisted_at) VALUES(?, 1, '2026-01-01T10:00:00.5Z')`,
-			trackA); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE catalog_track_overrides SET delisted=0, restored_at='2026-01-01T12:00:00.25Z' WHERE track_id=?`,
-			trackA); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE catalog_track_overrides SET delisted=1, delisted_at='2026-01-01T14:00:00Z' WHERE track_id=? AND delisted=0`,
-			trackA); err != nil {
+			`INSERT INTO catalog_track_delist_windows(track_id, delisted_at, restored_at) VALUES
+			 (?, '2026-01-01T10:00:00.5Z', '2026-01-01T12:00:00.25Z'),
+			 (?, '2026-01-01T14:00:00Z', NULL)`,
+			trackA, trackA); err != nil {
 			return err
 		}
 		return nil

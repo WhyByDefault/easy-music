@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 :root {
-  /* Primitives */
+  /* 基础色板 */
   --em-stone-50: #f7f7f5;
   --em-stone-100: #f1f2ef;
   --em-stone-200: #e2e5e0;
@@ -26,7 +26,7 @@
   --em-amber-50: #fffbeb;
   --em-amber-200: #fde68a;
 
-  /* Semantic tokens */
+  /* 语义令牌 */
   --em-bg-canvas: var(--em-stone-50);
   --em-bg-surface: #ffffff;
   --em-bg-subtle: var(--em-stone-100);
@@ -73,6 +73,10 @@
     color: var(--em-text-primary);
     line-height: 1.55;
     overflow-x: clip;
+  }
+
+  body.em-scroll-lock {
+    overflow: hidden;
   }
 
   a,
@@ -140,7 +144,7 @@
 }
 
 .em-btn-sm {
-  min-height: 36px;
+  min-height: 40px;
   padding: 0 12px;
   font-size: 13px;
 }

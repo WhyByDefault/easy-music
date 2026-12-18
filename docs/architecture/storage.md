@@ -50,6 +50,8 @@ WAL 要求同主机本地文件系统，见 [SQLite 说明](https://sqlite.org/w
 
 从 v5 启用 v6 会新增可重建的成员浏览与检索投影，并将已有曲目登记为待索引。升级保留曲目 ID、副本、上传回执和手工下架状态。回退可用旧版服务配对升级前的 v5 快照，先另存当前库及受管音频并核对快照后的变更。投影和下行脚本的隔离验收见[成员检索记录](../development/member-search.md)。
 
+从正式库 v6 启用 v7（`007_play_events`）会新增成员播放事件表 `member_play_events` 与曲目下架历史时间窗表 `catalog_track_delist_windows`，并在升级事务中从既有 `catalog_track_overrides` 一次性回填历史下架/恢复窗口（不改动已有曲目、副本、投影与账号记录）。升级后由 `catalogscan` 在 `delist`/`restore` 同一写事务中显式维护下架窗口，`playhistory` 仅对窗口表执行只读查询，不跨模块挂载触发器。回退时停止 v7 服务并另存当前数据库快照，使用 v6 服务配对升级前 v6 原子快照（或离线核验后执行 `007_play_events.down.sql`）；升级后新增的播放事件与下架窗口不会出现在 v6 快照中。正式生产升级仍须人工审核。
+
 ## P0 验证结论与已知边界
 
 - 驱动选型已由 [ADR 0008](../adr/0008-sqlite-driver.md) 确定为纯 Go `modernc.org/sqlite`（`CGO_ENABLED=0`），WAL、`synchronous=FULL`、`busy_timeout=5000`、外键约束及 `VACUUM INTO` 原子硬链接快照已在 V02/V03/V11 验证通过。

@@ -32,7 +32,7 @@ const (
 var (
 	eventIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,64}$`)
 	trackIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	isoUTCPattern  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$`)
+	isoUTCPattern  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|\+00:00)$`)
 )
 
 // EventInput 表示单条待提交播放事件的领域输入。
@@ -140,7 +140,7 @@ func (w delistWindow) blocks(playedAt time.Time) bool {
 
 func parseStrictUTC(raw string) (time.Time, error) {
 	if !isoUTCPattern.MatchString(raw) {
-		return time.Time{}, errors.New("时间格式必须为严格 ISO 8601 UTC Z 格式")
+		return time.Time{}, errors.New("时间格式必须为严格 ISO 8601 UTC（Z 或 +00:00）格式")
 	}
 	t, err := time.Parse(time.RFC3339Nano, raw)
 	if err != nil {
@@ -194,7 +194,7 @@ func (s *Service) RecordBatch(ctx context.Context, userID string, inputs []Event
 			violations = append(violations, FieldViolation{
 				Field:  prefix + ".playedAt",
 				Code:   "invalid_format",
-				Detail: "playedAt 须为严格 ISO 8601 UTC（Z 结尾）时间",
+				Detail: "playedAt 须为严格 ISO 8601 UTC（Z 或 +00:00）时间",
 			})
 			continue
 		}

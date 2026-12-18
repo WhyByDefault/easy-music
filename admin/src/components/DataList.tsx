@@ -85,72 +85,76 @@ export function DataList<T>({
             action={emptyAction}
           />
         </div>
-      ) : items.length === 0 ? (
-        <div className="p-4">
-          <StatusFeedback
-            kind="no-match"
-            locale={locale}
-            title={noMatchTitle}
-            description={noMatchDescription}
-            action={
-              onResetFilters ? (
-                <button
-                  type="button"
-                  className="em-btn em-btn-secondary em-btn-sm"
-                  onClick={onResetFilters}
-                >
-                  {t(locale, "app.clearFilter")}
-                </button>
-              ) : undefined
-            }
-          />
-        </div>
       ) : (
         <>
-          {/* 桌面表格 */}
-          <div className="hidden md:block overflow-x-auto">
-            <table className="w-full border-collapse text-left text-sm">
-              {caption ? <caption className="sr-only">{caption}</caption> : null}
-              <thead>
-                <tr className="border-b border-[#e2e5e0] bg-[#f7f7f5] text-xs font-semibold text-[#4a534e]">
-                  {columns.map((col) => (
-                    <th
-                      key={col.key}
-                      scope="col"
-                      className={`px-4 py-3 ${col.align === "right" ? "text-right" : "text-left"}`}
+          {items.length === 0 ? (
+            <div className="p-4">
+              <StatusFeedback
+                kind="no-match"
+                locale={locale}
+                title={noMatchTitle}
+                description={noMatchDescription}
+                action={
+                  onResetFilters ? (
+                    <button
+                      type="button"
+                      className="em-btn em-btn-secondary em-btn-sm"
+                      onClick={onResetFilters}
                     >
-                      {col.header}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#e2e5e0]">
-                {items.map((item) => (
-                  <tr key={getKey(item)} className="bg-white hover:bg-[#fafaf8]">
-                    {columns.map((col) => (
-                      <td
-                        key={col.key}
-                        className={`px-4 py-3.5 align-middle ${
-                          col.align === "right" ? "text-right" : "text-left"
-                        }`}
-                      >
-                        {col.render(item)}
-                      </td>
+                      {t(locale, "app.clearFilter")}
+                    </button>
+                  ) : undefined
+                }
+              />
+            </div>
+          ) : (
+            <>
+              {/* 桌面表格 */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full border-collapse text-left text-sm">
+                  {caption ? <caption className="sr-only">{caption}</caption> : null}
+                  <thead>
+                    <tr className="border-b border-[#e2e5e0] bg-[#f7f7f5] text-xs font-semibold text-[#4a534e]">
+                      {columns.map((col) => (
+                        <th
+                          key={col.key}
+                          scope="col"
+                          className={`px-4 py-3 ${col.align === "right" ? "text-right" : "text-left"}`}
+                        >
+                          {col.header}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#e2e5e0]">
+                    {items.map((item) => (
+                      <tr key={getKey(item)} className="bg-white hover:bg-[#fafaf8]">
+                        {columns.map((col) => (
+                          <td
+                            key={col.key}
+                            className={`px-4 py-3.5 align-middle ${
+                              col.align === "right" ? "text-right" : "text-left"
+                            }`}
+                          >
+                            {col.render(item)}
+                          </td>
+                        ))}
+                      </tr>
                     ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                  </tbody>
+                </table>
+              </div>
 
-          {/* 手机窄屏卡片 */}
-          <ul className="divide-y divide-[#e2e5e0] md:hidden" aria-label={caption}>
-            {items.map((item) => (
-              <li key={getKey(item)} className="bg-white p-4">
-                {renderCard(item)}
-              </li>
-            ))}
-          </ul>
+              {/* 手机窄屏卡片 */}
+              <ul className="divide-y divide-[#e2e5e0] md:hidden" aria-label={caption}>
+                {items.map((item) => (
+                  <li key={getKey(item)} className="bg-white p-4">
+                    {renderCard(item)}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
 
           {hasMore && onLoadMore ? (
             <div className="flex items-center justify-center border-t border-[#e2e5e0] bg-[#fafaf8] px-4 py-3">

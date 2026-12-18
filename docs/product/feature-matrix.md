@@ -8,9 +8,9 @@
 
 | ID | 能力与去向 | 旧版证据 | 阶段 | 可观察的验收条件 | 结果 |
 | --- | --- | --- | --- | --- | --- |
-| M01 | R01 初始管理员 · 保留 | SystemAndBootstrapIntegrationTest | P1 | 空库仅一次初始化成功，并发不会产生第二初始管理员 | 待验 |
-| M02 | R01 注册、邀请码 · 移除 | OpenRegistrationIntegrationTest、InviteAndRegistrationIntegrationTest | P1 | 后端无注册和邀请接口，Web 无签发入口，P2 客户端无注册入口 | 待验 |
-| M03 | R01 用户治理 · 重做 | AdminMemberManagementIntegrationTest、MembersPage.tsx | P1 | 管理员创建、启停、重置密码，普通用户拒绝访问管理功能 | 待验 |
+| M01 | R01 初始管理员 · 保留 | SystemAndBootstrapIntegrationTest | P1 | 空库仅一次初始化成功，并发不会产生第二初始管理员 | 正式服务并发初始化与重启锁定通过 [V04](../development/README.md#p1-03--唯一初始化与身份认证)，内嵌后台初始化流程通过 [V17](../development/README.md#p1-12--内嵌管理后台与账号治理) |
+| M02 | R01 注册、邀请码 · 移除 | OpenRegistrationIntegrationTest、InviteAndRegistrationIntegrationTest | P1 | 后端无注册和邀请接口，Web 无签发入口，P2 客户端无注册入口 | 后端接口排除通过 [V04](../development/README.md#p1-03--唯一初始化与身份认证)，Web 后台无入口通过 [V17–V18](../development/README.md#p1-12--内嵌管理后台与账号治理)；P2 原生客户端待验 |
+| M03 | R01 用户治理 · 重做 | AdminMemberManagementIntegrationTest、MembersPage.tsx | P1 | 管理员创建、启停、重置密码，普通用户拒绝访问管理功能 | 服务端接口通过 [V05–V06](../development/README.md#p1-04--管理成员密码和设备会话)，内嵌管理后台治理与拒绝页通过 [V18](../development/README.md#p1-12--内嵌管理后台与账号治理) |
 | M04 | R01 登录与多设备 · 保留 | LoginAndTokenLifecycleIntegrationTest、PasswordAndSessionsIntegrationTest | P2 | 登录、续期、退出、改密、撤销另一设备后旧会话不能继续操作 | 待验 |
 | M05 | R01 逐人导入权限 · 移除 | ExternalImportIntegrationTest | P3 | 无独立权限开关。两种角色均可使用已配置的外部能力 | 待验 |
 | M06 | R02 目录扫描 · 保留 | CatalogIntegrationTest、catalog-api.md | P1 | 全量与增量结果一致，增量不重复解析未变音频，检查配套歌词，保存错误摘要 | 待验 |
@@ -32,9 +32,9 @@
 | ID | 能力与去向 | 旧版证据 | 阶段 | 可观察的验收条件 | 结果 |
 | --- | --- | --- | --- | --- | --- |
 | M19 | R04 原音直传 · 保留 | AudioStreamingIntegrationTest、StreamResponsePlanTest | P1 | 原音逐字节一致，HEAD 无正文，单段、后缀、多段、越界分别校验 | 正式服务原音与续传通过 [V13](../development/README.md#p1-09--原音范围读取与续传)。Android 播放待验 |
-| M20 | R04 转码与缓存 · 保留 | TranscodeCacheIntegrationTest | P1 | 原音与 AAC 256/128 可用，同档同内容六请求只生成一次，失败可重试，缓存超额按 LRU 回收 | 待验 |
+| M20 | R04 转码与缓存 · 保留 | TranscodeCacheIntegrationTest | P1 | 原音与 AAC 256/128 可用，同档同内容六请求只生成一次，失败可重试，缓存超额按 LRU 回收 | 正式服务转码、6 路共享、磁盘 LRU、重启复用与代际清理通过 [V14–V15](../development/README.md#p1-10--并发共享-aac-转码与磁盘缓存)；浏览器切档清缓存待 V20 |
 | M21 | R04 设备音质 · 重做 | SettingsScreen.kt、MemberLibraryIntegrationTest | P2 | Wi-Fi、蜂窝、离线分别选档，设备间不相互覆盖，原音优先 | 待验 |
-| M22 | R04 省流与限额 · 新增 | 旧版三档 | P4 | AAC 64、关闭转码、兼容低码率直传、转码并发限额可验证 | 待验 |
+| M22 | R04 省流与限额 · 新增 | 旧版三档 | P4 | AAC 64、关闭转码、兼容低码率直传、转码并发限额可验证 | 服务端 AAC 64、关闭转码（`409`）、兼容 AAC 1% 容差直传与 CPU 并发限额通过 [V14–V15](../development/README.md#p1-10--并发共享-aac-转码与磁盘缓存)；原生端省流策略待 P2/P4 |
 | M23 | R04 播放控制 · 保留 | EasyMusicPlayerController.kt、NowPlayingScreen.kt | P2 | 前后台切换、锁屏控制、拖动、上下首、短暂失败后从原位置重试、睡眠定时可用 | 待验 |
 | M24 | R04 播放队列 · 保留 | PlayQueueControllerTest、QueueDragSessionTest、PlaybackSnapshotTest | P2 | 重复项、拖动和取消、移除、清空、随机、循环、冷启动恢复暂停位置均正确 | 待验 |
 | M25 | R04 歌词 · 保留 | LyricsParserTest、LyricsViewPolicyTest | P2 | 双语合并、逐字定位和偏移正确，缺词、加载失败可继续播放 | 待验 |
@@ -46,7 +46,7 @@
 | M31 | R06 纯文本导入 · 保留 | PlainTextPlaylistParserTest、PlaylistImportDisabledIntegrationTest | P3 | 关闭 AudioRelay 时仍能预览、选择候选、新建和追加 | 待验 |
 | M32 | R06 外部搜索导入 · 重做 | ExternalImportIntegrationTest、ExternalImportRepositoryTest | P3 | 分页、候选过期、重复内容、任务历史、失败重试和入库后播放，暂存文件不可见 | 待验 |
 | M33 | R06 歌单链接与补缺 · 重做 | PlaylistImportIntegrationTest、PlaylistImportStoreTest | P3 | 先匹配再确认，单批上限 50，部分失败单曲重试，补齐按成功顺序追加且不重复 | 待验 |
-| M34 | R07 有效播放 · 保留 | PlayEventTrackerTest、PlayHistoryIntegrationTest | P3 | 30 秒或 50% 先到记一次，批次幂等、冲突回滚、下架前补报成功，下架后新事件拒绝 | 待验 |
+| M34 | R07 有效播放 · 保留 | PlayEventTrackerTest、PlayHistoryIntegrationTest | P3 | 30 秒或 50% 先到记一次，批次幂等、冲突回滚、下架前补报成功，下架后新事件拒绝 | 服务端最小批次幂等写入、冲突回滚、下架时间窗与本人分页回读通过 [V16](../development/README.md#p1-11--成员幂等播放事件与下架时间窗)；客户端 30 秒/50% 触发待 P2/P3 |
 | M35 | R07 统计与历史 · 保留 | HistoryTest、StatisticsScreen.kt | P3 | 本地跨日、范围聚合、最近曲目和艺人、合唱去重，翻页不改变合计 | 待验 |
 | M36 | R07 漫游与成员推荐 · 保留 | RoamTest、TrackRecommendationIntegrationTest | P3 | 随机只含有效曲目，每人每曲一条，支持更新、撤回、管理员治理及分页 | 待验 |
 | M37 | R07 本地发现 · 新增 | 无 | P4 | 每日推荐、私人电台、相似曲目、热门、新增和排行可在无外部服务时计算 | 待验 |
@@ -63,8 +63,8 @@
 | M43 | R08 跨端恢复 · 新增 | PlaybackSnapshotTest 仅本机 | P4 | 主动续播进度，可选恢复共享队列，其他设备不会被动停止 | 待验 |
 | M44 | R08 多端扩展 · 新增 | 无 | P6 | iOS、macOS、Windows 各按平台验收。远控、投放和桌面歌词按可用能力验证 | 待验 |
 | M45 | R08 Android 外观 · 重做 | EasyMusicThemeTest、HomeScreen.kt | P2 | 三个导航、悬浮播放条、全屏播放器、深浅主题、四时段风景和封面取色可用 | 待验 |
-| M46 | R09 Web 管理 · 重做 | adminFlows.test.tsx、App.tsx | P3 | 管理员试听、曲库、扫描、外部任务、用户、设备、缓存管理均可用，普通用户不能进入 | 待验 |
+| M46 | R09 Web 管理 · 重做 | adminFlows.test.tsx、App.tsx | P3 | 管理员试听、曲库、扫描、外部任务、用户、设备、缓存管理均可用，普通用户不能进入 | 用户、设备、首次初始化/登录、审计及普通用户拒绝已通过 [V17–V18](../development/README.md#p1-12--内嵌管理后台与账号治理)；曲库/扫描/上传/试听/缓存管理待 P1-13，外部任务待 P3 |
 | M47 | R09 管理增强 · 新增 | 无完整系统中心 | P4 | 概览、任务取消重试、配置来源、资源状态、操作日志与脱敏诊断可在手机浏览器操作 | 待验 |
 | M48 | R09 维护和升级 · 新增 | 旧版部署文档 | P5 | 三种备份、加密、校验、异机恢复、升级回退均演练，挂载音乐和缓存不进入归档 | 待验 |
 | M49 | R09 分发和国际化 · 重做 | 旧 CI、Android 发布检查 | P5 | 双语产品与指南、单容器、双架构 Linux、签名 APK、版本与校验值、全新环境首播通过 | 待验 |
-| M50 | R01 管理端隐私 · 明确限制 | PlaylistIntegrationTest 验证私密歌单 | P3 | 管理员可查运维信息及汇总，不能从管理接口读个人偏好、收藏、私密歌单、历史、实时播放和搜索 | 待验 |
+| M50 | R01 管理端隐私 · 明确限制 | PlaylistIntegrationTest 验证私密歌单 | P3 | 管理员可查运维信息及汇总，不能从管理接口读个人偏好、收藏、私密歌单、历史、实时播放和搜索 | 成员最小字段集、脱敏审计与个人播放事件隔离通过 [V16](../development/README.md#p1-11--成员幂等播放事件与下架时间窗) 与 [V18](../development/README.md#p1-12--内嵌管理后台与账号治理)；收藏、私密歌单、实时播放与搜索隐私边界待 P2/P3 |

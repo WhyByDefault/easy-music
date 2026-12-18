@@ -552,7 +552,7 @@ func (h *HTTPHandlers) verifySameOriginHeaders(r *http.Request, requireOriginOrR
 	}
 	wantScheme := h.expectedScheme(r)
 	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		if !isSameOrigin(origin, wantScheme, r.Host) {
+		if !isSameOrigin(origin, wantScheme, r.Host, true) {
 			return &Error{
 				HTTPStatus: http.StatusForbidden,
 				Code:       CodeCSRFRejected,
@@ -562,7 +562,7 @@ func (h *HTTPHandlers) verifySameOriginHeaders(r *http.Request, requireOriginOrR
 		return nil
 	}
 	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" {
-		if !isSameOrigin(referer, wantScheme, r.Host) {
+		if !isSameOrigin(referer, wantScheme, r.Host, false) {
 			return &Error{
 				HTTPStatus: http.StatusForbidden,
 				Code:       CodeCSRFRejected,
@@ -581,12 +581,15 @@ func (h *HTTPHandlers) verifySameOriginHeaders(r *http.Request, requireOriginOrR
 	return nil
 }
 
-func isSameOrigin(rawURL, expectedScheme, reqHost string) bool {
+func isSameOrigin(rawURL, expectedScheme, reqHost string, strictOrigin bool) bool {
 	if strings.EqualFold(rawURL, "null") {
 		return false
 	}
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.User != nil {
+		return false
+	}
+	if strictOrigin && (u.Path != "" || u.RawQuery != "" || u.Fragment != "") {
 		return false
 	}
 	if !strings.EqualFold(u.Scheme, expectedScheme) {

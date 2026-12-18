@@ -252,13 +252,39 @@ export function createAdminApiClient(options: AdminApiClientOptions = {}): Admin
     return response
   }
 
+  function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) return promise
+    if (signal.aborted) {
+      return Promise.reject(new ApiError({ kind: "aborted", detail: "Request aborted" }))
+    }
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        reject(new ApiError({ kind: "aborted", detail: "Request aborted" }))
+      }
+      signal.addEventListener("abort", onAbort, { once: true })
+      promise.then(
+        (value) => {
+          signal.removeEventListener("abort", onAbort)
+          resolve(value)
+        },
+        (err: unknown) => {
+          signal.removeEventListener("abort", onAbort)
+          reject(err)
+        },
+      )
+    })
+  }
+
   async function refreshSingleFlight(signal?: AbortSignal): Promise<AuthSessionResponse> {
+    if (signal?.aborted) {
+      throw new ApiError({ kind: "aborted", detail: "Request aborted" })
+    }
     if (!inflightRefresh) {
-      inflightRefresh = (async () => {
+      const pending = (async () => {
+        // 共享续期不透传单个调用方的局部 AbortSignal，避免切页或取消单次请求破坏一次性 Refresh 轮换链。
         const res = await performFetch("POST", "/v1/auth/refresh", {
           body: {},
           sendCsrf: true,
-          signal,
         })
         const raw: unknown = await res.json()
         let parsed: AuthSessionResponse
@@ -277,8 +303,11 @@ export function createAdminApiClient(options: AdminApiClientOptions = {}): Admin
       })().finally(() => {
         inflightRefresh = null
       })
+      // 若所有等待方提前取消而底层续期随后失败，防止触发未处理的 Promise 拒绝事件。
+      pending.catch(() => {})
+      inflightRefresh = pending
     }
-    return inflightRefresh
+    return raceWithSignal(inflightRefresh, signal)
   }
 
   async function requestJSON<T>(
@@ -468,9 +497,10 @@ export function createAdminApiClient(options: AdminApiClientOptions = {}): Admin
 
     async logout(signal?: AbortSignal) {
       try {
+        // Access 过期时先自动续期再执行退出，确保服务端真正吊销会话并清除 Refresh/CSRF Cookie。
         await requestNoContent("POST", "/v1/auth/logout", {
           sendCsrf: true,
-          allowRefreshRetry: false,
+          allowRefreshRetry: true,
           notifyAuthLoss: false,
           signal,
         })

@@ -41,6 +41,22 @@ func (q *Queries) ClearScanFindings(ctx context.Context, scanID string) error {
 	return err
 }
 
+const closeTrackDelistWindow = `-- name: CloseTrackDelistWindow :exec
+UPDATE catalog_track_delist_windows
+SET restored_at=?1
+WHERE track_id=?2 AND restored_at IS NULL
+`
+
+type CloseTrackDelistWindowParams struct {
+	RestoredAt sql.NullString
+	TrackID    string
+}
+
+func (q *Queries) CloseTrackDelistWindow(ctx context.Context, arg CloseTrackDelistWindowParams) error {
+	_, err := q.db.ExecContext(ctx, closeTrackDelistWindow, arg.RestoredAt, arg.TrackID)
+	return err
+}
+
 const createScanSource = `-- name: CreateScanSource :exec
 INSERT INTO catalog_sources(id,path,identity,probe,probe_digest) VALUES(?,?,?,?,?)
 `
@@ -383,6 +399,25 @@ func (q *Queries) NextQueuedScan(ctx context.Context) (string, error) {
 	var id string
 	err := row.Scan(&id)
 	return id, err
+}
+
+const openTrackDelistWindow = `-- name: OpenTrackDelistWindow :exec
+INSERT INTO catalog_track_delist_windows(track_id,delisted_at,restored_at)
+SELECT ?1,?2,NULL
+WHERE NOT EXISTS (
+    SELECT 1 FROM catalog_track_delist_windows
+    WHERE track_id=?1 AND restored_at IS NULL
+)
+`
+
+type OpenTrackDelistWindowParams struct {
+	TrackID    string
+	DelistedAt string
+}
+
+func (q *Queries) OpenTrackDelistWindow(ctx context.Context, arg OpenTrackDelistWindowParams) error {
+	_, err := q.db.ExecContext(ctx, openTrackDelistWindow, arg.TrackID, arg.DelistedAt)
+	return err
 }
 
 const publishCopies = `-- name: PublishCopies :exec

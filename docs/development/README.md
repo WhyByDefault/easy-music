@@ -175,7 +175,7 @@ V10–V13 交付前按 `security-audit` 只读核对仓库鉴权与 P0 隔离、
 
 ## P1-09 · 原音范围读取与续传
 
-[正式原音接口](../../api/openapi/README.md#正式原音读取)在真实账号、隔离 SQLite 与合成媒体上验收。改动前，匿名请求得到未注册路由的 404。改动后，正式入口按会话返回 401，并且在 `/v1/info` 公布原音能力。
+[正式音频读取与转码](../../api/openapi/README.md#正式音频读取与转码)在真实账号、隔离 SQLite 与合成媒体上验收。改动前，匿名请求得到未注册路由的 404。改动后，正式入口按会话返回 401，并且在 `/v1/info` 公布原音能力。
 
 ```sh
 ./scripts/local.sh --media test_original
@@ -193,6 +193,70 @@ V10–V13 交付前按 `security-audit` 只读核对仓库鉴权与 P0 隔离、
 | V13 · 已发送 206 后截断 | 限小接收缓冲区，在收到 206 和部分字节后改写隔离的 FLAC，客户端读到提前结束。基线请求日志只有 206。整改后原请求号对应 206 与 `audio_stream_interrupted`，文件未恢复时的新请求返回 503 `audio_unavailable`，恢复原内容后同范围重试与原字节一致 | 通过 |
 
 同一个 21,476,543 字节合成文件连续 7 次请求两字节范围，热文件端到端耗时为 21.99、12.78、9.54、10.13、9.51、11.06、9.32 ms，中位数 10.13 ms，复测中位数 9.26 ms。每次请求都包含完整容器摘要计算。此测量为单机回环、单路、热文件，冷存储、真实 NAS 和 V23 组合负载待验。
+
+## P1-10 · 并发共享 AAC 转码与磁盘缓存
+
+[正式音频读取与转码](../../api/openapi/README.md#正式音频读取与转码)与[正式转码状态与缓存清理](../../api/openapi/README.md#正式转码状态与缓存清理)由 `server/internal/streaming/transcode` 与 `server/internal/streaming/original` 实现。受控 FFmpeg/ffprobe 子进程经 `/dev/fd/3` 读取核准只读源文件并隔离环境变量；兼容 AAC（`audio/mp4` 首流且实测码率 ≤ 目标 101%）零编码直传；派生磁盘 LRU 缓存落盘于 `<cacheDir>/transcode`（`0700`/`0600`），支持重启复用、参数版本签名失效、代际清理与等待后权限/可用性/源摘要复核。
+
+```sh
+# 转码与原音包竞态单测（覆盖 1% 容差直传、6 路共享、队列上限、LRU、元数据加固、ClearCache 竞态与等待复核）
+./scripts/local.sh sh -c 'cd server && CGO_ENABLED=1 go test -v -race -count=1 ./internal/streaming/...'
+
+# 断网 Linux arm64 容器内运行真实 FFmpeg/ffprobe 合成媒体端到端回归（V14、V15 与 V13）
+./scripts/local.sh --media test_transcode test_original
+```
+
+### P1-10 实测记录（V14、V15）
+
+| 场景 | 基线和环境 | 操作与预期 | 实际与证据 | 判定 |
+| --- | --- | --- | --- | --- |
+| V14 · 档位、兼容直传、并发去重、队列与失败隔离 | `codex/p1-23-25`（`#23`），macOS arm64 + 断网 Linux arm64 容器（Go 1.26.12、FFmpeg 7.1.6、Python 3.13.5） | 验证 `aac_256`/`aac_128`/`aac_64` 可解码及 Range/HEAD/ETag；验证 `audio/mp4` 兼容 AAC 1% 容差零编码直传与关闭转码返回 `409 transcode_disabled`；6 路冷请求取消 1 路仅单次编码且其余 5 路字节一致；超时、坏输出清理临时文件并可重试；等待期间曲目下架（`410`）、会话失效（`401`）、源摘要变更（`503 audio_unavailable`）及客户端取消不污染 `transcode_failed` | `go test -v -race ./internal/streaming/...` 与 `./scripts/local.sh --media test_transcode test_original` 全部通过；并发 `ClearCache` 与 `Acquire`/`publish` 竞态压测 `-race` 零竞态、无幽灵条目 | 通过 |
+| V15 · 磁盘 LRU、重启复用、篡改/超限拒收与代际清缓存 | 同上 | 验证 `<cacheDir>/transcode`（`0700`/`0600`）重启复用与 `ProfileVersion` 变更自动失效；验证 LRU 按上限淘汰、超上限单项仅交付不落盘、篡改/符号链接/超 16 KiB 元数据拒绝命中并重建；验证 `DELETE /v1/admin/transcode/cache` 返回 `204`、已打开读取无损完成、清理前在途任务不回填且只读源文件丝毫未动 | `TestDiskCachePersistenceTamperProfileMismatchLRUAndOversized`、`TestClearCachePreservesOpenReaderAndBlocksInflightBackfill`、`TestMetaFileRejectsSymlinkAndOversized` 及容器 `test_transcode` 全部通过 | 通过 |
+| 未覆盖边界 | 真实物理设备/真机播放、真实 NAS 挂载、V23 组合负载与远程 CI | 多曲轮换叠加扫描/并发转码的长时资源峰值与生产介质 | 本轮以断网容器与合成媒体验证功能与并发正确性；组合负载与外部环境留待 V23 与后续阶段 | 未验证 |
+
+## P1-11 · 成员幂等播放事件与下架时间窗
+
+[正式播放事件接口](../../api/openapi/README.md#正式播放事件)由 `server/internal/playhistory` 实现（正式库 v6→v7 迁移 `007_play_events`，不挂跨模块触发器；`catalogscan` 在 `delist`/`restore` 写事务内显式维护 `catalog_track_delist_windows`，`playhistory` 仅只读查询）。支持单批 1–100 条原子写入、按成员隔离的 `eventId` 幂等去重、载荷冲突整批回滚（`409 event_conflict`）、严格 ISO 8601 UTC（`Z` 或 `+00:00` 归一化）与多轮下架历史时间窗精确核验。
+
+```sh
+# 播放事件与曲库下架窗口单测及竞态检验（含 v6->v7 迁移回填、快照与 down.sql 回退）
+./scripts/local.sh sh -c 'cd server && CGO_ENABLED=1 go test -v -race -count=1 ./internal/playhistory/... ./internal/catalogscan/...'
+
+# 正式服务回环端到端回归（V16，已纳入 ./scripts/check.sh）
+./scripts/local.sh sh -c 'EASYMUSIC_BINARY=server/bin/easymusic PYTHONPATH=scripts/p1 python3 -m unittest scripts/p1/test_events.py -v'
+```
+
+### P1-11 实测记录（V16）
+
+| 场景 | 基线和环境 | 操作与预期 | 实际与证据 | 判定 |
+| --- | --- | --- | --- | --- |
+| V16 · 幂等写入、冲突回滚、下架窗口与成员隔离回读 | `codex/p1-23-25`（`#24`），macOS arm64、Go 1.26.12、sqlc v1.31.1、Python 3.15.2 | 验证 1–100 条批次原子性、重复提交与 `+00:00`/`Z` 等价归一化去重、同 `eventId` 异载荷 `409 event_conflict` 及未知曲目 `400 unknown_track` 整批回滚；验证多轮下架/恢复时间窗（下架前与边界允许补报、窗口内新事件 `409 track_delisted` 整批回滚、已入账事件重放幂等）；验证跨成员完全隔离与键集游标分页倒序无漏重、重启后持久一致 | `go test -v -race ./internal/playhistory/... ./internal/catalogscan/...`、`scripts/checks/generated.sh` 与 `scripts/p1/test_events.py` 全部通过；`sqlite_master` 确认零跨模块触发器 | 通过 |
+| V16 · v6→v7 迁移回填与回退 | 同上，隔离临时 SQLite 库 | v6 含在架下架、已恢复、二次下架残留三类记录，升级 v7 后生成 `0600` v6 快照、准确回填历史窗口，执行 `007_play_events.down.sql` 后 v6 表数据完整 | `TestPlayHistoryMigrationUpgradeBackfillSnapshotAndDown` 通过 | 通过 |
+| 未覆盖边界 | 客户端 30 秒 / 50% 有效播放触发、真实生产数据库升级与 V23 并发叠加、远程 CI | 原生客户端埋点与长时叠加写入压力 | 本票仅交付服务端最小写入与本人回读接口；客户端触发与统计归入 P2/P3，组合写入叠加留待 V23 | 未验证 |
+
+## P1-12 · 内嵌管理后台与账号治理
+
+管理后台源码位于 `admin/`（React 19 + TypeScript 5.9 + Vite 8 + Tailwind CSS v4，零外链 CDN，消费生成的 [admin/contract/wire.ts](../../admin/contract/wire.ts)），确定性构建产物内嵌于 `server/internal/adminui/dist/` 并随纯 Go 正式服务挂载于 `/admin/`（`/admin` 307 跳转 `/admin/`，严格 CSP 与 `Cache-Control: no-store`）。
+
+```sh
+# 管理后台类型检查、单元测试与内嵌静态资源构建（Node.js 22.23.4）
+PATH="${FNM_DIR:-$HOME/.local/share/fnm}/node-versions/v22.23.4/installation/bin:$PATH" npm --prefix admin run typecheck
+PATH="${FNM_DIR:-$HOME/.local/share/fnm}/node-versions/v22.23.4/installation/bin:$PATH" npm --prefix admin test
+PATH="${FNM_DIR:-$HOME/.local/share/fnm}/node-versions/v22.23.4/installation/bin:$PATH" npm --prefix admin run build
+
+# 内嵌静态服务、认证同源加固与全仓常规/契约检查
+./scripts/local.sh sh -c 'cd server && CGO_ENABLED=1 go test -v -race -count=1 ./internal/adminui/... ./internal/auth/...'
+./scripts/local.sh ./scripts/check.sh
+./scripts/local.sh --contract --smoke
+```
+
+### P1-12 实测记录（V17、V18）
+
+| 场景 | 基线和环境 | 操作与预期 | 实际与证据 | 判定 |
+| --- | --- | --- | --- | --- |
+| V17 · 内嵌资源离线加载、首次初始化、登录与续期退出 | `codex/p1-23-25`（`#25`），macOS arm64、Go 1.26.12、Node.js 22.23.4、TypeScript 5.9.3 | 验证 `/admin` 307→`/admin/`、离线构建产物内嵌与严格 CSP/安全头；验证初始化守卫、Cookie/CSRF 双提交、Access 过期单飞续期（单请求取消不中断共享续期）、过期后点击退出先续期再吊销服务端会话、启动遇 `403 csrf_rejected` 安全回落登录页 | `npm --prefix admin run typecheck/test/build`（23 项单测）、`go test -v -race ./internal/adminui/... ./internal/auth/...` 与 `./scripts/local.sh --contract --smoke` 全部通过 | 通过 |
+| V18 · 成员治理、权限清屏、分页保持与窄屏交互 | 同上 | 验证角色拒绝页与 401/403/退出立即清空受保护内存状态、第 2+ 页成员启停就地刷新不丢分页与抽屉、语言切换不重置分页、筛选无命中保留「加载更多」、引用计数滚锁与设计规范触控高度；核验同源头拒绝 `userinfo` 及 `Origin` 携带路径/查询/片段 | `sessionStore.test.ts`、`api.test.ts`、`TestHTTPSameOriginRejectsUserinfoAndOriginPathQueryFragment` 与 `scripts/p1/test_admin_ui.py` 全部通过 | 通过 |
+| 未覆盖边界 | 真实 HTTPS 反向代理、物理移动设备真机浏览器、曲库/转码管理页（P1-13）与远程 CI | 真实 TLS 终止、真机触控与后续曲库治理界面 | 曲库扫描/上传/下架/转码管理页归入 P1-13（V19、V20）；真实反代与远程 CI 待后续阶段补验 | 未验证 |
 
 ## P0 历史记录 · 2026-12-18 本地复验
 

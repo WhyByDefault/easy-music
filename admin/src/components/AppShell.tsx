@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react"
 import type { AuthUser, ServiceInfo } from "../../contract/wire.ts"
 import { t, type Locale } from "../lib/i18n.ts"
 import type { ProtectedAdminRoute } from "../lib/router.ts"
+import { acquireScrollLock } from "../lib/scrollLock.ts"
 import {
   AuditIcon,
   BrandMark,
@@ -28,7 +29,7 @@ export function LocaleSwitch({ locale, onChange }: LocaleSwitchProps) {
       <button
         type="button"
         aria-pressed={locale === "zh-CN"}
-        className={`flex min-h-8 items-center gap-1 rounded-md px-2.5 text-xs font-medium transition-colors ${
+        className={`flex min-h-10 items-center gap-1 rounded-md px-3 text-xs font-medium transition-colors ${
           locale === "zh-CN"
             ? "bg-[#0f6b64] text-white"
             : "text-[#4a534e] hover:bg-[#f1f2ef] hover:text-[#181b19]"
@@ -41,7 +42,7 @@ export function LocaleSwitch({ locale, onChange }: LocaleSwitchProps) {
       <button
         type="button"
         aria-pressed={locale === "en"}
-        className={`flex min-h-8 items-center rounded-md px-2.5 text-xs font-medium transition-colors ${
+        className={`flex min-h-10 items-center rounded-md px-3 text-xs font-medium transition-colors ${
           locale === "en"
             ? "bg-[#0f6b64] text-white"
             : "text-[#4a534e] hover:bg-[#f1f2ef] hover:text-[#181b19]"
@@ -86,8 +87,7 @@ export function AppShell({
 
   useEffect(() => {
     if (!drawerOpen) return
-    const prevOverflow = document.body.style.overflow
-    document.body.style.overflow = "hidden"
+    const releaseScrollLock = acquireScrollLock()
     const raf = window.requestAnimationFrame(() => closeDrawerRef.current?.focus())
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -99,7 +99,7 @@ export function AppShell({
     return () => {
       window.cancelAnimationFrame(raf)
       document.removeEventListener("keydown", onKeyDown)
-      document.body.style.overflow = prevOverflow
+      releaseScrollLock()
       menuBtnRef.current?.focus()
     }
   }, [drawerOpen])

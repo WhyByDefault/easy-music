@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, type ReactNode } from "react"
 import { t, type Locale } from "../lib/i18n.ts"
+import { acquireScrollLock } from "../lib/scrollLock.ts"
 import { AlertTriangleIcon, CloseIcon } from "./Icons.tsx"
 
 interface ConfirmDialogProps {
@@ -42,8 +43,7 @@ export function ConfirmDialog({
   useEffect(() => {
     if (!open) return
     const previousFocus = document.activeElement as HTMLElement | null
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = "hidden"
+    const releaseScrollLock = acquireScrollLock()
 
     const rafId = window.requestAnimationFrame(() => {
       cancelBtnRef.current?.focus()
@@ -76,7 +76,7 @@ export function ConfirmDialog({
     return () => {
       window.cancelAnimationFrame(rafId)
       document.removeEventListener("keydown", onKeyDown)
-      document.body.style.overflow = previousOverflow
+      releaseScrollLock()
       previousFocus?.focus()
     }
   }, [open, busy, onCancel])
@@ -125,10 +125,10 @@ export function ConfirmDialog({
             type="button"
             disabled={busy}
             aria-label={t(locale, "app.close")}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#4a534e] hover:bg-[#f1f2ef] hover:text-[#181b19] disabled:opacity-40"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[#4a534e] hover:bg-[#f1f2ef] hover:text-[#181b19] disabled:opacity-40"
             onClick={onCancel}
           >
-            <CloseIcon className="h-4 w-4" />
+            <CloseIcon className="h-5 w-5" />
           </button>
         </div>
 

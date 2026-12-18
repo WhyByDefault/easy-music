@@ -93,7 +93,7 @@ export function resolveRouteGuard(
     return { target: "/admin/login", preserveNext: nextCandidate }
   }
 
-  // phase === "authenticated"
+  // 已认证阶段（authenticated）
   if (normalized && isProtectedRoute(normalized)) {
     return { target: normalized, preserveNext: null }
   }

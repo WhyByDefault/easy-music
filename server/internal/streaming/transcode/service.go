@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/yongchangsong/easy-music/server/internal/catalogscan"
-	"github.com/yongchangsong/easy-music/server/internal/contract"
 	"github.com/yongchangsong/easy-music/server/internal/platform"
 )
 
@@ -81,8 +80,23 @@ type Options struct {
 	ProbeTimeout      time.Duration
 	CacheMaxBytes     int64
 	ProfileVersion    string
-	Logger            *platform.Logger
 	Runner            ToolRunner
+}
+
+// Status 表示转码服务的运行状态与派生磁盘缓存统计（领域视图）。
+type Status struct {
+	Enabled            bool
+	ConfiguredMaxJobs  int
+	EffectiveMaxJobs   int
+	ActiveJobs         int
+	WaitingRequests    int
+	MaxWaitingQueue    int
+	CacheMaxBytes      int64
+	CacheUsedBytes     int64
+	CacheEntryCount    int
+	CleanupScope       string
+	SupportedQualities []string
+	ProfileVersion     string
 }
 
 type slotWaiter struct {
@@ -113,7 +127,6 @@ type Service struct {
 	encodeTimeout     time.Duration
 	probeTimeout      time.Duration
 	profileVersion    string
-	logger            *platform.Logger
 	runner            ToolRunner
 	cache             *diskCache
 
@@ -185,7 +198,6 @@ func NewService(opts Options) (*Service, error) {
 		encodeTimeout:     encodeTimeout,
 		probeTimeout:      probeTimeout,
 		profileVersion:    profile,
-		logger:            opts.Logger,
 		runner:            runner,
 		cache:             cache,
 		ctx:               ctx,
@@ -218,14 +230,14 @@ func (s *Service) MaxWaitAndEncodeDuration() time.Duration {
 	return s.waitTimeout + s.encodeTimeout + 2*s.probeTimeout
 }
 
-// Status 返回脱敏的管理员转码运行状态与缓存统计。
-func (s *Service) Status() contract.AdminTranscodeStatus {
-	maxBytes, usedBytes, entryCount := s.cache.stats()
+// Status 返回脱敏的转码运行状态与缓存统计。
+func (s *Service) Status() Status {
 	s.mu.Lock()
 	active := s.activeJobs
 	waiting := s.waitingRequests
+	maxBytes, usedBytes, entryCount := s.cache.stats()
 	s.mu.Unlock()
-	return contract.AdminTranscodeStatus{
+	return Status{
 		Enabled:            s.Enabled(),
 		ConfiguredMaxJobs:  s.configuredMaxJobs,
 		EffectiveMaxJobs:   s.effectiveMaxJobs,
@@ -244,9 +256,10 @@ func (s *Service) Status() contract.AdminTranscodeStatus {
 // ClearCache 清空派生磁盘转码缓存，解绑旧代际在途任务（不中止已有读取，也不允许旧任务回填缓存）。
 func (s *Service) ClearCache() error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	err := s.cache.clear()
 	s.inflight = make(map[string]*inflightJob)
-	s.mu.Unlock()
-	return s.cache.clear()
+	return err
 }
 
 // CanPassthrough 判断核准源是否属于容器适配且实测码率在 1% 容差内的兼容 AAC，可直接交付原音。

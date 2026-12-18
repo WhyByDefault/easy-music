@@ -31,6 +31,7 @@ interface UsersPageProps {
   memberSessions: Record<string, SessionMeta[]>
   onAdminStatusLoaded: (status: AdminStatus) => void
   onMembersLoaded: (items: AuthUser[], nextCursor: string | null, append: boolean) => void
+  onMemberStatusPatched: (memberId: string, status: "active" | "disabled") => void
   onSelectMember: (memberId: string | null) => void
   onMemberSessionsLoaded: (memberId: string, items: SessionMeta[]) => void
   onSelfSessionRevoked: () => void
@@ -53,6 +54,7 @@ export function UsersPage({
   memberSessions,
   onAdminStatusLoaded,
   onMembersLoaded,
+  onMemberStatusPatched,
   onSelectMember,
   onMemberSessionsLoaded,
   onSelfSessionRevoked,
@@ -70,7 +72,7 @@ export function UsersPage({
   const [roleFilter, setRoleFilter] = useState<"all" | "admin" | "member">("all")
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "disabled">("all")
 
-  // Create member drawer state
+  // 新建成员抽屉状态
   const [createOpen, setCreateOpen] = useState(false)
   const [newUsername, setNewUsername] = useState("")
   const [newDisplayName, setNewDisplayName] = useState("")
@@ -83,7 +85,7 @@ export function UsersPage({
     null,
   )
 
-  // Detail drawer state
+  // 成员详情抽屉状态
   const [resetPassword, setResetPassword] = useState("")
   const [resetConfirmPassword, setResetConfirmPassword] = useState("")
   const [resetFieldErrors, setResetFieldErrors] = useState<Record<string, string>>({})
@@ -98,13 +100,17 @@ export function UsersPage({
     requestId?: string
   } | null>(null)
 
-  // Shared confirmation dialog state
+  // 公共二次确认弹窗状态
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null)
   const [confirmBusy, setConfirmBusy] = useState(false)
   const [confirmError, setConfirmError] = useState<{ message: string; requestId?: string } | null>(
     null,
   )
 
+  const localeRef = useRef(locale)
+  localeRef.current = locale
+  const memberSessionsRef = useRef(memberSessions)
+  memberSessionsRef.current = memberSessions
   const listAbortRef = useRef<AbortController | null>(null)
   const sessionsAbortRef = useRef<AbortController | null>(null)
 
@@ -136,13 +142,13 @@ export function UsersPage({
           onAdminStatusLoaded(status)
         }
       } catch (err) {
-        setListError(describeApiError(locale, err))
+        setListError(describeApiError(localeRef.current, err))
       } finally {
         setLoading(false)
         setLoadingMore(false)
       }
     },
-    [api, locale, onAdminStatusLoaded, onMembersLoaded],
+    [api, onAdminStatusLoaded, onMembersLoaded],
   )
 
   useEffect(() => {
@@ -165,17 +171,17 @@ export function UsersPage({
 
       try {
         const page = await api.listMemberSessions(memberId, { limit: 20, cursor }, controller.signal)
-        const existing = cursor ? memberSessions[memberId] ?? [] : []
+        const existing = cursor ? memberSessionsRef.current[memberId] ?? [] : []
         onMemberSessionsLoaded(memberId, cursor ? [...existing, ...page.items] : page.items)
         setSessionsNextCursor(page.nextCursor ?? null)
       } catch (err) {
-        setSessionsError(describeApiError(locale, err))
+        setSessionsError(describeApiError(localeRef.current, err))
       } finally {
         setSessionsLoading(false)
         setSessionsLoadingMore(false)
       }
     },
-    [api, locale, memberSessions, onMemberSessionsLoaded],
+    [api, onMemberSessionsLoaded],
   )
 
   useEffect(() => {
@@ -191,9 +197,7 @@ export function UsersPage({
     }
     void fetchMemberSessions(selectedMemberId)
     return () => sessionsAbortRef.current?.abort()
-    // 仅在切换选中的成员 ID 时自动拉取会话列表
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedMemberId])
+  }, [selectedMemberId, fetchMemberSessions])
 
   const filteredMembers = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -312,7 +316,12 @@ export function UsersPage({
           return
         }
         setDetailNotice(t(locale, "memberDetail.statusUpdated"))
-        await fetchMembersAndStatus()
+        // 就地更新已加载列表中的成员状态并同步刷新汇总统计，避免丢失第 2+ 页分页或误关详情抽屉。
+        onMemberStatusPatched(pendingConfirm.member.id, pendingConfirm.nextStatus)
+        void api
+          .getAdminStatus()
+          .then(onAdminStatusLoaded)
+          .catch(() => {})
         await fetchMemberSessions(pendingConfirm.member.id)
         return
       }

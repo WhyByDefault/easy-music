@@ -19,10 +19,11 @@ import (
 )
 
 const (
-	cacheMetaVersion = 1
-	cacheSubdirName  = "transcode"
-	cacheTempSubdir  = ".tmp"
-	outputMIME       = "audio/mp4"
+	cacheMetaVersion  = 1
+	cacheSubdirName   = "transcode"
+	cacheTempSubdir   = ".tmp"
+	outputMIME        = "audio/mp4"
+	maxCacheMetaBytes = 16 << 10
 )
 
 var hex64Re = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -256,8 +257,8 @@ func (c *diskCache) recover() error {
 }
 
 func (c *diskCache) loadAndVerifyEntry(key, audioPath, metaPath string) (*cacheEntry, bool) {
-	raw, err := os.ReadFile(metaPath)
-	if err != nil || len(raw) == 0 || len(raw) > 16<<10 {
+	raw, err := readRegularFileLimited(metaPath, maxCacheMetaBytes)
+	if err != nil || len(raw) == 0 {
 		return nil, false
 	}
 	var meta cacheMetadata
@@ -299,6 +300,30 @@ func (c *diskCache) validMetadata(key string, meta cacheMetadata) bool {
 		return false
 	}
 	return true
+}
+
+func readRegularFileLimited(path string, maxBytes int64) ([]byte, error) {
+	linfo, err := os.Lstat(path)
+	if err != nil || !linfo.Mode().IsRegular() {
+		return nil, errors.New("缓存元数据不可读或非普通文件")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	finfo, err := f.Stat()
+	if err != nil || !os.SameFile(linfo, finfo) || !finfo.Mode().IsRegular() {
+		return nil, errors.New("缓存元数据身份变化")
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > maxBytes {
+		return nil, errors.New("缓存元数据超过大小上限")
+	}
+	return raw, nil
 }
 
 func hashRegularFile(path string) (int64, string, error) {
@@ -362,8 +387,8 @@ func (c *diskCache) openHit(key string) (*Artifact, bool) {
 		return nil, false
 	}
 
-	// 核验元数据文件本身未被篡改（如外部修改了 profileVersion）。
-	if rawMeta, err := os.ReadFile(metaPath); err != nil {
+	// 核验元数据文件本身未被篡改（如外部修改了 profileVersion 或替换为符号链接/超限文件）。
+	if rawMeta, err := readRegularFileLimited(metaPath, maxCacheMetaBytes); err != nil {
 		_ = f.Close()
 		c.dropCorrupt(key, entry)
 		return nil, false
@@ -597,10 +622,11 @@ func (c *diskCache) evictLocked(protectKey string) {
 // clear 递增代际号并仅删除派生转码缓存目录中的普通缓存文件，不中断已打开的读取。
 func (c *diskCache) clear() error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	c.epoch++
 	c.entries = make(map[string]*cacheEntry)
 	c.usedBytes = 0
-	c.mu.Unlock()
 
 	entries, err := os.ReadDir(c.dir)
 	if err != nil {

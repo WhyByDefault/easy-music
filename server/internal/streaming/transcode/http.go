@@ -26,7 +26,21 @@ func (s *Service) handleAdminStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	_ = json.NewEncoder(w).Encode(s.Status())
+	st := s.Status()
+	_ = json.NewEncoder(w).Encode(contract.AdminTranscodeStatus{
+		Enabled:            st.Enabled,
+		ConfiguredMaxJobs:  st.ConfiguredMaxJobs,
+		EffectiveMaxJobs:   st.EffectiveMaxJobs,
+		ActiveJobs:         st.ActiveJobs,
+		WaitingRequests:    st.WaitingRequests,
+		MaxWaitingQueue:    st.MaxWaitingQueue,
+		CacheMaxBytes:      st.CacheMaxBytes,
+		CacheUsedBytes:     st.CacheUsedBytes,
+		CacheEntryCount:    st.CacheEntryCount,
+		CleanupScope:       st.CleanupScope,
+		SupportedQualities: st.SupportedQualities,
+		ProfileVersion:     st.ProfileVersion,
+	})
 }
 
 func (s *Service) handleClearCache(w http.ResponseWriter, r *http.Request) {

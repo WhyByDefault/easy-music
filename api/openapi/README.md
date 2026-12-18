@@ -45,15 +45,33 @@
 - 首次提交固定批次成员。重试时可只发送失败的条目和所需文件，使用原批次与条目标识。误重放成功项只取回原回执。其他批次上传正在处理或重试加入新条目标识时返回 409。整批超限返回 413，尚未通过完整表单校验的请求不会发布曲目。
 - 曲库按主音频指纹复用曲目 ID。已有扫描来源副本的曲目可新增一份受管副本，同一指纹最多一份受管副本。管理员副本响应使用源标识 `managed-uploads`。上传和重试不会解除手工下架。
 
-## 正式原音读取
+## 正式音频读取与转码
 
-`GET /v1/audio/{id}` 和 `HEAD /v1/audio/{id}` 使用正式共享曲目 ID，并接受成员 Bearer 会话或同源 Cookie 会话。管理员试听使用同一路径。`GET /v1/info` 的 `audio: true` 表示该接口已启用。
+`GET /v1/audio/{id}` 和 `HEAD /v1/audio/{id}` 使用正式共享曲目 ID，并接受成员 Bearer 会话或同源 Cookie 会话。管理员试听使用同一路径。`GET /v1/info` 的 `audio: true` 表示原音读取已启用，`transcode` 反映当前有效转码并发数是否大于 0。
 
-- 默认原音成功响应带 `Accept-Ranges: bytes`、容器媒体类型、`Content-Length`、`X-Quality: original` 与按完整容器字节计算的强 `ETag`。HEAD 忽略 Range，返回完整原音的响应头，所有状态均无正文。
-- `Range: bytes=…` 支持单段、开放、后缀和多段。206 单段通过 `Content-Range` 标识范围，多段为 `multipart/byteranges`，各段均带类型和范围。最多 8 段，无可用区间或格式错误返回 416 及 `Content-Range: bytes */总长`。重叠总量超过原音长度时返回完整 200。
+- 查询参数 `quality` 可选 `original`（默认）、`aac_256`、`aac_128`、`aac_64`，其他取值或重复参数返回 400 `invalid_quality`。
+- 默认原音成功响应带 `Accept-Ranges: bytes`、容器媒体类型、`Content-Length`、`X-Quality: original` 与按完整容器字节计算的强 `ETag`。转码产物统一以 `audio/mp4` 交付，携带产物完整字节的强 `ETag` 与实际档位 `X-Quality`。HEAD 忽略 Range，返回完整响应头，所有状态均无正文。
+- **兼容 AAC 直传**：当核准源为 `audio/mp4` 容器、首条音频流为 AAC 且实测码率不超过目标档位 101%（64,640 / 129,280 / 258,560 bps）时，即使转码开关关闭也零编码直传原音字节，响应 `X-Quality: original`。
+- **并发去重与转码错误码**：需要转码时，同曲目、源摘要、目标档位与编码参数版本共享单次受控 FFmpeg 编码并校验输出时长、编解码器与包数。转码关闭或有效并发为 0 时返回 409 `transcode_disabled`；有界等待队列已满或等待槽位超时返回 503 `transcode_busy`；编码或完整性校验失败返回 503 `transcode_failed`。经历等待后交付前会复核会话权限、曲目状态与源摘要一致性（变更时返回 503 `audio_unavailable`）。
+- `Range: bytes=…` 支持单段、开放、后缀和多段。206 单段通过 `Content-Range` 标识范围，多段为 `multipart/byteranges`，各段均带类型和范围。最多 8 段，无可用区间或格式错误返回 416 及 `Content-Range: bytes */总长`。重叠总量超过总长时返回完整 200。
 - `If-Match` 失败返回 412。`If-None-Match` 命中返回 304。通过前置条件后，`If-Range` 验证失败会忽略整个 Range，包括格式无效或超出段数的值，返回完整 200。日期与弱 ETag 按验证失败处理。续传时发送原响应的强 ETag 作为 `If-Range`，响应 206 时核对范围和总长再追加。若返回 200，用完整文件覆盖本地片段。
 - 失效或缺少会话返回 401。404 的业务码区分 `unknown_track` 与已裁决的 `track_missing`。手工下架返回 410 `track_delisted`，来源失联或文件尚未核实返回 503 `audio_unavailable`。收到 503 后保留本地片段并允许重试。
 - 客户端按 `Content-Length` 检查响应是否完整。服务发现已经发送的 200 或 206 响应在交付中截断时，用原响应状态和固定诊断码 `audio_stream_interrupted` 记录请求。
+
+## 正式转码状态与缓存清理
+
+仅管理员会话可访问，Cookie 写请求须同时满足同源、`Content-Type: application/json` 与 `X-CSRF-Token` 校验：
+
+- `GET /v1/admin/transcode` 返回脱敏运行状态与磁盘缓存统计（`enabled`、`configuredMaxJobs`、`effectiveMaxJobs`、`activeJobs`、`waitingRequests`、`maxWaitingQueue`、`cacheMaxBytes`、`cacheUsedBytes`、`cacheEntryCount`、`cleanupScope`、`supportedQualities`、`profileVersion`），不暴露宿主目录路径。
+- `DELETE /v1/admin/transcode/cache` 使用空请求体且不接受查询参数，成功返回 `204` 无正文。清理仅作用于派生转码缓存目录内的普通缓存文件，不中断正在读取的打开句柄，递增代际号阻止清理前的在途任务回填缓存，且绝不触碰只读来源或受管上传文件。
+
+## 正式播放事件
+
+成员本人最小播放事件写入与回读接口位于 `/v1/history/events`，支持成员或管理员的 Bearer / 同源 Cookie 会话（严格按认证会话中的 `user_id` 隔离，忽略且拒绝传入其他成员参数或旧版模拟头）：
+
+- `POST /v1/history/events` 接收 `{"events":[...]}`（1–100 条），每条包含 `eventId`（1–64 位安全字符）、`trackId`（64 位小写十六进制）与 `playedAt`（严格 ISO 8601 UTC，接受 `Z` 或 `+00:00` 并归一化为 UTC `Z`，拒绝非零时区偏移与非法日历日期）。单批在单一短写事务内原子处理，返回 `{"accepted":N,"deduplicated":M}`。同成员同 `eventId` 且载荷一致时幂等去重；载荷不同返回 `409 event_conflict` 并整批回滚；未知曲目返回 `400 unknown_track` 并整批回滚；字段非法返回 `400 validation_error` 并附字段级错误。
+- **下架时间窗规则**：对于曲目历史与当前下架区间 `[delistedAt, restoredAt)`，下架时刻及以前（`playedAt <= delistedAt`）允许补报，已提交事件在下架后重放保持幂等放行；严格晚于下架时刻且在恢复前（或未恢复）的新事件返回 `409 track_delisted` 并整批回滚。
+- `GET /v1/history/events` 支持 `limit`（1–100，默认 20）与不透明键集游标 `cursor`，按 `(playedAt DESC, seq DESC)` 稳定倒序返回本人事件列表 `items`、总数 `total` 与可选 `nextCursor`（末页省略），不提供跨成员查询接口。
 
 ## 成员浏览与检索
 

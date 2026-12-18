@@ -59,7 +59,7 @@ describe("sessionStore protected memory wiping", () => {
     assert.equal(state.protectedData.members.length, 1)
     assert.equal(state.protectedData.auditItems.length, 1)
 
-    // 401 unauthorized wipes everything
+    // 401 未授权清空全部受保护数据
     const unauth = appSessionReducer(state, { type: "CLEAR_PROTECTED_ON_UNAUTHORIZED" })
     assert.equal(unauth.phase, "unauthenticated")
     assert.equal(unauth.user, null)
@@ -69,17 +69,62 @@ describe("sessionStore protected memory wiping", () => {
     assert.deepEqual(unauth.protectedData.ownSessions, [])
     assert.deepEqual(unauth.protectedData.auditItems, [])
 
-    // 403 forbidden wipes all protected console data while preserving user banner identity
+    // 403 权限不足清空全部控制台数据，保留用户身份横幅
     const forbidden = appSessionReducer(state, { type: "CLEAR_PROTECTED_ON_FORBIDDEN" })
     assert.equal(forbidden.phase, "forbidden")
     assert.equal(forbidden.protectedData.adminStatus, null)
     assert.deepEqual(forbidden.protectedData.members, [])
     assert.deepEqual(forbidden.protectedData.auditItems, [])
 
-    // Logout wipes everything
+    // 退出登录清空全部受保护数据
     const loggedOut = appSessionReducer(state, { type: "LOGOUT_COMPLETE" })
     assert.equal(loggedOut.phase, "unauthenticated")
     assert.equal(loggedOut.user, null)
     assert.deepEqual(loggedOut.protectedData.members, [])
+  })
+
+  it("patches loaded member status in place without losing pagination or selected member", () => {
+    const secondPageMember = {
+      id: "dddddddddddddddddddddd",
+      username: "alice",
+      displayName: "Alice",
+      role: "member" as const,
+      status: "active" as const,
+    }
+    let state = createInitialAppSessionState()
+    state = appSessionReducer(state, {
+      type: "SET_AUTHENTICATED",
+      user: sampleAdmin,
+      session: sampleSession,
+      adminStatus: null,
+    })
+    assert.equal(state.protectedData.adminStatus, null)
+
+    state = appSessionReducer(state, {
+      type: "SET_MEMBERS",
+      items: [sampleAdmin],
+      nextCursor: "cursor-page-2",
+      append: false,
+    })
+    state = appSessionReducer(state, {
+      type: "SET_MEMBERS",
+      items: [secondPageMember],
+      nextCursor: "cursor-page-3",
+      append: true,
+    })
+    state = appSessionReducer(state, {
+      type: "SELECT_MEMBER",
+      memberId: secondPageMember.id,
+    })
+
+    state = appSessionReducer(state, {
+      type: "PATCH_MEMBER_STATUS",
+      memberId: secondPageMember.id,
+      status: "disabled",
+    })
+    assert.equal(state.protectedData.members.length, 2)
+    assert.equal(state.protectedData.membersNextCursor, "cursor-page-3")
+    assert.equal(state.protectedData.selectedMemberId, secondPageMember.id)
+    assert.equal(state.protectedData.members[1]?.status, "disabled")
   })
 })

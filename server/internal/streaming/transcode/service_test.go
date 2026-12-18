@@ -790,3 +790,192 @@ printf '{"streams":[{"codec_name":"aac","bit_rate":"128000","duration":"5.0","nb
 		t.Fatal(err)
 	}
 }
+
+func TestConcurrentClearCacheAcquirePublishNoGhostEntries(t *testing.T) {
+	root := t.TempDir()
+	cacheDir := filepath.Join(root, "cache")
+	tool := &fakeTool{
+		encodeFn: func(ctx context.Context, in *os.File, demuxer string, quality Quality, outPath string) error {
+			time.Sleep(time.Millisecond)
+			return os.WriteFile(outPath, bytes.Repeat([]byte(string(quality)), 128), 0o600)
+		},
+	}
+	svc, err := NewService(Options{
+		CacheDir:          cacheDir,
+		Enabled:           true,
+		ConfiguredMaxJobs: 4,
+		CPUQuota:          4,
+		CacheMaxBytes:     4 << 20,
+		Runner:            tool,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	stop := make(chan struct{})
+	var clearWG sync.WaitGroup
+	clearWG.Add(1)
+	go func() {
+		defer clearWG.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				if err := svc.ClearCache(); err != nil {
+					t.Errorf("ClearCache failed: %v", err)
+					return
+				}
+				time.Sleep(500 * time.Microsecond)
+			}
+		}
+	}()
+
+	var reqWG sync.WaitGroup
+	qualities := []Quality{QualityAAC64, QualityAAC128, QualityAAC256}
+	for worker := range 8 {
+		reqWG.Add(1)
+		go func(id int) {
+			defer reqWG.Done()
+			tid := strings.Repeat(fmt.Sprintf("%x", id%4), 64)
+			for iter := range 25 {
+				q := qualities[(id+iter)%len(qualities)]
+				src := newTestSource(t, root, tid, "audio/flac", "flac", []byte("race-flac-content"))
+				art, _, err := svc.Acquire(context.Background(), src, q)
+				if err != nil {
+					t.Errorf("Acquire failed: %v", err)
+					return
+				}
+				want := bytes.Repeat([]byte(string(q)), 128)
+				got := readAllArtifact(t, art)
+				_ = art.Close()
+				if !bytes.Equal(got, want) {
+					t.Errorf("payload mismatch for %s", q)
+					return
+				}
+			}
+		}(worker)
+	}
+
+	reqWG.Wait()
+	close(stop)
+	clearWG.Wait()
+
+	// 校验内存索引与磁盘文件完全一致，不存在无文件幽灵条目或被 clear 误删的新代际缓存文件。
+	svc.cache.mu.Lock()
+	memEntries := make(map[string]*cacheEntry, len(svc.cache.entries))
+	var expectedUsed int64
+	for k, e := range svc.cache.entries {
+		memEntries[k] = e
+		expectedUsed += e.meta.Size
+	}
+	usedBytes := svc.cache.usedBytes
+	dir := svc.cache.dir
+	svc.cache.mu.Unlock()
+
+	if usedBytes != expectedUsed {
+		t.Fatalf("usedBytes=%d != expectedUsed=%d", usedBytes, expectedUsed)
+	}
+	for k, e := range memEntries {
+		if _, err := os.Stat(e.audioPath); err != nil {
+			t.Fatalf("ghost cache entry %s missing audio file: %v", k, err)
+		}
+		if _, err := os.Stat(e.metaPath); err != nil {
+			t.Fatalf("ghost cache entry %s missing meta file: %v", k, err)
+		}
+	}
+	dirEntries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileCount := 0
+	for _, de := range dirEntries {
+		if de.Name() == cacheTempSubdir {
+			continue
+		}
+		fileCount++
+	}
+	if fileCount != len(memEntries)*2 {
+		t.Fatalf("disk file count = %d, want %d (2 * %d entries)", fileCount, len(memEntries)*2, len(memEntries))
+	}
+}
+
+func TestMetaFileRejectsSymlinkAndOversized(t *testing.T) {
+	root := t.TempDir()
+	cacheDir := filepath.Join(root, "cache")
+	payload := bytes.Repeat([]byte("a"), 256)
+	tool := &fakeTool{
+		encodeFn: func(ctx context.Context, in *os.File, demuxer string, quality Quality, outPath string) error {
+			return os.WriteFile(outPath, payload, 0o600)
+		},
+	}
+	svc, err := NewService(Options{
+		CacheDir:          cacheDir,
+		Enabled:           true,
+		ConfiguredMaxJobs: 1,
+		CacheMaxBytes:     1 << 20,
+		Runner:            tool,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid := strings.Repeat("f", 64)
+	src := newTestSource(t, root, tid, "audio/flac", "flac", []byte("orig-meta-test"))
+	art, _, err := svc.Acquire(context.Background(), src, QualityAAC128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	art.Close()
+
+	// 1. 将 .json 替换为指向外部合法 JSON 的符号链接：openHit 必须拒绝命中并清理重建
+	transcodeDir := filepath.Join(cacheDir, "transcode")
+	metaFiles, err := filepath.Glob(filepath.Join(transcodeDir, "*.json"))
+	if err != nil || len(metaFiles) != 1 {
+		t.Fatalf("expected 1 meta file, got %v err=%v", metaFiles, err)
+	}
+	metaPath := metaFiles[0]
+	origMetaBytes, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	externalMeta := filepath.Join(root, "external-meta.json")
+	if err := os.WriteFile(externalMeta, origMetaBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(metaPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(externalMeta, metaPath); err != nil {
+		t.Fatal(err)
+	}
+
+	beforeCalls := tool.encodeCalls.Load()
+	src2 := newTestSource(t, root, tid, "audio/flac", "flac", []byte("orig-meta-test"))
+	art2, _, err := svc.Acquire(context.Background(), src2, QualityAAC128)
+	if err != nil {
+		t.Fatalf("Acquire after symlink meta failed: %v", err)
+	}
+	art2.Close()
+	if tool.encodeCalls.Load() != beforeCalls+1 {
+		t.Fatalf("symlink meta was accepted by openHit! calls=%d, want %d", tool.encodeCalls.Load(), beforeCalls+1)
+	}
+
+	// 2. 将 .json 写为超限大文件：openHit 必须拒绝命中并重建
+	oversizedMeta := append([]byte(`{"pad":"`), bytes.Repeat([]byte("x"), 32<<10)...)
+	oversizedMeta = append(oversizedMeta, []byte(`"}`)...)
+	if err := os.WriteFile(metaPath, oversizedMeta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beforeCalls = tool.encodeCalls.Load()
+	src3 := newTestSource(t, root, tid, "audio/flac", "flac", []byte("orig-meta-test"))
+	art3, _, err := svc.Acquire(context.Background(), src3, QualityAAC128)
+	if err != nil {
+		t.Fatalf("Acquire after oversized meta failed: %v", err)
+	}
+	art3.Close()
+	if tool.encodeCalls.Load() != beforeCalls+1 {
+		t.Fatalf("oversized meta was accepted by openHit! calls=%d, want %d", tool.encodeCalls.Load(), beforeCalls+1)
+	}
+	svc.Close()
+}

@@ -54,6 +54,7 @@ sql:
       - internal/catalogscan/sql/004_availability.up.sql
       - internal/catalogscan/sql/005_uploads.up.sql
       - internal/catalogscan/sql/006_member_catalog.up.sql
+      - internal/playhistory/sql/007_play_events.up.sql
     queries:
       - internal/catalogscan/sql/scan_queries.sql
       - internal/catalogscan/sql/upload_queries.sql

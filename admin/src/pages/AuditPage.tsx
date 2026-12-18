@@ -26,6 +26,8 @@ export function AuditPage({ api, locale, items, nextCursor, onLoaded }: AuditPag
   } | null>(null)
   const [query, setQuery] = useState("")
   const [outcomeFilter, setOutcomeFilter] = useState<"all" | "success" | "failure" | "denied">("all")
+  const localeRef = useRef(locale)
+  localeRef.current = locale
   const abortRef = useRef<AbortController | null>(null)
 
   const fetchAudit = useCallback(
@@ -45,14 +47,14 @@ export function AuditPage({ api, locale, items, nextCursor, onLoaded }: AuditPag
         const page = await api.listAudit({ limit: 30, cursor }, controller.signal)
         onLoaded(page.items, page.nextCursor ?? null, Boolean(cursor))
       } catch (err) {
-        const described = describeApiError(locale, err)
+        const described = describeApiError(localeRef.current, err)
         setError(described)
       } finally {
         setLoading(false)
         setLoadingMore(false)
       }
     },
-    [api, locale, onLoaded],
+    [api, onLoaded],
   )
 
   useEffect(() => {

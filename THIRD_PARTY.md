@@ -33,15 +33,15 @@ The planning snapshot contains no repackaged application code, music, fonts, art
 
 管理后台源码位于 [admin/](admin/)，锁定清单位于 [admin/package.json](admin/package.json) 与 [admin/package-lock.json](admin/package-lock.json)，确定性离线构建产物通过 `//go:embed` 内嵌于 [server/internal/adminui/dist/](server/internal/adminui/dist/)。路由、状态机、双语 i18n 与 SVG 图标均在仓内自写，不加载任何远程 CDN 脚本、字体或样式。
 
-- [react](https://www.npmjs.com/package/react) `19.3.1`，MIT，Meta Platforms, Inc.，运行期组件树渲染（打入内嵌 JS 产物）。
-- [react-dom](https://www.npmjs.com/package/react-dom) `19.3.1`，MIT，Meta Platforms, Inc.，运行期浏览器 DOM 挂载（打入内嵌 JS 产物）。
-- [vite](https://www.npmjs.com/package/vite) `8.4.4`，MIT，Evan You and Vite contributors，仅构建时打包与开发代理，不进入最终发行二进制。
-- [@vitejs/plugin-react](https://www.npmjs.com/package/@vitejs/plugin-react) `6.3.1`，MIT，Vite contributors，仅构建时 React JSX 编译。
-- [tailwindcss](https://www.npmjs.com/package/tailwindcss) `4.3.5`，MIT，Tailwind Labs, Inc.，构建时按需生成静态 CSS（仅产物 CSS 进入内嵌目录）。
-- [@tailwindcss/vite](https://www.npmjs.com/package/@tailwindcss/vite) `4.3.5`，MIT，Tailwind Labs, Inc.，仅构建时 Vite Tailwind 集成插件。
-- [typescript](https://www.npmjs.com/package/typescript) `5.9.3`，Apache-2.0，Microsoft Corporation，仅构建与类型检查时使用。
-- [@types/react](https://www.npmjs.com/package/@types/react) `19.3.4`，MIT，DefinitelyTyped contributors，仅类型检查时使用。
-- [@types/react-dom](https://www.npmjs.com/package/@types/react-dom) `19.3.0`，MIT，DefinitelyTyped contributors，仅类型检查时使用。
+- [react](https://www.npmjs.com/package/react) `19.3.1`，MIT，Meta Platforms, Inc.，运行期组件树渲染（打入内嵌 JS 产物）。替代方案：Preact 或原生 Web Components；维护成本低，长期稳定且与 Q57/旧后台迁移口径一致。
+- [react-dom](https://www.npmjs.com/package/react-dom) `19.3.1`，MIT，Meta Platforms, Inc.，运行期浏览器 DOM 挂载（打入内嵌 JS 产物）。替代方案：Preact `preact/compat`；与 `react` 同源同版本维护，升级成本低。
+- [vite](https://www.npmjs.com/package/vite) `8.4.4`，MIT，Evan You and Vite contributors，仅构建时打包与开发代理，不进入最终发行二进制。替代方案：esbuild 或 Rollup；维护成本低，官方插件生态成熟且支持确定性静态输出。
+- [@vitejs/plugin-react](https://www.npmjs.com/package/@vitejs/plugin-react) `6.3.1`，MIT，Vite contributors，仅构建时 React JSX 编译。替代方案：`@vitejs/plugin-react-swc`；由 Vite 官方维护，跟随 Vite/React 版本同步升级成本低。
+- [tailwindcss](https://www.npmjs.com/package/tailwindcss) `4.3.5`，MIT，Tailwind Labs, Inc.，构建时按需生成静态 CSS（仅产物 CSS 进入内嵌目录）。替代方案：纯手写 CSS/CSS Modules；维护成本低，v4 零额外 PostCSS 链且便于落实严格 CSP 无内联样式。
+- [@tailwindcss/vite](https://www.npmjs.com/package/@tailwindcss/vite) `4.3.5`，MIT，Tailwind Labs, Inc.，仅构建时 Vite Tailwind 集成插件。替代方案：`@tailwindcss/postcss`；与 `tailwindcss` 同仓同版本发布，配置维护成本更低。
+- [typescript](https://www.npmjs.com/package/typescript) `5.9.3`，Apache-2.0，Microsoft Corporation，仅构建与类型检查时使用（复用仓内已锁定的契约校验版本）。替代方案：JSDoc 类型标注；维护成本极低，且与 [admin/contract/wire.ts](admin/contract/wire.ts) 强类型校验共享同一编译器。
+- [@types/react](https://www.npmjs.com/package/@types/react) `19.3.4`，MIT，DefinitelyTyped contributors，仅类型检查时使用。替代方案：自写声明文件（成本高）；社区事实标准，仅需随 `react` 主版本对齐。
+- [@types/react-dom](https://www.npmjs.com/package/@types/react-dom) `19.3.0`，MIT，DefinitelyTyped contributors，仅类型检查时使用。替代方案：自写声明文件；仅需随 `react-dom` 主版本对齐，无运行期开销。
 
 以上依赖均未经源码修改，完整传递依赖与完整性摘要固定于 [admin/package-lock.json](admin/package-lock.json)。正式发布前按 `react` / `react-dom` 实际随包范围收齐许可文本。
 

@@ -79,12 +79,12 @@ export function TextField({
           type={resolvedType}
           required={required}
           aria-invalid={error ? "true" : undefined}
-          className={`em-input ${passwordToggle ? "pr-11" : ""} ${className}`}
+          className={`em-input ${passwordToggle ? "pr-12" : ""} ${className}`}
         />
         {passwordToggle ? (
           <button
             type="button"
-            className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-[#4a534e] hover:bg-[#f1f2ef] hover:text-[#181b19]"
+            className="absolute right-0.5 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-md text-[#4a534e] hover:bg-[#f1f2ef] hover:text-[#181b19]"
             aria-label={revealed ? t(locale, "app.hidePassword") : t(locale, "app.showPassword")}
             aria-pressed={revealed}
             onClick={() => setRevealed((prev) => !prev)}

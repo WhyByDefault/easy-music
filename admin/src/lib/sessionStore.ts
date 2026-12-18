@@ -62,7 +62,7 @@ export type SessionAction =
       type: "SET_AUTHENTICATED"
       user: AuthUser
       session: SessionMeta
-      adminStatus: AdminStatus
+      adminStatus: AdminStatus | null
       serviceInfo?: ServiceInfo | null
     }
   | {
@@ -72,6 +72,7 @@ export type SessionAction =
     }
   | { type: "SET_ADMIN_STATUS"; adminStatus: AdminStatus }
   | { type: "SET_MEMBERS"; items: AuthUser[]; nextCursor: string | null; append: boolean }
+  | { type: "PATCH_MEMBER_STATUS"; memberId: string; status: "active" | "disabled" }
   | { type: "SELECT_MEMBER"; memberId: string | null }
   | { type: "SET_MEMBER_SESSIONS"; memberId: string; items: SessionMeta[] }
   | { type: "SET_OWN_SESSIONS"; items: SessionMeta[] }
@@ -150,6 +151,18 @@ export function appSessionReducer(
           ...state.protectedData,
           members: merged,
           membersNextCursor: action.nextCursor,
+        },
+      }
+    }
+    case "PATCH_MEMBER_STATUS": {
+      if (state.phase !== "authenticated") return state
+      return {
+        ...state,
+        protectedData: {
+          ...state.protectedData,
+          members: state.protectedData.members.map((item) =>
+            item.id === action.memberId ? { ...item, status: action.status } : item,
+          ),
         },
       }
     }

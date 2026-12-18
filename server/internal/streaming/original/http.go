@@ -126,6 +126,8 @@ func Register(mux *http.ServeMux, opts Options) {
 				writeProblem(w, r, http.StatusConflict, "transcode_disabled", "转码已关闭，请选择原音")
 			case errors.Is(err, transcode.ErrBusy):
 				writeProblem(w, r, http.StatusServiceUnavailable, "transcode_busy", "转码队列繁忙，请稍后重试")
+			case r.Context().Err() != nil:
+				return
 			default:
 				writeProblem(w, r, http.StatusServiceUnavailable, "transcode_failed", "转码失败，请重试")
 			}
@@ -133,7 +135,7 @@ func Register(mux *http.ServeMux, opts Options) {
 		}
 		defer art.Close()
 
-		// 经历转码等待后，交付前必须再次核验会话权限与曲目可用性。
+		// 经历转码等待后，交付前必须再次核验会话权限、曲目可用性与源摘要一致性。
 		if waited {
 			if opts.RevalidateAuth != nil && !opts.RevalidateAuth(w, r) {
 				return
@@ -145,7 +147,12 @@ func Register(mux *http.ServeMux, opts Options) {
 				writeCatalogError(w, r, recheckErr)
 				return
 			}
+			recheckDigest := recheckMedia.digest
 			_ = recheckMedia.closeFunc()
+			if recheckDigest != media.digest {
+				writeProblem(w, r, http.StatusServiceUnavailable, "audio_unavailable", "原音已变更，暂不可用")
+				return
+			}
 		}
 
 		serveStream(w, r, art.MIME, art.Digest, string(art.Quality), art.Size, art.Reader(r.Context()))

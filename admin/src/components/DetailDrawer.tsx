@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, type ReactNode } from "react"
 import { t, type Locale } from "../lib/i18n.ts"
+import { acquireScrollLock } from "../lib/scrollLock.ts"
 import { CloseIcon } from "./Icons.tsx"
 
 interface DetailDrawerProps {
@@ -30,8 +31,7 @@ export function DetailDrawer({
   useEffect(() => {
     if (!open) return
     const previousFocus = document.activeElement as HTMLElement | null
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = "hidden"
+    const releaseScrollLock = acquireScrollLock()
 
     const rafId = window.requestAnimationFrame(() => {
       closeRef.current?.focus()
@@ -48,7 +48,7 @@ export function DetailDrawer({
     return () => {
       window.cancelAnimationFrame(rafId)
       document.removeEventListener("keydown", onKeyDown)
-      document.body.style.overflow = previousOverflow
+      releaseScrollLock()
       previousFocus?.focus()
     }
   }, [open, busy, onClose])

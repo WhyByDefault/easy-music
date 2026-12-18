@@ -157,37 +157,20 @@ INSERT INTO catalog_track_overrides(track_id, delisted, delisted_at, restored_at
 		t.Fatalf("二次下架残留 restored_at 回填异常: %+v", gotRelisted)
 	}
 
-	// 验证触发器自动维护多轮下架/恢复窗口。
-	err = current.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		// 对 trackRestored 再次下架 -> 恢复 -> 第三次下架
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE catalog_track_overrides SET delisted=1, delisted_at='2026-01-02T08:00:00Z' WHERE track_id=? AND delisted=0`,
-			trackRestored); err != nil {
+	// 验证 007 迁移未在 catalog_track_overrides 上挂载跨模块触发器（窗口由 catalogscan 显式维护）。
+	err = current.ReadTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var triggerCount int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'play_history_%'`).Scan(&triggerCount); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE catalog_track_overrides SET delisted=0, restored_at='2026-01-02T09:00:00Z' WHERE track_id=?`,
-			trackRestored); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE catalog_track_overrides SET delisted=1, delisted_at='2026-01-03T08:00:00Z' WHERE track_id=? AND delisted=0`,
-			trackRestored); err != nil {
-			return err
+		if triggerCount != 0 {
+			t.Fatalf("不应存在跨模块 play_history_* 触发器，实际数量 = %d", triggerCount)
 		}
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("多轮下架/恢复触发器写入失败: %v", err)
-	}
-	multi := readWindows(trackRestored)
-	if len(multi) != 3 {
-		t.Fatalf("多轮下架窗口数 = %d，预期 3: %+v", len(multi), multi)
-	}
-	if multi[0].delistedAt != "2026-01-01T10:00:00Z" || multi[0].restoredAt.String != "2026-01-01T12:00:00Z" ||
-		multi[1].delistedAt != "2026-01-02T08:00:00Z" || multi[1].restoredAt.String != "2026-01-02T09:00:00Z" ||
-		multi[2].delistedAt != "2026-01-03T08:00:00Z" || multi[2].restoredAt.Valid {
-		t.Fatalf("多轮下架窗口内容不符: %+v", multi)
+		t.Fatalf("核验触发器失败: %v", err)
 	}
 
 	// 验证 007_play_events.down.sql 回退后，v6 表与数据完好无损，v7 对象已移除。

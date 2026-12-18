@@ -43,7 +43,7 @@
 | `EASYMUSIC_BOOTSTRAP_TOKEN_FILE` | `bootstrapTokenFile` | — | 空 | 部署锁定、敏感脱敏；仅所有者可读（如 `0600`）的初始化令牌文件路径；与上项均未配置时，空库首次启动将在 `<dataDir>/bootstrap.token` 原子生成 `0600` 令牌并在初始化成功后删除 |
 | `EASYMUSIC_COOKIE_SECURE` | `cookieSecure` | — | `auto` | 部署锁定；`auto`（TLS 时启用）、`always`（HTTPS 反代后推荐显式开启）、`never` |
 | `EASYMUSIC_TRANSCODE_ENABLED` | `transcodeEnabled` | `transcode.enabled` | `false` | 可变（env/file 设置时锁定）；布尔值 |
-| `EASYMUSIC_TRANSCODE_MAX_JOBS` | `transcodeMaxJobs` | `transcode.max_jobs` | `1` | 可变（env/file 设置时锁定）；`0`–`8` |
+| `EASYMUSIC_TRANSCODE_MAX_JOBS` | `transcodeMaxJobs` | `transcode.max_jobs` | 按 `GOMAXPROCS` 动态默认（`1`–`4`） | 可变（env/file 设置时锁定）；配置范围 `0`–`8`，运行期有效并发不超过当前 CPU 配额 |
 | `EASYMUSIC_TRANSCODE_CACHE_MAX_BYTES` | `transcodeCacheMaxBytes` | `transcode.cache_max_bytes` | `536870912`（512 MiB） | 可变（env/file 设置时锁定）；非负整数 |
 | `EASYMUSIC_DEFAULT_QUALITY` | `defaultQuality` | `streaming.default_quality` | `original` | 可变（env/file 设置时锁定）；`original`、`256`、`128`、`64` |
 | `EASYMUSIC_SCAN_MAX_CONCURRENCY` | `scanMaxConcurrency` | `scan.max_concurrency` | `2` | 可变（env/file 设置时锁定）；`1`–`8` |
@@ -99,3 +99,8 @@ curl -i http://127.0.0.1:8080/v1/info
 管理员可通过[批量上传接口](../api/openapi/README.md#正式批量上传)提交音频并逐项查看结果。服务将文件保存在 `<dataDir>/uploads`。数据库不可放在该目录内，缓存、临时文件、备份位置和只读曲库须与它隔离。恢复完整备份时，将受管音频与对应的数据库快照一并还原。
 
 已有受管副本暂不可用而返回 `item_unavailable` 时，先恢复对该副本的访问，再用原批次和条目标识重新提交失败项。
+
+## 同源内嵌管理后台与正式库 v7 升级
+
+- **内嵌管理后台入口**：管理后台静态资源在构建期随 `easymusic` 纯 Go 二进制内嵌，无需部署独立前端进程或加载外部 CDN。启动服务后直接访问同源路径 `/admin/`（`/admin` 返回 `307` 重定向至 `/admin/`）即可完成首次初始化、登录、成员治理、治理审计与本人设备管理。后台通过同源 `HttpOnly` 会话 Cookie（`em_session`、`em_refresh`）与双提交 `em_csrf` / `X-CSRF-Token` 通信，HTTPS 反向代理后须配置 `EASYMUSIC_COOKIE_SECURE=always` 并透传原始 `Host` 与协议头。
+- **正式库 v6→v7（`007_play_events`）升级与回退**：v7 新增 `member_play_events` 与 `catalog_track_delist_windows` 两张表，并在升级事务中从既有 `catalog_track_overrides` 回填历史下架状态；升级后由 `catalogscan` 在下架/恢复写事务中显式维护窗口、`playhistory` 仅只读核验，不改动已有曲目、副本与身份记录。升级前会自动生成并校验 v6 原子快照（`0600`）。回退时须停服并另存当前 v7 数据库快照，使用旧版服务配对升级前 v6 快照（或在隔离核验后对停服库执行 `007_play_events.down.sql`）；升级后新增的播放事件与下架窗口不会出现在 v6 快照中。现有生产实例升级前须人工审核。

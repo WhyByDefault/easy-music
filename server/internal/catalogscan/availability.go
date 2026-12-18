@@ -33,8 +33,14 @@ func (c *Scanner) delist(ctx context.Context, id string) (queries.ReadTrackAvail
 		if !exists {
 			return sql.ErrNoRows
 		}
+		now := time.Now().UTC().Format(time.RFC3339Nano)
 		if err := q.DelistTrack(ctx, queries.DelistTrackParams{
-			TrackID: id, DelistedAt: time.Now().UTC().Format(time.RFC3339Nano),
+			TrackID: id, DelistedAt: now,
+		}); err != nil {
+			return err
+		}
+		if err := q.OpenTrackDelistWindow(ctx, queries.OpenTrackDelistWindowParams{
+			TrackID: id, DelistedAt: now,
 		}); err != nil {
 			return err
 		}
@@ -82,9 +88,15 @@ func (c *Scanner) restore(ctx context.Context, id string) (queries.ReadTrackAvai
 		if track.Status != "manual" {
 			return errBusy
 		}
-		if err := q.RestoreTrack(ctx, queries.RestoreTrackParams{TrackID: id, RestoredAt: sql.NullString{
+		now := sql.NullString{
 			String: time.Now().UTC().Format(time.RFC3339Nano), Valid: true,
-		}}); err != nil {
+		}
+		if err := q.RestoreTrack(ctx, queries.RestoreTrackParams{TrackID: id, RestoredAt: now}); err != nil {
+			return err
+		}
+		if err := q.CloseTrackDelistWindow(ctx, queries.CloseTrackDelistWindowParams{
+			TrackID: id, RestoredAt: now,
+		}); err != nil {
 			return err
 		}
 		track, err = q.ReadTrackAvailability(ctx, id)

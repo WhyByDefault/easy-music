@@ -37,7 +37,7 @@ export function persistLocale(storage: StorageLike | null | undefined, locale: L
 }
 
 const zhMessages = {
-  // Brand & common
+  // 品牌与通用文案
   "app.name": "EasyMusic 管理后台",
   "app.subtitle": "家庭音乐服务端控制台",
   "app.loading": "正在检查服务状态…",
@@ -67,13 +67,13 @@ const zhMessages = {
   "app.showPassword": "显示密码",
   "app.hidePassword": "隐藏密码",
 
-  // Navigation (only implemented V17/V18 sections)
+  // 导航（仅展示已落地的 V17/V18 分区）
   "nav.sectionLabel": "主导航",
   "nav.users": "成员管理",
   "nav.audit": "治理审计",
   "nav.account": "我的账号",
 
-  // Roles & statuses
+  // 角色与状态
   "role.admin": "管理员",
   "role.member": "普通成员",
   "status.active": "启用",
@@ -84,7 +84,7 @@ const zhMessages = {
   "outcome.failure": "失败",
   "outcome.denied": "已拒绝",
 
-  // Bootstrap / Setup page
+  // 首次初始化页
   "setup.title": "初始化管理员账号",
   "setup.description": "当前实例尚未完成首次设置。请输入部署时生成的初始化令牌，创建唯一初始管理员。",
   "setup.tokenLabel": "初始化令牌",
@@ -104,7 +104,7 @@ const zhMessages = {
   "setup.submitting": "正在初始化…",
   "setup.alreadyInitializedAction": "前往登录页",
 
-  // Login page
+  // 登录页
   "login.title": "管理员登录",
   "login.description": "仅管理员账号可进入本控制台。普通成员请使用原生客户端。",
   "login.usernameLabel": "用户名",
@@ -115,13 +115,13 @@ const zhMessages = {
   "login.submitting": "正在验证…",
   "login.sessionExpiredNotice": "会话已失效或已退出，请重新登录。",
 
-  // Forbidden page
+  // 无权限页
   "forbidden.title": "无管理员权限",
   "forbidden.description": "当前登录账号为普通成员，无法查看或操作后台数据。如需使用音乐服务，请前往原生客户端；如需切换管理员账号，请先退出当前会话。",
   "forbidden.accountSummary": "当前账号",
   "forbidden.signOutAction": "退出并切换账号",
 
-  // Members page
+  // 成员管理页
   "users.title": "成员管理",
   "users.subtitle": "创建家庭成员账号、启停访问权限、重置密码并管理活跃设备。后台不展示成员个人收听记录。",
   "users.statActiveUsers": "启用账号",
@@ -145,7 +145,7 @@ const zhMessages = {
   "users.noMatchBody": "没有符合当前筛选条件的已加载成员。",
   "users.privacyNote": "隐私边界：成员列表仅返回账号标识、角色、状态与最近登录时间，不包含任何个人收听历史。",
 
-  // Create member dialog/drawer
+  // 新建成员抽屉
   "createMember.title": "新建家庭成员",
   "createMember.description": "本系统不开放公开注册与邀请码，仅由管理员手动创建账号。",
   "createMember.usernameLabel": "用户名",
@@ -162,7 +162,7 @@ const zhMessages = {
   "createMember.submitting": "正在创建…",
   "createMember.success": "已创建成员账号并刷新列表。",
 
-  // Member detail drawer
+  // 成员详情抽屉
   "memberDetail.title": "成员详情",
   "memberDetail.memberId": "成员标识",
   "memberDetail.username": "用户名",
@@ -192,7 +192,7 @@ const zhMessages = {
   "memberDetail.passwordResetDone": "成员密码已重置，旧会话已全部失效。",
   "memberDetail.sessionRevoked": "已撤销该设备会话。",
 
-  // Confirm dialogs
+  // 二次确认弹窗
   "confirm.disableTitle": "确认停用成员账号",
   "confirm.disableBody": "停用后将立即注销该成员所有活跃设备。若当前为最后一位启用管理员，服务端会拒绝停用。",
   "confirm.disableSelfWarning": "警告：您正在停用当前登录的管理员账号，确认后将立即退出登录并清空当前页面。",
@@ -209,7 +209,7 @@ const zhMessages = {
   "confirm.revokeSelfWarning": "警告：您正在撤销当前浏览器会话，确认后将立即退出登录。",
   "confirm.revokeAction": "确认撤销",
 
-  // Audit page
+  // 治理审计页
   "audit.title": "治理审计摘要",
   "audit.subtitle": "按时间倒序展示脱敏后的账号与安全治理记录，不包含密码、令牌或私人收听明细。",
   "audit.searchPlaceholder": "按动作、错误码或追踪号筛选…",
@@ -224,7 +224,7 @@ const zhMessages = {
   "audit.noMatchTitle": "无匹配审计记录",
   "audit.noMatchBody": "请调整关键词或结果筛选条件。",
 
-  // Account page
+  // 我的账号页
   "account.title": "我的账号与设备",
   "account.subtitle": "修改当前管理员密码或管理本人已登录设备。",
   "account.profileSection": "账号信息",
@@ -240,7 +240,7 @@ const zhMessages = {
   "account.sessionsEmptyTitle": "暂无其他设备记录",
   "account.sessionsEmptyBody": "未读取到活跃会话，请刷新重试。",
 
-  // Status feedback states
+  // 状态反馈提示
   "feedback.errorTitle": "请求失败",
   "feedback.abortedTitle": "请求已中断",
   "feedback.abortedBody": "操作被取消或连接中断，您可以安全重试。",
@@ -248,7 +248,7 @@ const zhMessages = {
   "feedback.contractError": "服务响应与接口契约不匹配，已阻止渲染异常数据。",
   "feedback.rateLimitRetry": "请求过于频繁，请约 {seconds} 秒后再试。",
 
-  // Validation errors
+  // 表单校验提示
   "val.setup_token_required": "请输入初始化令牌。",
   "val.setup_token_length": "初始化令牌长度应为 16–256 个字符。",
   "val.username_required": "请输入用户名。",
@@ -260,7 +260,7 @@ const zhMessages = {
   "val.password_confirm_mismatch": "两次输入的密码不一致。",
   "val.current_password_required": "请输入当前密码。",
 
-  // Backend error codes
+  // 服务端错误码文案
   "err.invalid_bootstrap_token": "初始化令牌不正确，请核对数据目录中的 bootstrap.token 或环境变量。",
   "err.already_initialized": "系统已完成初始化，请直接使用管理员账号登录。",
   "err.invalid_credentials": "用户名或密码不正确。",
@@ -276,7 +276,7 @@ const zhMessages = {
   "err.not_found": "目标账号或设备会话不存在，可能已被变更。",
   "err.service_unavailable": "服务暂时不可用，请稍后重试。",
 
-  // Audit action labels
+  // 审计动作名称
   "auditAction.bootstrap.admin": "首次初始化管理员",
   "auditAction.auth.login": "账号登录",
   "auditAction.auth.logout": "主动退出登录",
@@ -293,7 +293,7 @@ const zhMessages = {
 export type MessageKey = keyof typeof zhMessages
 
 const enMessages: Record<MessageKey, string> = {
-  // Brand & common
+  // 品牌与通用文案
   "app.name": "EasyMusic Admin",
   "app.subtitle": "Home Music Server Console",
   "app.loading": "Checking service status…",
@@ -323,13 +323,13 @@ const enMessages: Record<MessageKey, string> = {
   "app.showPassword": "Show password",
   "app.hidePassword": "Hide password",
 
-  // Navigation
+  // 导航
   "nav.sectionLabel": "Primary navigation",
   "nav.users": "Members",
   "nav.audit": "Audit Log",
   "nav.account": "My Account",
 
-  // Roles & statuses
+  // 角色与状态
   "role.admin": "Admin",
   "role.member": "Member",
   "status.active": "Active",
@@ -340,7 +340,7 @@ const enMessages: Record<MessageKey, string> = {
   "outcome.failure": "Failure",
   "outcome.denied": "Denied",
 
-  // Bootstrap / Setup page
+  // 首次初始化页
   "setup.title": "Initialize Administrator",
   "setup.description": "This server is not initialized yet. Enter the one-time setup token to create the initial administrator account.",
   "setup.tokenLabel": "Setup token",
@@ -360,7 +360,7 @@ const enMessages: Record<MessageKey, string> = {
   "setup.submitting": "Initializing…",
   "setup.alreadyInitializedAction": "Go to sign in",
 
-  // Login page
+  // 登录页
   "login.title": "Administrator Sign In",
   "login.description": "Only administrator accounts can access this console. Standard members use the native client.",
   "login.usernameLabel": "Username",
@@ -371,13 +371,13 @@ const enMessages: Record<MessageKey, string> = {
   "login.submitting": "Signing in…",
   "login.sessionExpiredNotice": "Your session expired or was signed out. Please sign in again.",
 
-  // Forbidden page
+  // 无权限页
   "forbidden.title": "Administrator Access Required",
   "forbidden.description": "This account has the standard member role and cannot access administrative views. Use the native client for music playback, or sign out to switch to an administrator account.",
   "forbidden.accountSummary": "Current account",
   "forbidden.signOutAction": "Sign out and switch account",
 
-  // Members page
+  // 成员管理页
   "users.title": "Members",
   "users.subtitle": "Create household accounts, toggle account status, reset passwords, and revoke active devices. Personal listening history is never exposed here.",
   "users.statActiveUsers": "Active accounts",
@@ -401,7 +401,7 @@ const enMessages: Record<MessageKey, string> = {
   "users.noMatchBody": "No loaded members match the current search or filter criteria.",
   "users.privacyNote": "Privacy boundary: member records include only identity, role, status, and last sign-in timestamp—never personal listening history.",
 
-  // Create member
+  // 新建成员
   "createMember.title": "Create Household Member",
   "createMember.description": "Public registration and invite codes are disabled. Only administrators create accounts.",
   "createMember.usernameLabel": "Username",
@@ -418,7 +418,7 @@ const enMessages: Record<MessageKey, string> = {
   "createMember.submitting": "Creating…",
   "createMember.success": "Member created and list refreshed.",
 
-  // Member detail drawer
+  // 成员详情抽屉
   "memberDetail.title": "Member Details",
   "memberDetail.memberId": "Member ID",
   "memberDetail.username": "Username",
@@ -448,7 +448,7 @@ const enMessages: Record<MessageKey, string> = {
   "memberDetail.passwordResetDone": "Password reset and all previous sessions revoked.",
   "memberDetail.sessionRevoked": "Device session revoked.",
 
-  // Confirm dialogs
+  // 二次确认弹窗
   "confirm.disableTitle": "Disable member account?",
   "confirm.disableBody": "All active sessions for this member will be revoked immediately. The server blocks disabling the last active administrator.",
   "confirm.disableSelfWarning": "Warning: You are disabling your own administrator account. You will be signed out immediately.",
@@ -465,7 +465,7 @@ const enMessages: Record<MessageKey, string> = {
   "confirm.revokeSelfWarning": "Warning: You are revoking your current browser session and will be signed out immediately.",
   "confirm.revokeAction": "Revoke session",
 
-  // Audit page
+  // 治理审计页
   "audit.title": "Governance Audit Summary",
   "audit.subtitle": "Recent sanitized security and account governance events. Passwords, tokens, and listening history are never logged.",
   "audit.searchPlaceholder": "Filter by action, status code, or request ID…",
@@ -480,7 +480,7 @@ const enMessages: Record<MessageKey, string> = {
   "audit.noMatchTitle": "No matching audit entries",
   "audit.noMatchBody": "Adjust your search query or outcome filter.",
 
-  // Account page
+  // 我的账号页
   "account.title": "My Account & Devices",
   "account.subtitle": "Update your administrator password or revoke your own active sessions.",
   "account.profileSection": "Account Summary",
@@ -496,7 +496,7 @@ const enMessages: Record<MessageKey, string> = {
   "account.sessionsEmptyTitle": "No active sessions",
   "account.sessionsEmptyBody": "No active sessions were returned. Try refreshing.",
 
-  // Status feedback states
+  // 状态反馈提示
   "feedback.errorTitle": "Request failed",
   "feedback.abortedTitle": "Request interrupted",
   "feedback.abortedBody": "The request was canceled or interrupted before completion. You can safely retry.",
@@ -504,7 +504,7 @@ const enMessages: Record<MessageKey, string> = {
   "feedback.contractError": "Server response did not match the API contract. Rendering was blocked safely.",
   "feedback.rateLimitRetry": "Too many requests. Please wait about {seconds} seconds and try again.",
 
-  // Validation errors
+  // 表单校验提示
   "val.setup_token_required": "Enter the setup token.",
   "val.setup_token_length": "Setup token must be 16–256 characters.",
   "val.username_required": "Enter a username.",
@@ -516,7 +516,7 @@ const enMessages: Record<MessageKey, string> = {
   "val.password_confirm_mismatch": "Passwords do not match.",
   "val.current_password_required": "Enter your current password.",
 
-  // Backend error codes
+  // 服务端错误码文案
   "err.invalid_bootstrap_token": "Invalid setup token. Check bootstrap.token or EASYMUSIC_BOOTSTRAP_TOKEN.",
   "err.already_initialized": "This server is already initialized. Sign in with an administrator account.",
   "err.invalid_credentials": "Incorrect username or password.",
@@ -532,7 +532,7 @@ const enMessages: Record<MessageKey, string> = {
   "err.not_found": "The target account or device session no longer exists.",
   "err.service_unavailable": "Service temporarily unavailable. Try again shortly.",
 
-  // Audit action labels
+  // 审计动作名称
   "auditAction.bootstrap.admin": "Initial admin bootstrap",
   "auditAction.auth.login": "Sign in",
   "auditAction.auth.logout": "Sign out",

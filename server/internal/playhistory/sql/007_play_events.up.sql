@@ -14,39 +14,11 @@ CREATE UNIQUE INDEX idx_catalog_track_delist_windows_open
     WHERE restored_at IS NULL;
 
 -- 回填升级前已存在的下架状态；若当前处于下架中，不继承上一轮残留的 restored_at。
+-- 升级后由 catalogscan 在 delist/restore 写事务内显式维护下架窗口，playhistory 仅只读查询。
 INSERT INTO catalog_track_delist_windows (track_id, delisted_at, restored_at)
 SELECT track_id, delisted_at, CASE WHEN delisted = 0 THEN restored_at ELSE NULL END
 FROM catalog_track_overrides
 WHERE delisted = 1 OR restored_at IS NOT NULL;
-
-CREATE TRIGGER play_history_delist_window_insert
-AFTER INSERT ON catalog_track_overrides
-WHEN new.delisted = 1 BEGIN
-    INSERT INTO catalog_track_delist_windows (track_id, delisted_at, restored_at)
-    VALUES (new.track_id, new.delisted_at, NULL);
-END;
-
-CREATE TRIGGER play_history_delist_window_insert_closed
-AFTER INSERT ON catalog_track_overrides
-WHEN new.delisted = 0 AND new.restored_at IS NOT NULL BEGIN
-    INSERT INTO catalog_track_delist_windows (track_id, delisted_at, restored_at)
-    VALUES (new.track_id, new.delisted_at, new.restored_at);
-END;
-
-CREATE TRIGGER play_history_delist_window_open
-AFTER UPDATE OF delisted ON catalog_track_overrides
-WHEN old.delisted = 0 AND new.delisted = 1 BEGIN
-    INSERT INTO catalog_track_delist_windows (track_id, delisted_at, restored_at)
-    VALUES (new.track_id, new.delisted_at, NULL);
-END;
-
-CREATE TRIGGER play_history_delist_window_close
-AFTER UPDATE OF delisted ON catalog_track_overrides
-WHEN old.delisted = 1 AND new.delisted = 0 AND new.restored_at IS NOT NULL BEGIN
-    UPDATE catalog_track_delist_windows
-    SET restored_at = new.restored_at
-    WHERE track_id = new.track_id AND restored_at IS NULL;
-END;
 
 CREATE TABLE member_play_events (
     seq INTEGER PRIMARY KEY,

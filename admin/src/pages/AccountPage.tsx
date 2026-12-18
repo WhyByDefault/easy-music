@@ -57,6 +57,8 @@ export function AccountPage({
     null,
   )
 
+  const localeRef = useRef(locale)
+  localeRef.current = locale
   const abortRef = useRef<AbortController | null>(null)
 
   const fetchSessions = useCallback(async () => {
@@ -69,11 +71,11 @@ export function AccountPage({
       const page = await api.listOwnSessions({ limit: 50 }, controller.signal)
       onSessionsLoaded(page.items)
     } catch (err) {
-      setSessionsError(describeApiError(locale, err))
+      setSessionsError(describeApiError(localeRef.current, err))
     } finally {
       setSessionsLoading(false)
     }
-  }, [api, locale, onSessionsLoaded])
+  }, [api, onSessionsLoaded])
 
   useEffect(() => {
     void fetchSessions()

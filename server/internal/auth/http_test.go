@@ -666,3 +666,54 @@ func TestDeviceListKeepsRenewableDevicesAndOmitsExpiredSessions(t *testing.T) {
 		t.Fatal("设备列表应只保留仍可续期的平板")
 	}
 }
+
+func TestHTTPSameOriginRejectsUserinfoAndOriginPathQueryFragment(t *testing.T) {
+	const setupToken = "same-origin-hardening-token-2026-xyz"
+	const password = "SameOriginPass!2026"
+	env := newHTTPTestEnv(t, setupToken, "never")
+
+	initRec := doJSONReq(t, env.handler, http.MethodPost, "/v1/bootstrap/admin", map[string]any{
+		"setupToken": setupToken,
+		"username":   "owner",
+		"password":   password,
+		"transport":  "cookie",
+	}, map[string]string{"Origin": "http://127.0.0.1:8080"}, nil)
+	if initRec.Code != http.StatusCreated {
+		t.Fatalf("初始化失败: %d %s", initRec.Code, initRec.Body.String())
+	}
+	var initBody contract.AuthSessionResponse
+	if err := json.Unmarshal(initRec.Body.Bytes(), &initBody); err != nil || initBody.CsrfToken == nil {
+		t.Fatalf("解析初始化响应失败: %v", err)
+	}
+	cookies := initRec.Result().Cookies()
+
+	badHeaders := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{"Origin 含 userinfo", "Origin", "http://user:pass@127.0.0.1:8080"},
+		{"Origin 含路径", "Origin", "http://127.0.0.1:8080/admin"},
+		{"Origin 含查询串", "Origin", "http://127.0.0.1:8080?x=1"},
+		{"Origin 含片段", "Origin", "http://127.0.0.1:8080#frag"},
+		{"Referer 含 userinfo", "Referer", "http://user@127.0.0.1:8080/admin"},
+	}
+	for _, tc := range badHeaders {
+		rec := doJSONReq(t, env.handler, http.MethodPost, "/v1/auth/refresh", map[string]any{}, map[string]string{
+			tc.key:         tc.value,
+			"X-CSRF-Token": *initBody.CsrfToken,
+		}, cookies)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s (%s=%q) 应返回 403，实际 %d (%s)", tc.name, tc.key, tc.value, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 同源 Referer 携带正常路径与查询串仍应放行
+	okRef := doJSONReq(t, env.handler, http.MethodPost, "/v1/auth/refresh", map[string]any{}, map[string]string{
+		"Referer":      "http://127.0.0.1:8080/admin/users?page=1",
+		"X-CSRF-Token": *initBody.CsrfToken,
+	}, cookies)
+	if okRef.Code != http.StatusOK {
+		t.Fatalf("合法同源 Referer 应返回 200，实际 %d (%s)", okRef.Code, okRef.Body.String())
+	}
+}
