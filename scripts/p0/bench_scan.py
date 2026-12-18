@@ -60,6 +60,8 @@ def run(round_number):
             expected = dict(files=7, unique=4, duplicates=2, errors=1)
             if any(report[k] != v for k, v in expected.items()):
                 raise AssertionError("物理扫描统计不符")
+            if manifest(root) != before:
+                raise AssertionError("预览修改了源文件")
             (root / "bad.flac").unlink()
             before = manifest(root)
             report, _ = timed(server, "preview")
@@ -111,6 +113,7 @@ def run(round_number):
                               totalBytes=sum(r["bytes"] for r in inputs), previewMs=preview_ms,
                               confirmMs=confirm_ms, incrementalMs=incremental_ms,
                               eventWrites=100, eventErrors=0, eventsMs=events_ms,
+                              overlapVerified=False,
                               writerWaitMs=(stored["writerWaitNs"]-wait)/1e6, walDelta=wal_delta,
                               recoveryMs=recovery_ms, integrity="ok", sourceUnchanged=True), ensure_ascii=False), flush=True)
 

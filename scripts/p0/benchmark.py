@@ -83,6 +83,9 @@ def phase(server, name, seconds, clients, count, digest, round_number):
                     conn.request("GET", "/v1/audio/1", headers={"X-P0-Member": "demo",
                                  "Range": f"bytes={44+position}-"})
                     with conn.getresponse() as response:
+                        if (response.getheader("Content-Range") != f"bytes {44+position}-{len(ORIGINAL)-1}/{len(ORIGINAL)}"
+                                or response.getheader("Content-Length") != str(len(ORIGINAL)-44-position)):
+                            raise AssertionError("范围响应头错误")
                         first = response.read(1)
                         first_bytes.append((time.monotonic()-request_start)*1000)
                         if response.status != 206 or first != ORIGINAL[44+position:45+position]:

@@ -1,0 +1,3 @@
+{"round": 1, "go": "go version go1.26.12 linux/arm64", "coldSeconds": 17.786066839, "incrementalSeconds": 0.065981431, "testSeconds": 17.186218503, "binaryBytes": 16108411, "binarySha256": "5902af952b851fb927c15d7698e42e31cc10288de5e0865ba1e3b7f130ca0b37"}
+{"round": 2, "go": "go version go1.26.12 linux/arm64", "coldSeconds": 15.012302459, "incrementalSeconds": 0.052623414, "testSeconds": 16.693806216, "binaryBytes": 16108411, "binarySha256": "5902af952b851fb927c15d7698e42e31cc10288de5e0865ba1e3b7f130ca0b37"}
+{"round": 3, "go": "go version go1.26.12 linux/arm64", "coldSeconds": 15.452502796, "incrementalSeconds": 0.055367028, "testSeconds": 17.823111188, "binaryBytes": 16108411, "binarySha256": "5902af952b851fb927c15d7698e42e31cc10288de5e0865ba1e3b7f130ca0b37"}
