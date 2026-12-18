@@ -20,14 +20,33 @@ fi
 node --version
 if [ -x tmp/tools/typescript/bin/tsc ]; then PATH="$PWD/tmp/tools/typescript/bin:$PATH"; fi
 command -v tsc >/dev/null || fail "缺少 tsc，检查 PATH 或 tmp/tools/typescript/bin"
-tsc --version
+ts_version=$(tsc --version)
+echo "$ts_version"
+[ "$ts_version" = "Version 5.9.3" ] || fail "需要 TypeScript 5.9.3，当前为 $ts_version"
 
-export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-[ -r "$ANDROID_HOME/platforms/android-35/android.jar" ] || fail "请检查 ANDROID_HOME 和 Android SDK Platform 35"
-if [ -n "${JAVA_HOME:-}" ]; then PATH="$JAVA_HOME/bin:$PATH"; fi
+ANDROID_HOME=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+if [ -z "$ANDROID_HOME" ]; then
+    case "$(uname -s)" in
+        Darwin) ANDROID_HOME="$HOME/Library/Android/sdk" ;;
+        Linux)
+            for sdk in "$HOME/Android/Sdk" "$HOME/Android/sdk" /usr/local/lib/android/sdk /opt/android-sdk; do
+                if [ -r "$sdk/platforms/android-35/android.jar" ]; then ANDROID_HOME=$sdk; break; fi
+            done ;;
+    esac
+fi
+export ANDROID_HOME
+[ -n "$ANDROID_HOME" ] && [ -r "$ANDROID_HOME/platforms/android-35/android.jar" ] ||
+    fail "请检查 ANDROID_HOME 和 Android SDK Platform 35"
 PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/build-tools/35.0.1:$PATH"
-command -v javac >/dev/null || fail "缺少 JDK，请检查 JAVA_HOME"
-javac -version
+if [ -n "${JAVA_HOME:-}" ]; then
+    [ -x "$JAVA_HOME/bin/java" ] && [ -x "$JAVA_HOME/bin/javac" ] || fail "请检查 JAVA_HOME 和 JDK 21"
+    PATH="$JAVA_HOME/bin:$PATH"
+fi
+javac_version=$(javac -version 2>&1) && java_version=$(java -version 2>&1) || fail "需要 JDK 21"
+echo "$javac_version"
+echo "$java_version"
+echo "$javac_version" | grep -Eq '^javac 21([.]|$)' &&
+    echo "$java_version" | grep -Eq '^(openjdk|java) version "21([.]|")' || fail "需要 JDK 21 的 java 和 javac"
 if [ -z "${KOTLIN_LIB:-}" ] && ! command -v kotlinc >/dev/null; then
     for lib in "${GRADLE_USER_HOME:-$HOME/.gradle}"/wrapper/dists/gradle-8.11.1-bin/*/gradle-8.11.1/lib; do
         if [ -f "$lib/kotlin-compiler-embeddable-2.0.20.jar" ]; then
