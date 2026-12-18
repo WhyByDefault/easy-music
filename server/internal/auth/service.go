@@ -25,11 +25,20 @@ const (
 	TransportCookie = "cookie"
 	TransportBearer = "bearer"
 
+	// sqliteTimeFormat 为固定宽度 9 位纳秒 ISO 8601 UTC 字符串，保证 SQLite 文本比较与时间严格单调一致。
+	sqliteTimeFormat = "2006-01-02T15:04:05.000000000Z"
+
 	// 经审定的默认会话期限配置。
 	DefaultAccessTTL   = 30 * time.Minute
 	DefaultRefreshTTL  = 30 * 24 * time.Hour
 	DefaultAbsoluteTTL = 90 * 24 * time.Hour
 	DefaultMaxSessions = 20
+
+	minSetupOrRefreshTokenRunes = 16
+	maxSetupOrRefreshTokenRunes = 256
+	minPasswordRunes            = 10
+	maxPasswordRunes            = 128
+	maxPasswordBytes            = 512
 
 	// 稳定业务错误码。
 	CodeValidationError       = "validation_error"
@@ -45,7 +54,10 @@ const (
 	CodeServiceUnavailable    = "service_unavailable"
 )
 
-var usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,31}$`)
+var (
+	usernamePattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,31}$`)
+	errSessionRaceRevoked = errors.New("session rotated or revoked concurrently")
+)
 
 // FieldViolation 表示单个请求字段的校验错误。
 type FieldViolation struct {
@@ -60,7 +72,6 @@ type Error struct {
 	Code       string
 	Detail     string
 	Fields     []FieldViolation
-	RetryAfter time.Duration
 }
 
 func (e *Error) Error() string {
@@ -116,22 +127,25 @@ type IssuedSession struct {
 
 // BootstrapInput 为首次建立唯一管理员的输入参数。
 type BootstrapInput struct {
-	SetupToken  string
-	Username    string
-	Password    string
-	DisplayName string
-	Transport   string
-	DeviceName  string
-	RequestID   string
+	SetupToken     string
+	Username       string
+	Password       string
+	DisplayName    string
+	DisplayNameSet bool
+	Transport      string
+	DeviceName     string
+	DeviceNameSet  bool
+	RequestID      string
 }
 
 // LoginInput 为账号密码登录输入参数。
 type LoginInput struct {
-	Username   string
-	Password   string
-	Transport  string
-	DeviceName string
-	RequestID  string
+	Username      string
+	Password      string
+	Transport     string
+	DeviceName    string
+	DeviceNameSet bool
+	RequestID     string
 }
 
 // RefreshInput 为会话轮换续期输入参数。
@@ -156,17 +170,48 @@ type AdminSummary struct {
 	ActiveAdmins int
 }
 
+type auditEntry struct {
+	actorID    string
+	action     string
+	targetType string
+	targetID   string
+	outcome    string
+	code       string
+	requestID  string
+}
+
+type sessionSecrets struct {
+	sessionID    string
+	accessToken  string
+	refreshToken string
+	csrfToken    string
+}
+
+type parsedBootstrapInput struct {
+	setupToken  string
+	username    string
+	displayName string
+	transport   string
+	deviceName  string
+}
+
+type parsedLoginInput struct {
+	username   string
+	transport  string
+	deviceName string
+}
+
 // Service 承载首次初始化、密码校验、有状态会话与权限检查的核心业务不变量。
 type Service struct {
-	store          *platform.Store
-	hasher         *passwordHasher
-	bootstrap      *bootstrapTokenState
-	logger         *platform.Logger
-	now            func() time.Time
-	accessTTL      time.Duration
-	refreshTTL     time.Duration
-	absoluteTTL    time.Duration
-	maxActiveSessi int
+	store             *platform.Store
+	hasher            *passwordHasher
+	bootstrap         *bootstrapTokenState
+	logger            *platform.Logger
+	now               func() time.Time
+	accessTTL         time.Duration
+	refreshTTL        time.Duration
+	absoluteTTL       time.Duration
+	maxActiveSessions int
 }
 
 // NewService 初始化身份认证服务并准备一次性初始化凭据状态。
@@ -201,14 +246,14 @@ func NewService(ctx context.Context, opts ServiceOptions) (*Service, error) {
 	}
 
 	svc := &Service{
-		store:          opts.Store,
-		hasher:         hasher,
-		logger:         opts.Logger,
-		now:            nowFn,
-		accessTTL:      accessTTL,
-		refreshTTL:     refreshTTL,
-		absoluteTTL:    absoluteTTL,
-		maxActiveSessi: maxSessions,
+		store:             opts.Store,
+		hasher:            hasher,
+		logger:            opts.Logger,
+		now:               nowFn,
+		accessTTL:         accessTTL,
+		refreshTTL:        refreshTTL,
+		absoluteTTL:       absoluteTTL,
+		maxActiveSessions: maxSessions,
 	}
 
 	initialized, err := svc.BootstrapStatus(ctx)
@@ -259,7 +304,7 @@ func (s *Service) BootstrapStatus(ctx context.Context) (bool, error) {
 
 // BootstrapAdmin 凭一次性部署令牌在单事务内原子建立唯一初始管理员并签发首个会话。
 func (s *Service) BootstrapAdmin(ctx context.Context, in BootstrapInput) (*IssuedSession, error) {
-	username, displayName, transport, deviceName, fields := validateBootstrapInput(in)
+	parsed, fields := validateBootstrapInput(in)
 	if len(fields) > 0 {
 		return nil, &Error{
 			HTTPStatus: http.StatusBadRequest,
@@ -269,7 +314,6 @@ func (s *Service) BootstrapAdmin(ctx context.Context, in BootstrapInput) (*Issue
 		}
 	}
 
-	// 快速路径：若已完成初始化，直接返回 409 而不是误报凭据错误。
 	already, err := s.BootstrapStatus(ctx)
 	if err != nil {
 		return nil, err
@@ -282,8 +326,15 @@ func (s *Service) BootstrapAdmin(ctx context.Context, in BootstrapInput) (*Issue
 		}
 	}
 
-	if !s.bootstrap.Verify(in.SetupToken) {
-		_ = s.recordAudit(ctx, "", "bootstrap.admin", "system", "1", "denied", CodeInvalidBootstrapToken, in.RequestID)
+	if !s.bootstrap.Verify(parsed.setupToken) {
+		s.recordAuditBestEffort(ctx, auditEntry{
+			action:     "bootstrap.admin",
+			targetType: "system",
+			targetID:   "1",
+			outcome:    "denied",
+			code:       CodeInvalidBootstrapToken,
+			requestID:  in.RequestID,
+		})
 		return nil, &Error{
 			HTTPStatus: http.StatusForbidden,
 			Code:       CodeInvalidBootstrapToken,
@@ -305,13 +356,13 @@ func (s *Service) BootstrapAdmin(ctx context.Context, in BootstrapInput) (*Issue
 	if err != nil {
 		return nil, &Error{HTTPStatus: http.StatusServiceUnavailable, Code: CodeServiceUnavailable, Detail: "无法生成用户标识"}
 	}
-	sessionID, accessToken, refreshToken, csrfToken, err := generateSessionSecrets(transport)
+	secrets, err := generateSessionSecrets(parsed.transport)
 	if err != nil {
 		return nil, &Error{HTTPStatus: http.StatusServiceUnavailable, Code: CodeServiceUnavailable, Detail: "无法生成会话凭据"}
 	}
 
 	now := s.now().UTC()
-	nowStr := now.Format(time.RFC3339Nano)
+	nowStr := formatDBTime(now)
 	accessExp := now.Add(s.accessTTL)
 	refreshExp := now.Add(s.refreshTTL)
 	absExp := now.Add(s.absoluteTTL)
@@ -337,8 +388,8 @@ func (s *Service) BootstrapAdmin(ctx context.Context, in BootstrapInput) (*Issue
 		}
 		if err := q.CreateUser(ctx, queries.CreateUserParams{
 			ID:           userID,
-			Username:     username,
-			DisplayName:  displayName,
+			Username:     parsed.username,
+			DisplayName:  parsed.displayName,
 			Role:         RoleAdmin,
 			Status:       StatusActive,
 			PasswordHash: passwordHash,
@@ -350,17 +401,17 @@ func (s *Service) BootstrapAdmin(ctx context.Context, in BootstrapInput) (*Issue
 			return err
 		}
 		if err := q.CreateSession(ctx, queries.CreateSessionParams{
-			ID:                sessionID,
+			ID:                secrets.sessionID,
 			UserID:            userID,
-			Transport:         transport,
-			DeviceName:        deviceName,
-			AccessTokenHash:   hashTokenHex(accessToken),
-			RefreshTokenHash:  hashTokenHex(refreshToken),
-			CsrfTokenHash:     hashOptionalToken(csrfToken),
+			Transport:         parsed.transport,
+			DeviceName:        parsed.deviceName,
+			AccessTokenHash:   hashTokenHex(secrets.accessToken),
+			RefreshTokenHash:  hashTokenHex(secrets.refreshToken),
+			CsrfTokenHash:     hashOptionalToken(secrets.csrfToken),
 			AuthVersion:       1,
-			AccessExpiresAt:   accessExp.Format(time.RFC3339Nano),
-			RefreshExpiresAt:  refreshExp.Format(time.RFC3339Nano),
-			AbsoluteExpiresAt: absExp.Format(time.RFC3339Nano),
+			AccessExpiresAt:   formatDBTime(accessExp),
+			RefreshExpiresAt:  formatDBTime(refreshExp),
+			AbsoluteExpiresAt: formatDBTime(absExp),
 			LastUsedAt:        nowStr,
 			CreatedAt:         nowStr,
 		}); err != nil {
@@ -389,39 +440,39 @@ func (s *Service) BootstrapAdmin(ctx context.Context, in BootstrapInput) (*Issue
 		}
 	}
 
-	// 初始化已持久提交，立即擦除内存令牌并删除自动生成的 bootstrap.token。
+	// 初始化已持久提交，立即擦除内存令牌并删除任何自动生成的 bootstrap.token。
 	s.bootstrap.Consume()
 
 	loginAt := now
 	return &IssuedSession{
 		User: User{
 			ID:          userID,
-			Username:    username,
-			DisplayName: displayName,
+			Username:    parsed.username,
+			DisplayName: parsed.displayName,
 			Role:        RoleAdmin,
 			Status:      StatusActive,
 			AuthVersion: 1,
 			LastLoginAt: &loginAt,
 		},
 		Session: Session{
-			ID:                sessionID,
+			ID:                secrets.sessionID,
 			UserID:            userID,
-			Transport:         transport,
-			DeviceName:        deviceName,
+			Transport:         parsed.transport,
+			DeviceName:        parsed.deviceName,
 			AccessExpiresAt:   accessExp,
 			RefreshExpiresAt:  refreshExp,
 			AbsoluteExpiresAt: absExp,
 		},
-		AccessToken:  accessToken,
-		RefreshToken: refreshToken,
-		CSRFToken:    csrfToken,
+		AccessToken:  secrets.accessToken,
+		RefreshToken: secrets.refreshToken,
+		CSRFToken:    secrets.csrfToken,
 	}, nil
 }
 
 // Login 验证用户名与密码并签发新的设备会话。
 // 对不存在用户、禁用账号和密码错误统一返回 invalid_credentials，避免账号枚举。
 func (s *Service) Login(ctx context.Context, in LoginInput) (*IssuedSession, error) {
-	username, transport, deviceName, fields := validateLoginInput(in)
+	parsed, fields := validateLoginInput(in)
 	if len(fields) > 0 {
 		return nil, &Error{
 			HTTPStatus: http.StatusBadRequest,
@@ -436,7 +487,7 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*IssuedSession, err
 		found   bool
 	)
 	err := s.store.ReadTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		row, qErr := queries.New(tx).GetUserByUsername(ctx, username)
+		row, qErr := queries.New(tx).GetUserByUsername(ctx, parsed.username)
 		if errors.Is(qErr, sql.ErrNoRows) {
 			found = false
 			return nil
@@ -454,23 +505,37 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*IssuedSession, err
 
 	if !found {
 		s.hasher.VerifyDummy(ctx, in.Password)
-		_ = s.recordAudit(ctx, "", "auth.login", "user", "", "failure", CodeInvalidCredentials, in.RequestID)
+		s.recordAuditBestEffort(ctx, auditEntry{
+			action:     "auth.login",
+			targetType: "user",
+			outcome:    "failure",
+			code:       CodeInvalidCredentials,
+			requestID:  in.RequestID,
+		})
 		return nil, invalidCredentialsError()
 	}
 
 	ok, verifyErr := s.hasher.Verify(ctx, in.Password, userRow.PasswordHash)
 	if verifyErr != nil || !ok || userRow.Status != StatusActive {
-		_ = s.recordAudit(ctx, userRow.ID, "auth.login", "user", userRow.ID, "failure", CodeInvalidCredentials, in.RequestID)
+		s.recordAuditBestEffort(ctx, auditEntry{
+			actorID:    userRow.ID,
+			action:     "auth.login",
+			targetType: "user",
+			targetID:   userRow.ID,
+			outcome:    "failure",
+			code:       CodeInvalidCredentials,
+			requestID:  in.RequestID,
+		})
 		return nil, invalidCredentialsError()
 	}
 
-	sessionID, accessToken, refreshToken, csrfToken, err := generateSessionSecrets(transport)
+	secrets, err := generateSessionSecrets(parsed.transport)
 	if err != nil {
 		return nil, &Error{HTTPStatus: http.StatusServiceUnavailable, Code: CodeServiceUnavailable, Detail: "无法生成会话凭据"}
 	}
 
 	now := s.now().UTC()
-	nowStr := now.Format(time.RFC3339Nano)
+	nowStr := formatDBTime(now)
 	accessExp := now.Add(s.accessTTL)
 	refreshExp := now.Add(s.refreshTTL)
 	absExp := now.Add(s.absoluteTTL)
@@ -487,38 +552,33 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*IssuedSession, err
 		}
 		currentAuthVersion = latest.AuthVersion
 
-		activeCount, qErr := q.CountActiveSessionsByUser(ctx, queries.CountActiveSessionsByUserParams{
+		// 单条批量 SQL 淘汰超出上限的最旧活跃会话，为即将创建的新会话保留名额。
+		keepExisting := int64(s.maxActiveSessions - 1)
+		if keepExisting < 0 {
+			keepExisting = 0
+		}
+		if err := q.RevokeExcessActiveSessionsForUser(ctx, queries.RevokeExcessActiveSessionsForUserParams{
+			RevokedAt:         sql.NullString{String: nowStr, Valid: true},
 			UserID:            latest.ID,
 			RefreshExpiresAt:  nowStr,
 			AbsoluteExpiresAt: nowStr,
-		})
-		if qErr != nil {
-			return qErr
-		}
-		for activeCount >= int64(s.maxActiveSessi) {
-			if err := q.RevokeOldestActiveSessionForUser(ctx, queries.RevokeOldestActiveSessionForUserParams{
-				RevokedAt:         sql.NullString{String: nowStr, Valid: true},
-				UserID:            latest.ID,
-				RefreshExpiresAt:  nowStr,
-				AbsoluteExpiresAt: nowStr,
-			}); err != nil {
-				return err
-			}
-			activeCount--
+			Offset:            keepExisting,
+		}); err != nil {
+			return err
 		}
 
 		if err := q.CreateSession(ctx, queries.CreateSessionParams{
-			ID:                sessionID,
+			ID:                secrets.sessionID,
 			UserID:            latest.ID,
-			Transport:         transport,
-			DeviceName:        deviceName,
-			AccessTokenHash:   hashTokenHex(accessToken),
-			RefreshTokenHash:  hashTokenHex(refreshToken),
-			CsrfTokenHash:     hashOptionalToken(csrfToken),
+			Transport:         parsed.transport,
+			DeviceName:        parsed.deviceName,
+			AccessTokenHash:   hashTokenHex(secrets.accessToken),
+			RefreshTokenHash:  hashTokenHex(secrets.refreshToken),
+			CsrfTokenHash:     hashOptionalToken(secrets.csrfToken),
 			AuthVersion:       currentAuthVersion,
-			AccessExpiresAt:   accessExp.Format(time.RFC3339Nano),
-			RefreshExpiresAt:  refreshExp.Format(time.RFC3339Nano),
-			AbsoluteExpiresAt: absExp.Format(time.RFC3339Nano),
+			AccessExpiresAt:   formatDBTime(accessExp),
+			RefreshExpiresAt:  formatDBTime(refreshExp),
+			AbsoluteExpiresAt: formatDBTime(absExp),
 			LastUsedAt:        nowStr,
 			CreatedAt:         nowStr,
 		}); err != nil {
@@ -536,7 +596,7 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*IssuedSession, err
 			ActorUserID: sql.NullString{String: latest.ID, Valid: true},
 			Action:      "auth.login",
 			TargetType:  "session",
-			TargetID:    sessionID,
+			TargetID:    secrets.sessionID,
 			Outcome:     "success",
 			Code:        "ok",
 			RequestID:   in.RequestID,
@@ -561,17 +621,17 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*IssuedSession, err
 			LastLoginAt: &loginAt,
 		},
 		Session: Session{
-			ID:                sessionID,
+			ID:                secrets.sessionID,
 			UserID:            userRow.ID,
-			Transport:         transport,
-			DeviceName:        deviceName,
+			Transport:         parsed.transport,
+			DeviceName:        parsed.deviceName,
 			AccessExpiresAt:   accessExp,
 			RefreshExpiresAt:  refreshExp,
 			AbsoluteExpiresAt: absExp,
 		},
-		AccessToken:  accessToken,
-		RefreshToken: refreshToken,
-		CSRFToken:    csrfToken,
+		AccessToken:  secrets.accessToken,
+		RefreshToken: secrets.refreshToken,
+		CSRFToken:    secrets.csrfToken,
 	}, nil
 }
 
@@ -606,66 +666,38 @@ func (s *Service) AuthenticateAccess(ctx context.Context, rawAccessToken, expect
 	if !found {
 		return nil, unauthorizedError("认证凭据无效")
 	}
-	if expectedTransport != "" && row.Transport != expectedTransport {
-		return nil, unauthorizedError("认证凭据通道不匹配")
-	}
-	if row.RevokedAt.Valid || row.Status != StatusActive || row.AuthVersion != row.UserAuthVersion {
-		return nil, &Error{
-			HTTPStatus: http.StatusUnauthorized,
-			Code:       CodeSessionRevoked,
-			Detail:     "会话已失效，请重新登录",
-		}
+
+	authed, authErr := buildAuthenticatedSession(sessionRowView{
+		id:                row.ID,
+		userID:            row.UserID,
+		transport:         row.Transport,
+		deviceName:        row.DeviceName,
+		csrfTokenHash:     row.CsrfTokenHash,
+		sessionAuthVer:    row.AuthVersion,
+		accessExpiresAt:   row.AccessExpiresAt,
+		refreshExpiresAt:  row.RefreshExpiresAt,
+		absoluteExpiresAt: row.AbsoluteExpiresAt,
+		revokedAt:         row.RevokedAt,
+		username:          row.Username,
+		displayName:       row.DisplayName,
+		role:              row.Role,
+		status:            row.Status,
+		userAuthVer:       row.UserAuthVersion,
+		lastLoginAt:       row.LastLoginAt,
+	}, expectedTransport)
+	if authErr != nil {
+		return nil, authErr
 	}
 
 	now := s.now().UTC()
-	accessExp, err := time.Parse(time.RFC3339Nano, row.AccessExpiresAt)
-	if err != nil {
-		return nil, unauthorizedError("会话状态异常")
-	}
-	refreshExp, err := time.Parse(time.RFC3339Nano, row.RefreshExpiresAt)
-	if err != nil {
-		return nil, unauthorizedError("会话状态异常")
-	}
-	absExp, err := time.Parse(time.RFC3339Nano, row.AbsoluteExpiresAt)
-	if err != nil {
-		return nil, unauthorizedError("会话状态异常")
-	}
-	if !now.Before(accessExp) || !now.Before(absExp) {
+	if !now.Before(authed.Session.AccessExpiresAt) || !now.Before(authed.Session.AbsoluteExpiresAt) {
 		return nil, &Error{
 			HTTPStatus: http.StatusUnauthorized,
 			Code:       CodeSessionExpired,
 			Detail:     "访问会话已过期，请续期或重新登录",
 		}
 	}
-
-	var lastLogin *time.Time
-	if row.LastLoginAt.Valid && row.LastLoginAt.String != "" {
-		if parsed, parseErr := time.Parse(time.RFC3339Nano, row.LastLoginAt.String); parseErr == nil {
-			lastLogin = &parsed
-		}
-	}
-
-	return &AuthenticatedSession{
-		User: User{
-			ID:          row.UserID,
-			Username:    row.Username,
-			DisplayName: row.DisplayName,
-			Role:        row.Role,
-			Status:      row.Status,
-			AuthVersion: row.UserAuthVersion,
-			LastLoginAt: lastLogin,
-		},
-		Session: Session{
-			ID:                row.ID,
-			UserID:            row.UserID,
-			Transport:         row.Transport,
-			DeviceName:        row.DeviceName,
-			AccessExpiresAt:   accessExp,
-			RefreshExpiresAt:  refreshExp,
-			AbsoluteExpiresAt: absExp,
-		},
-		csrfTokenHash: row.CsrfTokenHash,
-	}, nil
+	return authed, nil
 }
 
 // VerifyCSRF 以常量时间核验 Cookie 通道写请求携带的会话绑定 CSRF 令牌。
@@ -673,21 +705,8 @@ func (s *Service) VerifyCSRF(session *AuthenticatedSession, rawCSRFToken string)
 	if session == nil || session.Session.Transport != TransportCookie {
 		return nil
 	}
-	tok := strings.TrimSpace(rawCSRFToken)
-	if tok == "" || session.csrfTokenHash == "" {
-		return &Error{
-			HTTPStatus: http.StatusForbidden,
-			Code:       CodeCSRFRejected,
-			Detail:     "缺少或无效的跨站防护令牌",
-		}
-	}
-	gotHash := hashTokenHex(tok)
-	if subtle.ConstantTimeCompare([]byte(gotHash), []byte(session.csrfTokenHash)) != 1 {
-		return &Error{
-			HTTPStatus: http.StatusForbidden,
-			Code:       CodeCSRFRejected,
-			Detail:     "跨站防护令牌校验失败",
-		}
+	if err := verifyCSRFTokenHash(session.csrfTokenHash, rawCSRFToken); err != nil {
+		return err
 	}
 	return nil
 }
@@ -697,6 +716,21 @@ func (s *Service) Refresh(ctx context.Context, in RefreshInput) (*IssuedSession,
 	rawRefresh := strings.TrimSpace(in.RefreshToken)
 	if rawRefresh == "" {
 		return nil, unauthorizedError("缺少续期凭据")
+	}
+	if in.Transport == TransportBearer {
+		n := utf8.RuneCountInString(rawRefresh)
+		if n < minSetupOrRefreshTokenRunes || n > maxSetupOrRefreshTokenRunes {
+			return nil, &Error{
+				HTTPStatus: http.StatusBadRequest,
+				Code:       CodeValidationError,
+				Detail:     "续期令牌格式无效",
+				Fields: []FieldViolation{{
+					Field:  "refreshToken",
+					Code:   "invalid_length",
+					Detail: "续期令牌长度须在 16–256 个字符之间",
+				}},
+			}
+		}
 	}
 	oldRefreshHash := hashTokenHex(rawRefresh)
 
@@ -714,7 +748,7 @@ func (s *Service) Refresh(ctx context.Context, in RefreshInput) (*IssuedSession,
 	}
 
 	now := s.now().UTC()
-	nowStr := now.Format(time.RFC3339Nano)
+	nowStr := formatDBTime(now)
 
 	var (
 		issued   *IssuedSession
@@ -723,19 +757,23 @@ func (s *Service) Refresh(ctx context.Context, in RefreshInput) (*IssuedSession,
 
 	txErr := s.store.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		q := queries.New(tx)
-		_ = q.DeleteExpiredRotatedTokens(ctx, nowStr)
+		if err := q.DeleteExpiredRotatedTokens(ctx, nowStr); err != nil {
+			return err
+		}
 
 		row, qErr := q.GetSessionByRefreshTokenHash(ctx, oldRefreshHash)
 		if errors.Is(qErr, sql.ErrNoRows) {
-			// 检查是否为已轮换旧令牌的重放攻击；若是则立即吊销整条设备会话链。
+			// 检查是否为已轮换旧令牌的重放攻击；若是则强制吊销整条设备会话链并落审计，任何写失败均回滚。
 			rotatedRow, rotErr := q.GetRotatedTokenSession(ctx, oldRefreshHash)
 			if rotErr == nil {
-				_, _ = q.RevokeSessionByID(ctx, queries.RevokeSessionByIDParams{
+				if _, err := q.RevokeSessionByID(ctx, queries.RevokeSessionByIDParams{
 					RevokedAt:     sql.NullString{String: nowStr, Valid: true},
 					RevokedReason: "refresh_reuse_detected",
 					ID:            rotatedRow.SessionID,
-				})
-				_ = q.InsertAuditLog(ctx, queries.InsertAuditLogParams{
+				}); err != nil {
+					return err
+				}
+				if err := q.InsertAuditLog(ctx, queries.InsertAuditLogParams{
 					OccurredAt: nowStr,
 					Action:     "auth.refresh_reuse",
 					TargetType: "session",
@@ -743,7 +781,9 @@ func (s *Service) Refresh(ctx context.Context, in RefreshInput) (*IssuedSession,
 					Outcome:    "denied",
 					Code:       CodeSessionRevoked,
 					RequestID:  in.RequestID,
-				})
+				}); err != nil {
+					return err
+				}
 				bizError = &Error{
 					HTTPStatus: http.StatusUnauthorized,
 					Code:       CodeSessionRevoked,
@@ -761,41 +801,36 @@ func (s *Service) Refresh(ctx context.Context, in RefreshInput) (*IssuedSession,
 			return qErr
 		}
 
-		if in.Transport != "" && row.Transport != in.Transport {
-			bizError = unauthorizedError("续期凭据通道不匹配")
+		authed, authErr := buildAuthenticatedSession(sessionRowView{
+			id:                row.ID,
+			userID:            row.UserID,
+			transport:         row.Transport,
+			deviceName:        row.DeviceName,
+			csrfTokenHash:     row.CsrfTokenHash,
+			sessionAuthVer:    row.AuthVersion,
+			accessExpiresAt:   row.AccessExpiresAt,
+			refreshExpiresAt:  row.RefreshExpiresAt,
+			absoluteExpiresAt: row.AbsoluteExpiresAt,
+			revokedAt:         row.RevokedAt,
+			username:          row.Username,
+			displayName:       row.DisplayName,
+			role:              row.Role,
+			status:            row.Status,
+			userAuthVer:       row.UserAuthVersion,
+			lastLoginAt:       row.LastLoginAt,
+		}, in.Transport)
+		if authErr != nil {
+			bizError = authErr
 			return nil
 		}
-		if row.RevokedAt.Valid || row.Status != StatusActive || row.AuthVersion != row.UserAuthVersion {
-			bizError = &Error{
-				HTTPStatus: http.StatusUnauthorized,
-				Code:       CodeSessionRevoked,
-				Detail:     "会话已失效，请重新登录",
-			}
-			return nil
-		}
-		if row.Transport == TransportCookie && row.CsrfTokenHash != "" {
-			gotHash := hashOptionalToken(strings.TrimSpace(in.CSRFToken))
-			if gotHash == "" || subtle.ConstantTimeCompare([]byte(gotHash), []byte(row.CsrfTokenHash)) != 1 {
-				bizError = &Error{
-					HTTPStatus: http.StatusForbidden,
-					Code:       CodeCSRFRejected,
-					Detail:     "跨站防护令牌校验失败",
-				}
+		if row.Transport == TransportCookie {
+			if csrfErr := verifyCSRFTokenHash(row.CsrfTokenHash, in.CSRFToken); csrfErr != nil {
+				bizError = csrfErr
 				return nil
 			}
 		}
 
-		refreshExp, parseErr := time.Parse(time.RFC3339Nano, row.RefreshExpiresAt)
-		if parseErr != nil {
-			bizError = unauthorizedError("会话状态异常")
-			return nil
-		}
-		absExp, parseErr := time.Parse(time.RFC3339Nano, row.AbsoluteExpiresAt)
-		if parseErr != nil {
-			bizError = unauthorizedError("会话状态异常")
-			return nil
-		}
-		if !now.Before(refreshExp) || !now.Before(absExp) {
+		if !now.Before(authed.Session.RefreshExpiresAt) || !now.Before(authed.Session.AbsoluteExpiresAt) {
 			bizError = &Error{
 				HTTPStatus: http.StatusUnauthorized,
 				Code:       CodeSessionExpired,
@@ -804,6 +839,7 @@ func (s *Service) Refresh(ctx context.Context, in RefreshInput) (*IssuedSession,
 			return nil
 		}
 
+		absExp := authed.Session.AbsoluteExpiresAt
 		nextAccessExp := now.Add(s.accessTTL)
 		if nextAccessExp.After(absExp) {
 			nextAccessExp = absExp
@@ -825,55 +861,36 @@ func (s *Service) Refresh(ctx context.Context, in RefreshInput) (*IssuedSession,
 			RefreshTokenHash: oldRefreshHash,
 			SessionID:        row.ID,
 			RotatedAt:        nowStr,
-			ExpiresAt:        row.AbsoluteExpiresAt,
+			ExpiresAt:        formatDBTime(absExp),
 		}); err != nil {
 			return err
 		}
 
 		affected, err := q.RotateSessionTokens(ctx, queries.RotateSessionTokensParams{
-			AccessTokenHash:    hashTokenHex(newAccessToken),
-			RefreshTokenHash:   hashTokenHex(newRefreshToken),
-			CsrfTokenHash:      csrfHash,
-			AccessExpiresAt:    nextAccessExp.Format(time.RFC3339Nano),
-			RefreshExpiresAt:   nextRefreshExp.Format(time.RFC3339Nano),
-			LastUsedAt:         nowStr,
-			ID:                 row.ID,
-			RefreshTokenHash_2: oldRefreshHash,
+			AccessTokenHash:          hashTokenHex(newAccessToken),
+			RefreshTokenHash:         hashTokenHex(newRefreshToken),
+			CsrfTokenHash:            csrfHash,
+			AccessExpiresAt:          formatDBTime(nextAccessExp),
+			RefreshExpiresAt:         formatDBTime(nextRefreshExp),
+			LastUsedAt:               nowStr,
+			ID:                       row.ID,
+			ExpectedRefreshTokenHash: oldRefreshHash,
 		})
 		if err != nil {
 			return err
 		}
 		if affected != 1 {
-			bizError = &Error{
-				HTTPStatus: http.StatusUnauthorized,
-				Code:       CodeSessionRevoked,
-				Detail:     "会话已被轮换或撤销，请重新登录",
-			}
-			return nil
-		}
-
-		var lastLogin *time.Time
-		if row.LastLoginAt.Valid && row.LastLoginAt.String != "" {
-			if parsed, pErr := time.Parse(time.RFC3339Nano, row.LastLoginAt.String); pErr == nil {
-				lastLogin = &parsed
-			}
+			// 返回哨兵错误以回滚刚写入的 InsertRotatedToken，防止半提交。
+			return errSessionRaceRevoked
 		}
 
 		issued = &IssuedSession{
-			User: User{
-				ID:          row.UserID,
-				Username:    row.Username,
-				DisplayName: row.DisplayName,
-				Role:        row.Role,
-				Status:      row.Status,
-				AuthVersion: row.UserAuthVersion,
-				LastLoginAt: lastLogin,
-			},
+			User: authed.User,
 			Session: Session{
-				ID:                row.ID,
-				UserID:            row.UserID,
-				Transport:         row.Transport,
-				DeviceName:        row.DeviceName,
+				ID:                authed.Session.ID,
+				UserID:            authed.Session.UserID,
+				Transport:         authed.Session.Transport,
+				DeviceName:        authed.Session.DeviceName,
 				AccessExpiresAt:   nextAccessExp,
 				RefreshExpiresAt:  nextRefreshExp,
 				AbsoluteExpiresAt: absExp,
@@ -884,6 +901,13 @@ func (s *Service) Refresh(ctx context.Context, in RefreshInput) (*IssuedSession,
 		}
 		return nil
 	})
+	if errors.Is(txErr, errSessionRaceRevoked) {
+		return nil, &Error{
+			HTTPStatus: http.StatusUnauthorized,
+			Code:       CodeSessionRevoked,
+			Detail:     "会话已被轮换或撤销，请重新登录",
+		}
+	}
 	if txErr != nil {
 		return nil, mapStoreError(txErr)
 	}
@@ -895,7 +919,7 @@ func (s *Service) Refresh(ctx context.Context, in RefreshInput) (*IssuedSession,
 
 // Logout 立即吊销当前设备会话，使其访问与续期凭据永久失效。
 func (s *Service) Logout(ctx context.Context, sessionID, actorUserID, requestID string) error {
-	nowStr := s.now().UTC().Format(time.RFC3339Nano)
+	nowStr := formatDBTime(s.now().UTC())
 	err := s.store.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		q := queries.New(tx)
 		if _, err := q.RevokeSessionByID(ctx, queries.RevokeSessionByIDParams{
@@ -944,47 +968,117 @@ func (s *Service) AdminStatus(ctx context.Context) (*AdminSummary, error) {
 	return &out, nil
 }
 
-func validateLoginInput(in LoginInput) (username, transport, deviceName string, fields []FieldViolation) {
-	username = normalizeUsername(in.Username)
-	if username == "" || len(username) > 64 {
-		fields = append(fields, FieldViolation{Field: "username", Code: "required", Detail: "请输入有效的用户名"})
-	}
-	if in.Password == "" || len(in.Password) > 128 {
-		fields = append(fields, FieldViolation{Field: "password", Code: "required", Detail: "请输入有效的密码"})
-	}
-	transport, ok := normalizeTransport(in.Transport)
-	if !ok {
-		fields = append(fields, FieldViolation{Field: "transport", Code: "invalid_enum", Detail: "会话传输方式仅支持 cookie 或 bearer"})
-	}
-	deviceName = strings.TrimSpace(in.DeviceName)
-	if utf8.RuneCountInString(deviceName) > 64 {
-		fields = append(fields, FieldViolation{Field: "deviceName", Code: "too_long", Detail: "设备名称不能超过 64 个字符"})
-	}
-	return username, transport, deviceName, fields
+type sessionRowView struct {
+	id                string
+	userID            string
+	transport         string
+	deviceName        string
+	csrfTokenHash     string
+	sessionAuthVer    int64
+	accessExpiresAt   string
+	refreshExpiresAt  string
+	absoluteExpiresAt string
+	revokedAt         sql.NullString
+	username          string
+	displayName       string
+	role              string
+	status            string
+	userAuthVer       int64
+	lastLoginAt       sql.NullString
 }
 
-func invalidCredentialsError() *Error {
-	return &Error{
-		HTTPStatus: http.StatusUnauthorized,
-		Code:       CodeInvalidCredentials,
-		Detail:     "用户名或密码不正确",
+func buildAuthenticatedSession(row sessionRowView, expectedTransport string) (*AuthenticatedSession, *Error) {
+	if expectedTransport != "" && row.transport != expectedTransport {
+		return nil, unauthorizedError("认证凭据通道不匹配")
 	}
+	if row.revokedAt.Valid || row.status != StatusActive || row.sessionAuthVer != row.userAuthVer {
+		return nil, &Error{
+			HTTPStatus: http.StatusUnauthorized,
+			Code:       CodeSessionRevoked,
+			Detail:     "会话已失效，请重新登录",
+		}
+	}
+
+	accessExp, err := time.Parse(time.RFC3339Nano, row.accessExpiresAt)
+	if err != nil {
+		return nil, unauthorizedError("会话状态异常")
+	}
+	refreshExp, err := time.Parse(time.RFC3339Nano, row.refreshExpiresAt)
+	if err != nil {
+		return nil, unauthorizedError("会话状态异常")
+	}
+	absExp, err := time.Parse(time.RFC3339Nano, row.absoluteExpiresAt)
+	if err != nil {
+		return nil, unauthorizedError("会话状态异常")
+	}
+
+	var lastLogin *time.Time
+	if row.lastLoginAt.Valid && row.lastLoginAt.String != "" {
+		if parsed, pErr := time.Parse(time.RFC3339Nano, row.lastLoginAt.String); pErr == nil {
+			lastLogin = &parsed
+		}
+	}
+
+	return &AuthenticatedSession{
+		User: User{
+			ID:          row.userID,
+			Username:    row.username,
+			DisplayName: row.displayName,
+			Role:        row.role,
+			Status:      row.status,
+			AuthVersion: row.userAuthVer,
+			LastLoginAt: lastLogin,
+		},
+		Session: Session{
+			ID:                row.id,
+			UserID:            row.userID,
+			Transport:         row.transport,
+			DeviceName:        row.deviceName,
+			AccessExpiresAt:   accessExp,
+			RefreshExpiresAt:  refreshExp,
+			AbsoluteExpiresAt: absExp,
+		},
+		csrfTokenHash: row.csrfTokenHash,
+	}, nil
 }
 
-func unauthorizedError(detail string) *Error {
-	return &Error{
-		HTTPStatus: http.StatusUnauthorized,
-		Code:       CodeUnauthorized,
-		Detail:     detail,
+func verifyCSRFTokenHash(expectedHash, rawCSRFToken string) *Error {
+	tok := strings.TrimSpace(rawCSRFToken)
+	if tok == "" || expectedHash == "" {
+		return &Error{
+			HTTPStatus: http.StatusForbidden,
+			Code:       CodeCSRFRejected,
+			Detail:     "缺少或无效的跨站防护令牌",
+		}
 	}
+	gotHash := hashTokenHex(tok)
+	if subtle.ConstantTimeCompare([]byte(gotHash), []byte(expectedHash)) != 1 {
+		return &Error{
+			HTTPStatus: http.StatusForbidden,
+			Code:       CodeCSRFRejected,
+			Detail:     "跨站防护令牌校验失败",
+		}
+	}
+	return nil
 }
 
-func validateBootstrapInput(in BootstrapInput) (username, displayName, transport, deviceName string, fields []FieldViolation) {
-	if strings.TrimSpace(in.SetupToken) == "" {
-		fields = append(fields, FieldViolation{Field: "setupToken", Code: "required", Detail: "初始化令牌不能为空"})
+func validateBootstrapInput(in BootstrapInput) (parsedBootstrapInput, []FieldViolation) {
+	var (
+		out    parsedBootstrapInput
+		fields []FieldViolation
+	)
+	out.setupToken = strings.TrimSpace(in.SetupToken)
+	setupLen := utf8.RuneCountInString(out.setupToken)
+	if setupLen < minSetupOrRefreshTokenRunes || setupLen > maxSetupOrRefreshTokenRunes {
+		fields = append(fields, FieldViolation{
+			Field:  "setupToken",
+			Code:   "invalid_length",
+			Detail: "初始化令牌长度须在 16–256 个字符之间",
+		})
 	}
-	username = normalizeUsername(in.Username)
-	if !usernamePattern.MatchString(username) {
+
+	out.username = normalizeUsername(in.Username)
+	if !usernamePattern.MatchString(out.username) {
 		fields = append(fields, FieldViolation{
 			Field:  "username",
 			Code:   "invalid_format",
@@ -994,21 +1088,57 @@ func validateBootstrapInput(in BootstrapInput) (username, displayName, transport
 	if errDetail := validatePasswordStrength(in.Password); errDetail != "" {
 		fields = append(fields, FieldViolation{Field: "password", Code: "invalid_password", Detail: errDetail})
 	}
-	displayName = strings.TrimSpace(in.DisplayName)
-	if displayName == "" {
-		displayName = username
+
+	displayName := strings.TrimSpace(in.DisplayName)
+	if in.DisplayNameSet && displayName == "" {
+		fields = append(fields, FieldViolation{Field: "displayName", Code: "invalid_length", Detail: "显示名称不能为空"})
+	} else if displayName == "" {
+		displayName = out.username
 	} else if utf8.RuneCountInString(displayName) > 64 {
 		fields = append(fields, FieldViolation{Field: "displayName", Code: "too_long", Detail: "显示名称不能超过 64 个字符"})
 	}
-	transport, ok := normalizeTransport(in.Transport)
+	out.displayName = displayName
+
+	transport, deviceName, commonFields := validateTransportAndDevice(in.Transport, in.DeviceName, in.DeviceNameSet)
+	out.transport = transport
+	out.deviceName = deviceName
+	fields = append(fields, commonFields...)
+	return out, fields
+}
+
+func validateLoginInput(in LoginInput) (parsedLoginInput, []FieldViolation) {
+	var (
+		out    parsedLoginInput
+		fields []FieldViolation
+	)
+	out.username = normalizeUsername(in.Username)
+	if out.username == "" || utf8.RuneCountInString(out.username) > 64 {
+		fields = append(fields, FieldViolation{Field: "username", Code: "required", Detail: "请输入有效的用户名"})
+	}
+	pwRunes := utf8.RuneCountInString(in.Password)
+	if pwRunes < 1 || pwRunes > maxPasswordRunes || len(in.Password) > maxPasswordBytes {
+		fields = append(fields, FieldViolation{Field: "password", Code: "required", Detail: "请输入有效的密码"})
+	}
+	transport, deviceName, commonFields := validateTransportAndDevice(in.Transport, in.DeviceName, in.DeviceNameSet)
+	out.transport = transport
+	out.deviceName = deviceName
+	fields = append(fields, commonFields...)
+	return out, fields
+}
+
+func validateTransportAndDevice(rawTransport, rawDevice string, deviceSet bool) (transport, deviceName string, fields []FieldViolation) {
+	var ok bool
+	transport, ok = normalizeTransport(rawTransport)
 	if !ok {
 		fields = append(fields, FieldViolation{Field: "transport", Code: "invalid_enum", Detail: "会话传输方式仅支持 cookie 或 bearer"})
 	}
-	deviceName = strings.TrimSpace(in.DeviceName)
-	if utf8.RuneCountInString(deviceName) > 64 {
+	deviceName = strings.TrimSpace(rawDevice)
+	if deviceSet && deviceName == "" {
+		fields = append(fields, FieldViolation{Field: "deviceName", Code: "invalid_length", Detail: "设备名称不能为空"})
+	} else if utf8.RuneCountInString(deviceName) > 64 {
 		fields = append(fields, FieldViolation{Field: "deviceName", Code: "too_long", Detail: "设备名称不能超过 64 个字符"})
 	}
-	return username, displayName, transport, deviceName, fields
+	return transport, deviceName, fields
 }
 
 func normalizeUsername(raw string) string {
@@ -1027,11 +1157,12 @@ func normalizeTransport(raw string) (string, bool) {
 }
 
 func validatePasswordStrength(pw string) string {
-	if len(pw) < 10 {
-		return "密码长度至少为 10 个字节"
+	runes := utf8.RuneCountInString(pw)
+	if runes < minPasswordRunes {
+		return "密码长度至少为 10 个字符"
 	}
-	if len(pw) > 128 {
-		return "密码长度不能超过 128 个字节"
+	if runes > maxPasswordRunes || len(pw) > maxPasswordBytes {
+		return "密码长度不能超过 128 个字符"
 	}
 	if strings.TrimSpace(pw) == "" {
 		return "密码不能全为空白字符"
@@ -1039,26 +1170,26 @@ func validatePasswordStrength(pw string) string {
 	return ""
 }
 
-func generateSessionSecrets(transport string) (sessionID, accessToken, refreshToken, csrfToken string, err error) {
-	sessionID, err = generateOpaqueToken(16)
-	if err != nil {
-		return "", "", "", "", err
+func generateSessionSecrets(transport string) (sessionSecrets, error) {
+	var (
+		out sessionSecrets
+		err error
+	)
+	if out.sessionID, err = generateOpaqueToken(16); err != nil {
+		return out, err
 	}
-	accessToken, err = generateOpaqueToken(32)
-	if err != nil {
-		return "", "", "", "", err
+	if out.accessToken, err = generateOpaqueToken(32); err != nil {
+		return out, err
 	}
-	refreshToken, err = generateOpaqueToken(32)
-	if err != nil {
-		return "", "", "", "", err
+	if out.refreshToken, err = generateOpaqueToken(32); err != nil {
+		return out, err
 	}
 	if transport == TransportCookie {
-		csrfToken, err = generateOpaqueToken(32)
-		if err != nil {
-			return "", "", "", "", err
+		if out.csrfToken, err = generateOpaqueToken(32); err != nil {
+			return out, err
 		}
 	}
-	return sessionID, accessToken, refreshToken, csrfToken, nil
+	return out, nil
 }
 
 func hashOptionalToken(raw string) string {
@@ -1068,20 +1199,43 @@ func hashOptionalToken(raw string) string {
 	return hashTokenHex(raw)
 }
 
-func (s *Service) recordAudit(ctx context.Context, actorID, action, targetType, targetID, outcome, code, requestID string) error {
-	nowStr := s.now().UTC().Format(time.RFC3339Nano)
-	return s.store.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+func formatDBTime(t time.Time) string {
+	return t.UTC().Format(sqliteTimeFormat)
+}
+
+func (s *Service) recordAuditBestEffort(ctx context.Context, entry auditEntry) {
+	nowStr := formatDBTime(s.now().UTC())
+	err := s.store.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		return queries.New(tx).InsertAuditLog(ctx, queries.InsertAuditLogParams{
 			OccurredAt:  nowStr,
-			ActorUserID: sql.NullString{String: actorID, Valid: actorID != ""},
-			Action:      action,
-			TargetType:  targetType,
-			TargetID:    targetID,
-			Outcome:     outcome,
-			Code:        code,
-			RequestID:   requestID,
+			ActorUserID: sql.NullString{String: entry.actorID, Valid: entry.actorID != ""},
+			Action:      entry.action,
+			TargetType:  entry.targetType,
+			TargetID:    entry.targetID,
+			Outcome:     entry.outcome,
+			Code:        entry.code,
+			RequestID:   entry.requestID,
 		})
 	})
+	if err != nil && s.logger != nil {
+		s.logger.ModuleEvent("auth", "audit_write", "warn", "audit_write_failed")
+	}
+}
+
+func invalidCredentialsError() *Error {
+	return &Error{
+		HTTPStatus: http.StatusUnauthorized,
+		Code:       CodeInvalidCredentials,
+		Detail:     "用户名或密码不正确",
+	}
+}
+
+func unauthorizedError(detail string) *Error {
+	return &Error{
+		HTTPStatus: http.StatusUnauthorized,
+		Code:       CodeUnauthorized,
+		Detail:     detail,
+	}
 }
 
 func mapStoreError(err error) error {

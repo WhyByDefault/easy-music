@@ -109,15 +109,26 @@ func (l *Logger) ServerReady(port int, schemaVersion int, startup, migration tim
 	)
 }
 
-// BootstrapState 记录脱敏后的初始化状态与凭据来源枚举，绝不记录令牌明文或宿主机路径。
-func (l *Logger) BootstrapState(initialized bool, tokenSource string) {
+// ModuleEvent 记录业务模块的脱敏状态或异常事件（仅允许固定枚举与错误码，禁止记录路径、凭据或个人明细）。
+func (l *Logger) ModuleEvent(module, event, status, code string) {
 	if l == nil {
 		return
 	}
-	l.base.LogAttrs(context.Background(), slog.LevelInfo, "auth.bootstrap",
-		slog.Bool("initialized", initialized),
-		slog.String("tokenSource", tokenSource),
-	)
+	lvl := slog.LevelInfo
+	if status == "error" {
+		lvl = slog.LevelError
+	} else if status == "warn" {
+		lvl = slog.LevelWarn
+	}
+	attrs := []slog.Attr{
+		slog.String("module", module),
+		slog.String("event", event),
+		slog.String("status", status),
+	}
+	if code != "" {
+		attrs = append(attrs, slog.String("code", code))
+	}
+	l.base.LogAttrs(context.Background(), lvl, "module.event", attrs...)
 }
 
 // ServerShutdown 记录服务优雅关闭耗时。

@@ -29,6 +29,19 @@ const (
 
 type authContextKey struct{}
 
+type sessionCookieSpec struct {
+	name     string
+	path     string
+	httpOnly bool
+	sameSite http.SameSite
+}
+
+var sessionCookieSpecs = []sessionCookieSpec{
+	{name: cookieNameSession, path: "/v1", httpOnly: true, sameSite: http.SameSiteLaxMode},
+	{name: cookieNameRefresh, path: "/v1/auth", httpOnly: true, sameSite: http.SameSiteStrictMode},
+	{name: cookieNameCSRF, path: "/", httpOnly: false, sameSite: http.SameSiteLaxMode},
+}
+
 // HTTPOptions 提供认证 HTTP 处理器的依赖与 Cookie/限流策略。
 type HTTPOptions struct {
 	Service      *Service
@@ -43,7 +56,7 @@ type HTTPHandlers struct {
 	now              func() time.Time
 	bootstrapLimiter *slidingWindowLimiter
 	loginIPLimiter   *slidingWindowLimiter
-	loginPairLimiter *slidingWindowLimiter
+	loginPairLimiter *cooldownLimiter
 	loginUserLimiter *slidingWindowLimiter
 	refreshIPLimiter *slidingWindowLimiter
 }
@@ -65,7 +78,7 @@ func NewHTTPHandlers(opts HTTPOptions) *HTTPHandlers {
 		now:              nowFn,
 		bootstrapLimiter: newSlidingWindowLimiter(5, window15m, defaultRateLimiterMaxKeys, nowFn),
 		loginIPLimiter:   newSlidingWindowLimiter(20, window15m, defaultRateLimiterMaxKeys, nowFn),
-		loginPairLimiter: newSlidingWindowLimiter(5, window15m, defaultRateLimiterMaxKeys, nowFn),
+		loginPairLimiter: newCooldownLimiter(5, window15m, defaultRateLimiterMaxKeys, nowFn),
 		loginUserLimiter: newSlidingWindowLimiter(15, window15m, defaultRateLimiterMaxKeys, nowFn),
 		refreshIPLimiter: newSlidingWindowLimiter(60, window15m, defaultRateLimiterMaxKeys, nowFn),
 	}
@@ -79,16 +92,30 @@ func (h *HTTPHandlers) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/auth/refresh", h.handleRefresh)
 	mux.HandleFunc("POST /v1/auth/logout", h.RequireAuth(true, h.handleLogout))
 	mux.HandleFunc("GET /v1/auth/me", h.RequireAuth(false, h.handleMe))
-	mux.HandleFunc("GET /v1/admin/status", h.RequireAdmin(false, h.handleAdminStatus))
 
-	// 管理域默认拒绝兜底：所有未匹配到具体处理器的 /v1/admin/* 请求先校验认证与管理员角色，
-	// 非只读方法同样强制校验跨站与 CSRF，未登录返回 401、普通成员返回 403，仅已认证管理员返回 404。
-	mux.HandleFunc("/v1/admin/", func(w http.ResponseWriter, r *http.Request) {
-		writeOp := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
+	// /v1/admin/status 统一走管理守卫，已认证管理员发非 GET/HEAD 时返回标准 405 + Allow。
+	mux.HandleFunc("/v1/admin/status", func(w http.ResponseWriter, r *http.Request) {
+		writeOp := isWriteMethod(r.Method)
+		h.RequireAdmin(writeOp, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet || r.Method == http.MethodHead {
+				h.handleAdminStatus(w, r)
+				return
+			}
+			w.Header().Set("Allow", "GET, HEAD")
+			writeProblem(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "请求方法不支持", nil)
+		})(w, r)
+	})
+
+	// 管理域默认拒绝兜底（含无尾斜杠 /v1/admin 防止 ServeMux 301/307 绕过鉴权）：
+	// 未登录返回 401、普通成员返回 403，非只读方法强制跨站与 CSRF 校验，仅已认证管理员返回 404。
+	adminNotFound := func(w http.ResponseWriter, r *http.Request) {
+		writeOp := isWriteMethod(r.Method)
 		h.RequireAdmin(writeOp, func(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, r, http.StatusNotFound, "not_found", "接口不存在", nil)
 		})(w, r)
-	})
+	}
+	mux.HandleFunc("/v1/admin", adminNotFound)
+	mux.HandleFunc("/v1/admin/", adminNotFound)
 }
 
 // AuthenticatedFromContext 返回经 RequireAuth/RequireAdmin 验证后的会话与主体信息。
@@ -97,19 +124,26 @@ func AuthenticatedFromContext(ctx context.Context) (*AuthenticatedSession, bool)
 	return v, ok && v != nil
 }
 
-// RequireAuth 包装受保护处理器：强制核验 Bearer 或 Cookie 有效会话；writeOp 为真时对 Cookie 通道强制执行跨站与 CSRF 校验。
+// RequireAuth 包装受保护处理器：强制核验 Bearer 或 Cookie 有效会话；
+// writeOp 为真时对 Cookie 通道强制执行同源 Origin/Referer、Sec-Fetch-Site、JSON Content-Type 与会话绑定 CSRF 校验。
 func (h *HTTPHandlers) RequireAuth(writeOp bool, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if writeOp {
-			if err := verifySameOriginHeaders(r); err != nil {
-				h.writeAuthError(w, r, err)
-				return
-			}
-		}
 		tok, transport, err := extractAccessToken(r)
 		if err != nil {
 			h.writeAuthError(w, r, err)
 			return
+		}
+		if writeOp {
+			if err := h.verifySameOriginHeaders(r, transport == TransportCookie); err != nil {
+				h.writeAuthError(w, r, err)
+				return
+			}
+			if transport == TransportCookie {
+				if err := requireJSONContentType(r); err != nil {
+					h.writeAuthError(w, r, err)
+					return
+				}
+			}
 		}
 		authed, err := h.svc.AuthenticateAccess(r.Context(), tok, transport)
 		if err != nil {
@@ -153,7 +187,7 @@ func (h *HTTPHandlers) handleBootstrapStatus(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *HTTPHandlers) handleBootstrapAdmin(w http.ResponseWriter, r *http.Request) {
-	if err := verifySameOriginHeaders(r); err != nil {
+	if err := h.verifySameOriginHeaders(r, false); err != nil {
 		h.writeAuthError(w, r, err)
 		return
 	}
@@ -175,13 +209,15 @@ func (h *HTTPHandlers) handleBootstrapAdmin(w http.ResponseWriter, r *http.Reque
 	}
 
 	issued, err := h.svc.BootstrapAdmin(r.Context(), BootstrapInput{
-		SetupToken:  req.SetupToken,
-		Username:    req.Username,
-		Password:    req.Password,
-		DisplayName: derefString(req.DisplayName),
-		Transport:   derefString(req.Transport),
-		DeviceName:  derefString(req.DeviceName),
-		RequestID:   requestIDOf(w),
+		SetupToken:     req.SetupToken,
+		Username:       req.Username,
+		Password:       req.Password,
+		DisplayName:    derefString(req.DisplayName),
+		DisplayNameSet: req.DisplayName != nil,
+		Transport:      derefString(req.Transport),
+		DeviceName:     derefString(req.DeviceName),
+		DeviceNameSet:  req.DeviceName != nil,
+		RequestID:      requestIDOf(w),
 	})
 	if err != nil {
 		h.writeAuthError(w, r, err)
@@ -192,7 +228,7 @@ func (h *HTTPHandlers) handleBootstrapAdmin(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *HTTPHandlers) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if err := verifySameOriginHeaders(r); err != nil {
+	if err := h.verifySameOriginHeaders(r, false); err != nil {
 		h.writeAuthError(w, r, err)
 		return
 	}
@@ -214,7 +250,7 @@ func (h *HTTPHandlers) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	normUser := normalizeUsername(req.Username)
-	pairKey := clientIP + "|" + normUser
+	pairKey := loginPairKey{ip: clientIP, username: normUser}
 	if normUser != "" {
 		if allowed, retryAfter := h.loginPairLimiter.Check(pairKey); !allowed {
 			h.writeRateLimited(w, r, retryAfter)
@@ -227,11 +263,12 @@ func (h *HTTPHandlers) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	issued, err := h.svc.Login(r.Context(), LoginInput{
-		Username:   req.Username,
-		Password:   req.Password,
-		Transport:  derefString(req.Transport),
-		DeviceName: derefString(req.DeviceName),
-		RequestID:  requestIDOf(w),
+		Username:      req.Username,
+		Password:      req.Password,
+		Transport:     derefString(req.Transport),
+		DeviceName:    derefString(req.DeviceName),
+		DeviceNameSet: req.DeviceName != nil,
+		RequestID:     requestIDOf(w),
 	})
 	if err != nil {
 		var ae *Error
@@ -250,11 +287,6 @@ func (h *HTTPHandlers) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPHandlers) handleRefresh(w http.ResponseWriter, r *http.Request) {
-	if err := verifySameOriginHeaders(r); err != nil {
-		h.writeAuthError(w, r, err)
-		return
-	}
-
 	clientIP := extractClientIP(r)
 	if allowed, retryAfter := h.refreshIPLimiter.Allow(clientIP); !allowed {
 		h.writeRateLimited(w, r, retryAfter)
@@ -279,10 +311,22 @@ func (h *HTTPHandlers) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		transport  string
 		csrfToken  string
 	)
-	if req.RefreshToken != nil && strings.TrimSpace(*req.RefreshToken) != "" {
+	if req.RefreshToken != nil {
+		if err := h.verifySameOriginHeaders(r, false); err != nil {
+			h.writeAuthError(w, r, err)
+			return
+		}
 		rawRefresh = strings.TrimSpace(*req.RefreshToken)
 		transport = TransportBearer
 	} else if c, err := r.Cookie(cookieNameRefresh); err == nil && strings.TrimSpace(c.Value) != "" {
+		if err := h.verifySameOriginHeaders(r, true); err != nil {
+			h.writeAuthError(w, r, err)
+			return
+		}
+		if err := requireJSONContentType(r); err != nil {
+			h.writeAuthError(w, r, err)
+			return
+		}
 		rawRefresh = strings.TrimSpace(c.Value)
 		transport = TransportCookie
 		csrfToken = strings.TrimSpace(r.Header.Get(headerNameCSRF))
@@ -291,6 +335,10 @@ func (h *HTTPHandlers) handleRefresh(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
+		if err := h.verifySameOriginHeaders(r, false); err != nil {
+			h.writeAuthError(w, r, err)
+			return
+		}
 		writeProblem(w, r, http.StatusUnauthorized, CodeUnauthorized, "缺少续期凭据", nil)
 		return
 	}
@@ -383,60 +431,46 @@ func (h *HTTPHandlers) shouldSetSecureCookie(r *http.Request) bool {
 	}
 }
 
+func (h *HTTPHandlers) expectedScheme(r *http.Request) string {
+	if r.TLS != nil || h.cookieSecure == "always" {
+		return "https"
+	}
+	return "http"
+}
+
 func (h *HTTPHandlers) setSessionCookies(w http.ResponseWriter, r *http.Request, issued *IssuedSession) {
 	secure := h.shouldSetSecureCookie(r)
 	now := h.now().UTC()
-	accessMaxAge := int(issued.Session.AccessExpiresAt.Sub(now).Seconds())
-	if accessMaxAge <= 0 {
-		accessMaxAge = int(DefaultAccessTTL.Seconds())
-	}
-	refreshMaxAge := int(issued.Session.RefreshExpiresAt.Sub(now).Seconds())
-	if refreshMaxAge <= 0 {
-		refreshMaxAge = int(DefaultRefreshTTL.Seconds())
+	accessMaxAge := ceilPositiveSeconds(issued.Session.AccessExpiresAt.Sub(now))
+	refreshMaxAge := ceilPositiveSeconds(issued.Session.RefreshExpiresAt.Sub(now))
+
+	values := map[string]struct {
+		value  string
+		maxAge int
+	}{
+		cookieNameSession: {value: issued.AccessToken, maxAge: accessMaxAge},
+		cookieNameRefresh: {value: issued.RefreshToken, maxAge: refreshMaxAge},
+		cookieNameCSRF:    {value: issued.CSRFToken, maxAge: refreshMaxAge},
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     cookieNameSession,
-		Value:    issued.AccessToken,
-		Path:     "/v1",
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   accessMaxAge,
-	})
-	http.SetCookie(w, &http.Cookie{
-		Name:     cookieNameRefresh,
-		Value:    issued.RefreshToken,
-		Path:     "/v1/auth",
-		HttpOnly: true,
-		Secure:   secure,
-		SameSite: http.SameSiteStrictMode,
-		MaxAge:   refreshMaxAge,
-	})
-	http.SetCookie(w, &http.Cookie{
-		Name:     cookieNameCSRF,
-		Value:    issued.CSRFToken,
-		Path:     "/",
-		HttpOnly: false,
-		Secure:   secure,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   refreshMaxAge,
-	})
+	for _, spec := range sessionCookieSpecs {
+		item := values[spec.name]
+		http.SetCookie(w, &http.Cookie{
+			Name:     spec.name,
+			Value:    item.value,
+			Path:     spec.path,
+			HttpOnly: spec.httpOnly,
+			Secure:   secure,
+			SameSite: spec.sameSite,
+			MaxAge:   item.maxAge,
+		})
+	}
 }
 
 func (h *HTTPHandlers) clearSessionCookies(w http.ResponseWriter, r *http.Request) {
 	secure := h.shouldSetSecureCookie(r)
 	expired := time.Unix(0, 0).UTC()
-	for _, spec := range []struct {
-		name     string
-		path     string
-		httpOnly bool
-		sameSite http.SameSite
-	}{
-		{cookieNameSession, "/v1", true, http.SameSiteLaxMode},
-		{cookieNameRefresh, "/v1/auth", true, http.SameSiteStrictMode},
-		{cookieNameCSRF, "/", false, http.SameSiteLaxMode},
-	} {
+	for _, spec := range sessionCookieSpecs {
 		http.SetCookie(w, &http.Cookie{
 			Name:     spec.name,
 			Value:    "",
@@ -451,24 +485,13 @@ func (h *HTTPHandlers) clearSessionCookies(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *HTTPHandlers) writeRateLimited(w http.ResponseWriter, r *http.Request, retryAfter time.Duration) {
-	secs := int(math.Ceil(retryAfter.Seconds()))
-	if secs < 1 {
-		secs = 1
-	}
-	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	w.Header().Set("Retry-After", strconv.Itoa(ceilPositiveSeconds(retryAfter)))
 	writeProblem(w, r, http.StatusTooManyRequests, CodeRateLimited, "请求过于频繁，请稍后重试", nil)
 }
 
 func (h *HTTPHandlers) writeAuthError(w http.ResponseWriter, r *http.Request, err error) {
 	var ae *Error
-	if errors.As(err, &ae) {
-		if ae.RetryAfter > 0 {
-			secs := int(math.Ceil(ae.RetryAfter.Seconds()))
-			if secs < 1 {
-				secs = 1
-			}
-			w.Header().Set("Retry-After", strconv.Itoa(secs))
-		}
+	if errors.As(err, &ae) && ae != nil {
 		var fieldErrs []contract.FieldError
 		if len(ae.Fields) > 0 {
 			fieldErrs = make([]contract.FieldError, 0, len(ae.Fields))
@@ -486,6 +509,65 @@ func (h *HTTPHandlers) writeAuthError(w http.ResponseWriter, r *http.Request, er
 	writeProblem(w, r, http.StatusServiceUnavailable, CodeServiceUnavailable, "服务暂不可用，请稍后重试", nil)
 }
 
+func (h *HTTPHandlers) verifySameOriginHeaders(r *http.Request, requireOriginOrReferer bool) error {
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
+		if sfs != "same-origin" && sfs != "none" {
+			return &Error{
+				HTTPStatus: http.StatusForbidden,
+				Code:       CodeCSRFRejected,
+				Detail:     "已拒绝跨站请求",
+			}
+		}
+	}
+	wantScheme := h.expectedScheme(r)
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		if !isSameOrigin(origin, wantScheme, r.Host) {
+			return &Error{
+				HTTPStatus: http.StatusForbidden,
+				Code:       CodeCSRFRejected,
+				Detail:     "请求来源与当前服务不同源，已拒绝",
+			}
+		}
+		return nil
+	}
+	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" {
+		if !isSameOrigin(referer, wantScheme, r.Host) {
+			return &Error{
+				HTTPStatus: http.StatusForbidden,
+				Code:       CodeCSRFRejected,
+				Detail:     "请求引荐来源与当前服务不同源，已拒绝",
+			}
+		}
+		return nil
+	}
+	if requireOriginOrReferer {
+		return &Error{
+			HTTPStatus: http.StatusForbidden,
+			Code:       CodeCSRFRejected,
+			Detail:     "Cookie 写请求缺少同源 Origin 或 Referer 头",
+		}
+	}
+	return nil
+}
+
+func isSameOrigin(rawURL, expectedScheme, reqHost string) bool {
+	if strings.EqualFold(rawURL, "null") {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if !strings.EqualFold(u.Scheme, expectedScheme) {
+		return false
+	}
+	return strings.EqualFold(u.Host, strings.TrimSpace(reqHost))
+}
+
+func isWriteMethod(method string) bool {
+	return method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions
+}
+
 func extractAccessToken(r *http.Request) (token, transport string, err error) {
 	// 严格禁止从 URL query 参数或 X-P0-Member 头提取身份凭据。
 	if authz := strings.TrimSpace(r.Header.Get("Authorization")); authz != "" {
@@ -499,49 +581,6 @@ func extractAccessToken(r *http.Request) (token, transport string, err error) {
 		return strings.TrimSpace(c.Value), TransportCookie, nil
 	}
 	return "", "", unauthorizedError("缺少认证凭据")
-}
-
-func verifySameOriginHeaders(r *http.Request) error {
-	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
-		if sfs != "same-origin" && sfs != "none" {
-			return &Error{
-				HTTPStatus: http.StatusForbidden,
-				Code:       CodeCSRFRejected,
-				Detail:     "已拒绝跨站请求",
-			}
-		}
-	}
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		if !isSameHostOrigin(origin, r.Host) {
-			return &Error{
-				HTTPStatus: http.StatusForbidden,
-				Code:       CodeCSRFRejected,
-				Detail:     "请求来源与当前服务不同源，已拒绝",
-			}
-		}
-		return nil
-	}
-	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" {
-		if !isSameHostOrigin(referer, r.Host) {
-			return &Error{
-				HTTPStatus: http.StatusForbidden,
-				Code:       CodeCSRFRejected,
-				Detail:     "请求引荐来源与当前服务不同源，已拒绝",
-			}
-		}
-	}
-	return nil
-}
-
-func isSameHostOrigin(rawURL, reqHost string) bool {
-	if strings.EqualFold(rawURL, "null") {
-		return false
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return false
-	}
-	return strings.EqualFold(u.Host, strings.TrimSpace(reqHost))
 }
 
 func requireJSONContentType(r *http.Request) error {
@@ -593,6 +632,17 @@ func extractClientIP(r *http.Request) string {
 		return host
 	}
 	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func ceilPositiveSeconds(d time.Duration) int {
+	if d <= 0 {
+		return 1
+	}
+	secs := int(math.Ceil(d.Seconds()))
+	if secs < 1 {
+		return 1
+	}
+	return secs
 }
 
 func toContractUser(u User) contract.AuthUser {

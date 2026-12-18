@@ -100,9 +100,10 @@ class P1AuthBootstrapTest(unittest.TestCase):
                 self.assertGreaterEqual(len(setup_token), 32)
                 secrets_to_guard.append(setup_token)
 
-                # 2. 未登录访问受保护与管理路径默认拒绝 401，忽略 X-P0-Member 与 URL query token
+                # 2. 未登录访问受保护、/v1/admin（无尾斜杠）与管理路径默认拒绝 401，忽略 X-P0-Member 与 URL query token
                 for protected in (
                     "/v1/auth/me",
+                    "/v1/admin",
                     "/v1/admin/status",
                     "/v1/admin/secret?token=url-secret-probe-999",
                 ):
@@ -203,7 +204,17 @@ class P1AuthBootstrapTest(unittest.TestCase):
                     port,
                     "POST",
                     "/v1/auth/logout",
-                    headers={"Origin": origin},
+                    headers={"Content-Type": "application/json", "Origin": origin},
+                    cookies=cookie_vals,
+                )
+                self.assertEqual(st, 403)
+                self.assertEqual(json.loads(raw)["code"], "csrf_rejected")
+
+                st, _, raw, _ = http_call(
+                    port,
+                    "POST",
+                    "/v1/auth/logout",
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf_token},
                     cookies=cookie_vals,
                 )
                 self.assertEqual(st, 403)
@@ -255,7 +266,7 @@ class P1AuthBootstrapTest(unittest.TestCase):
                     port,
                     "POST",
                     "/v1/auth/logout",
-                    headers={"Origin": origin, "X-CSRF-Token": csrf2},
+                    headers={"Content-Type": "application/json", "Origin": origin, "X-CSRF-Token": csrf2},
                     cookies=cookies2,
                 )
                 self.assertEqual(st, 204)

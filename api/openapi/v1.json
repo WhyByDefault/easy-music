@@ -809,7 +809,7 @@
         }
       },
       "RetryAfter": {
-        "required": false,
+        "required": true,
         "description": "触发限流时建议等待的秒数",
         "schema": {
           "type": "integer",

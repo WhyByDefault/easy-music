@@ -66,6 +66,7 @@ func newBootstrapTokenState(initialized bool, dataDir, envToken, envTokenFile st
 		state.active = true
 		state.tokenHash = sha256.Sum256([]byte(tok))
 		state.source = BootstrapSourceEnv
+		state.autoFilePath = autoPath
 		return state, nil
 	}
 
@@ -78,6 +79,12 @@ func newBootstrapTokenState(initialized bool, dataDir, envToken, envTokenFile st
 		state.active = true
 		state.tokenHash = sha256.Sum256([]byte(tok))
 		state.source = BootstrapSourceFile
+		// 若部署者文件并非自动生成的 <dataDir>/bootstrap.token，仍记住自动文件路径以便成功后清理残留自动文件。
+		absEnvFile, err1 := filepath.Abs(strings.TrimSpace(envTokenFile))
+		absAuto, err2 := filepath.Abs(autoPath)
+		if autoPath != "" && (err1 != nil || err2 != nil || absEnvFile != absAuto) {
+			state.autoFilePath = autoPath
+		}
 		return state, nil
 	}
 
@@ -119,11 +126,11 @@ func readStrictTokenFile(path string) (string, error) {
 			Message: "初始化令牌文件体积异常，已拒绝读取",
 		}
 	}
-	// Unix 平台拒绝组/其他用户可读写的宽松令牌文件，降低本机泄密风险。
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+	// Unix 平台拒绝任何宽于 0600 的权限位（含所有者执行位与组/其他用户权限）。
+	if runtime.GOOS != "windows" && info.Mode().Perm()&^0o600 != 0 {
 		return "", &platform.ConfigError{
 			Code:    "bootstrap_token_insecure_permissions",
-			Message: "初始化令牌文件权限过于宽松，须限制为仅所有者可访问（如 0600）",
+			Message: "初始化令牌文件权限过于宽松，须限制为不宽于 0600",
 		}
 	}
 	data, err := os.ReadFile(path)

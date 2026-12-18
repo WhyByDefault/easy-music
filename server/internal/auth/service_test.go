@@ -239,7 +239,7 @@ func TestBootstrapTokenFilePermissionsAndValidation(t *testing.T) {
 		t.Fatalf("过短的环境变量令牌应被拒绝")
 	}
 
-	// 权限过宽的令牌文件（0644）应被拒绝
+	// 权限过宽的令牌文件（0644 与 0700）均应被拒绝
 	looseFile := filepath.Join(dir, "loose.token")
 	if err := os.WriteFile(looseFile, []byte("very-secure-bootstrap-token-0123456789\n"), 0o644); err != nil {
 		t.Fatalf("写入测试令牌文件失败: %v", err)
@@ -252,8 +252,23 @@ func TestBootstrapTokenFilePermissionsAndValidation(t *testing.T) {
 	}); err == nil {
 		t.Fatalf("0644 宽松权限的令牌文件应被拒绝")
 	}
+	if err := os.Chmod(looseFile, 0o700); err != nil {
+		t.Fatalf("修改权限失败: %v", err)
+	}
+	if _, err := auth.NewService(context.Background(), auth.ServiceOptions{
+		Store:              store,
+		DataDir:            dir,
+		BootstrapTokenFile: looseFile,
+		Argon2Params:       fastTestArgon2(),
+	}); err == nil {
+		t.Fatalf("0700 含执行位的令牌文件应被拒绝")
+	}
 
-	// 收紧至 0600 后应可加载并完成初始化，且不删除部署者自有文件
+	// 收紧至 0600 后应可加载并完成初始化，且不删除部署者自有文件；但应清理同目录残留的自动 bootstrap.token
+	autoResidual := filepath.Join(dir, "bootstrap.token")
+	if err := os.WriteFile(autoResidual, []byte("stale-auto-generated-bootstrap-token-012345\n"), 0o600); err != nil {
+		t.Fatalf("写入模拟残留文件失败: %v", err)
+	}
 	if err := os.Chmod(looseFile, 0o600); err != nil {
 		t.Fatalf("修改权限失败: %v", err)
 	}
@@ -281,6 +296,88 @@ func TestBootstrapTokenFilePermissionsAndValidation(t *testing.T) {
 	}
 	if _, err := os.Stat(looseFile); err != nil {
 		t.Fatalf("不应删除部署者显式提供的令牌文件: %v", err)
+	}
+	if _, err := os.Stat(autoResidual); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("经文件/环境变量通道初始化后也应清理残留的自动 bootstrap.token，实际 err=%v", err)
+	}
+}
+
+func TestValidationMatchesContractAndSessionLimitEvictsOldestWithSubsecondOrdering(t *testing.T) {
+	dir := t.TempDir()
+	// 故意从整秒开始，随后以 500ms 递增，验证固定宽度时间戳避免 SQLite 字典序反转。
+	clock := newFakeClock(time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC))
+	store := openTestStore(t, dir)
+	const envToken = "deployer-validation-and-limit-token-2026"
+	svc, err := auth.NewService(context.Background(), auth.ServiceOptions{
+		Store:             store,
+		DataDir:           dir,
+		BootstrapToken:    envToken,
+		Now:               clock.Now,
+		Argon2Params:      fastTestArgon2(),
+		MaxActiveSessions: 20,
+	})
+	if err != nil {
+		t.Fatalf("初始化 Service 失败: %v", err)
+	}
+
+	var authErr *auth.Error
+	// 1. 短于 16 字符的 setupToken、4 个汉字（12 字节但仅 4 字符）密码、显式空 displayName/deviceName 均返回 400
+	_, err = svc.BootstrapAdmin(context.Background(), auth.BootstrapInput{
+		SetupToken:     "short-token",
+		Username:       "owner",
+		Password:       "密码测试",
+		DisplayName:    "",
+		DisplayNameSet: true,
+		DeviceName:     "   ",
+		DeviceNameSet:  true,
+		Transport:      auth.TransportBearer,
+	})
+	if !errors.As(err, &authErr) || authErr.Code != auth.CodeValidationError || len(authErr.Fields) != 4 {
+		t.Fatalf("契约字段校验应返回 4 项错误，实际 err=%v fields=%+v", err, authErr)
+	}
+
+	// 2. 合法初始化后连续创建 21 个会话（跨整秒与 500ms 混合），第 1 个与第 2 个最旧会话被批量淘汰，最新 20 个存活
+	first, err := svc.BootstrapAdmin(context.Background(), auth.BootstrapInput{
+		SetupToken: envToken,
+		Username:   "owner",
+		Password:   "ValidPassword!2026",
+		Transport:  auth.TransportBearer,
+		RequestID:  "req-0",
+	})
+	if err != nil {
+		t.Fatalf("初始化失败: %v", err)
+	}
+	sessions := []*auth.IssuedSession{first}
+	for i := 1; i <= 20; i++ {
+		clock.Advance(500 * time.Millisecond)
+		s, err := svc.Login(context.Background(), auth.LoginInput{
+			Username:  "owner",
+			Password:  "ValidPassword!2026",
+			Transport: auth.TransportBearer,
+			RequestID: "req-login",
+		})
+		if err != nil {
+			t.Fatalf("第 %d 次登录失败: %v", i, err)
+		}
+		sessions = append(sessions, s)
+	}
+	// 总计 21 个会话，上限 20 -> 最旧的 sessions[0] 应被淘汰，sessions[1..20] 全部有效
+	if _, err := svc.AuthenticateAccess(context.Background(), sessions[0].AccessToken, auth.TransportBearer); err == nil {
+		t.Fatalf("超出 20 个活跃上限后最旧会话应被淘汰")
+	}
+	for i := 1; i < len(sessions); i++ {
+		if _, err := svc.AuthenticateAccess(context.Background(), sessions[i].AccessToken, auth.TransportBearer); err != nil {
+			t.Fatalf("第 %d 个保留会话不应被误淘汰: %v", i, err)
+		}
+	}
+
+	// 3. 短于 16 字符的 Bearer refreshToken 返回 400 validation_error
+	_, err = svc.Refresh(context.Background(), auth.RefreshInput{
+		RefreshToken: "too-short-ref",
+		Transport:    auth.TransportBearer,
+	})
+	if !errors.As(err, &authErr) || authErr.Code != auth.CodeValidationError {
+		t.Fatalf("过短 refreshToken 应返回 400 validation_error，实际 %v", err)
 	}
 }
 

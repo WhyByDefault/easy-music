@@ -69,7 +69,7 @@ SET
     access_expires_at = ?,
     refresh_expires_at = ?,
     last_used_at = ?
-WHERE id = ? AND refresh_token_hash = ? AND revoked_at IS NULL;
+WHERE id = ? AND refresh_token_hash = @expected_refresh_token_hash AND revoked_at IS NULL;
 
 -- name: InsertRotatedToken :exec
 INSERT OR IGNORE INTO session_rotated_tokens (refresh_token_hash, session_id, rotated_at, expires_at)
@@ -85,20 +85,15 @@ UPDATE sessions
 SET revoked_at = ?, revoked_reason = ?
 WHERE id = ? AND revoked_at IS NULL;
 
--- name: CountActiveSessionsByUser :one
-SELECT COUNT(*)
-FROM sessions
-WHERE user_id = ? AND revoked_at IS NULL AND refresh_expires_at > ? AND absolute_expires_at > ?;
-
--- name: RevokeOldestActiveSessionForUser :exec
+-- name: RevokeExcessActiveSessionsForUser :exec
 UPDATE sessions
 SET revoked_at = ?, revoked_reason = 'session_limit_exceeded'
-WHERE id = (
+WHERE id IN (
     SELECT s2.id
     FROM sessions s2
     WHERE s2.user_id = ? AND s2.revoked_at IS NULL AND s2.refresh_expires_at > ? AND s2.absolute_expires_at > ?
-    ORDER BY s2.last_used_at ASC, s2.created_at ASC
-    LIMIT 1
+    ORDER BY s2.last_used_at DESC, s2.created_at DESC
+    LIMIT -1 OFFSET ?
 );
 
 -- name: DeleteExpiredRotatedTokens :exec

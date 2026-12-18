@@ -195,22 +195,54 @@ func TestHTTPCookieBootstrapCSRFRotationLogoutAndRedaction(t *testing.T) {
 		t.Fatalf("管理员访问 /v1/admin/status 失败: %d %s", adminRec.Code, adminRec.Body.String())
 	}
 
-	// 5. Cookie 写操作缺少 CSRF 头或跨站 Sec-Fetch-Site 必须被拒
+	// 5. Cookie 写操作缺少 CSRF 头、缺少 Origin/Referer、跨协议 Origin、非 JSON Content-Type 或跨站 Sec-Fetch-Site 均被拒
 	noCSRFRefresh := doJSONReq(t, env.handler, http.MethodPost, "/v1/auth/refresh", map[string]any{}, map[string]string{
 		"Origin": "http://127.0.0.1:8080",
 	}, cookies)
 	if noCSRFRefresh.Code != http.StatusForbidden {
 		t.Fatalf("缺少 X-CSRF-Token 续期应返回 403，实际 %d", noCSRFRefresh.Code)
 	}
+	noOriginLogout := doJSONReq(t, env.handler, http.MethodPost, "/v1/auth/logout", nil, map[string]string{
+		"Content-Type": "application/json",
+		"X-CSRF-Token": *initBody.CsrfToken,
+	}, cookies)
+	if noOriginLogout.Code != http.StatusForbidden {
+		t.Fatalf("Cookie 写请求缺少 Origin/Referer 应返回 403，实际 %d", noOriginLogout.Code)
+	}
+	crossSchemeLogout := doJSONReq(t, env.handler, http.MethodPost, "/v1/auth/logout", nil, map[string]string{
+		"Content-Type": "application/json",
+		"Origin":       "https://127.0.0.1:8080",
+		"X-CSRF-Token": *initBody.CsrfToken,
+	}, cookies)
+	if crossSchemeLogout.Code != http.StatusForbidden {
+		t.Fatalf("跨协议 Origin 退出应返回 403，实际 %d", crossSchemeLogout.Code)
+	}
+	noCTLogout := doJSONReq(t, env.handler, http.MethodPost, "/v1/auth/logout", nil, map[string]string{
+		"Origin":       "http://127.0.0.1:8080",
+		"X-CSRF-Token": *initBody.CsrfToken,
+	}, cookies)
+	if noCTLogout.Code != http.StatusBadRequest {
+		t.Fatalf("Cookie 写请求缺少 application/json 应返回 400，实际 %d", noCTLogout.Code)
+	}
+	plainRefresh := doJSONReq(t, env.handler, http.MethodPost, "/v1/auth/refresh", nil, map[string]string{
+		"Origin":       "http://127.0.0.1:8080",
+		"Content-Type": "text/plain",
+		"X-CSRF-Token": *initBody.CsrfToken,
+	}, cookies)
+	if plainRefresh.Code != http.StatusBadRequest {
+		t.Fatalf("Cookie 续期使用 text/plain 应返回 400，实际 %d", plainRefresh.Code)
+	}
 	crossLogout := doJSONReq(t, env.handler, http.MethodPost, "/v1/auth/logout", nil, map[string]string{
+		"Content-Type":   "application/json",
 		"Sec-Fetch-Site": "cross-site",
+		"Origin":         "http://127.0.0.1:8080",
 		"X-CSRF-Token":   *initBody.CsrfToken,
 	}, cookies)
 	if crossLogout.Code != http.StatusForbidden {
 		t.Fatalf("cross-site 退出应返回 403，实际 %d", crossLogout.Code)
 	}
 
-	// 6. 合法同源 + CSRF 续期成功并轮换 Cookie，然后退出返回 204 并清空 Cookie
+	// 6. 合法同源 + JSON Content-Type + CSRF 续期成功并轮换 Cookie，然后退出返回 204 并清空 Cookie
 	env.clock.Advance(31 * time.Minute)
 	expiredRec := doJSONReq(t, env.handler, http.MethodGet, "/v1/auth/me", nil, nil, cookies)
 	if expiredRec.Code != http.StatusUnauthorized {
@@ -231,6 +263,7 @@ func TestHTTPCookieBootstrapCSRFRotationLogoutAndRedaction(t *testing.T) {
 	rotatedCookies := refRec.Result().Cookies()
 
 	logoutRec := doJSONReq(t, env.handler, http.MethodPost, "/v1/auth/logout", nil, map[string]string{
+		"Content-Type":   "application/json",
 		"Origin":         "http://127.0.0.1:8080",
 		"Sec-Fetch-Site": "same-origin",
 		"X-CSRF-Token":   *refBody.CsrfToken,
@@ -269,9 +302,10 @@ func TestHTTPDefaultDenyRolesNoLegacyOrRegistrationAndRateLimits(t *testing.T) {
 	const memberPass = "MemberPass!2026"
 	env := newHTTPTestEnv(t, setupToken, "auto")
 
-	// 1. 未登录时，受保护与未知管理路由一律默认拒绝 401；忽略 X-P0-Member 与 URL query token
+	// 1. 未登录时，受保护、/v1/admin（无尾斜杠）与未知管理路由一律默认拒绝 401；忽略 X-P0-Member 与 URL query token
 	for _, p := range []string{
 		"/v1/auth/me",
+		"/v1/admin",
 		"/v1/admin/status",
 		"/v1/admin/users",
 		"/v1/admin/does-not-exist?token=query-secret-999",
@@ -373,21 +407,32 @@ func TestHTTPDefaultDenyRolesNoLegacyOrRegistrationAndRateLimits(t *testing.T) {
 	if r := doJSONReq(t, env.handler, http.MethodGet, "/v1/auth/me", nil, memberAuth, nil); r.Code != http.StatusOK {
 		t.Fatalf("普通成员读取本人 /v1/auth/me 应 200，实际 %d", r.Code)
 	}
-	for _, adminPath := range []string{"/v1/admin/status", "/v1/admin/unknown-subpath"} {
+	for _, adminPath := range []string{"/v1/admin", "/v1/admin/status", "/v1/admin/unknown-subpath"} {
 		r := doJSONReq(t, env.handler, http.MethodGet, adminPath, nil, memberAuth, nil)
 		if r.Code != http.StatusForbidden {
 			t.Fatalf("普通成员访问管理路径 %s 应返回 403，实际 %d", adminPath, r.Code)
 		}
 	}
 
-	// 管理员访问未知管理子路径返回 404（区分授权与路由不存在）
+	// 管理员访问未知管理子路径返回 404；向 GET-only 的 /v1/admin/status 发 POST 返回 405 + Allow
 	adminAuth := map[string]string{"Authorization": "Bearer " + *adminSess.AccessToken}
 	if r := doJSONReq(t, env.handler, http.MethodGet, "/v1/admin/unknown-subpath", nil, adminAuth, nil); r.Code != http.StatusNotFound {
 		t.Fatalf("管理员访问不存在管理路径应返回 404，实际 %d", r.Code)
 	}
+	if r := doJSONReq(t, env.handler, http.MethodPost, "/v1/admin/status", map[string]any{}, adminAuth, nil); r.Code != http.StatusMethodNotAllowed || r.Header().Get("Allow") != "GET, HEAD" {
+		t.Fatalf("管理员向 /v1/admin/status 发 POST 应返回 405 及 Allow，实际 %d Allow=%q", r.Code, r.Header().Get("Allow"))
+	}
 
-	// 5. 登录失败限速（同一 IP+用户名连续 5 次失败后第 6 次 429）
-	for i := 0; i < 5; i++ {
+	// 5. 登录失败严格冷却语义：第 1 次失败在 t=0m，第 2-5 次在 t=14m，第 16m 仍冷却 429，直到 t=29m01s 才解封
+	if r := doJSONReq(t, env.handler, http.MethodPost, "/v1/auth/login", map[string]any{
+		"username":  "owner",
+		"password":  "WrongPassword!000",
+		"transport": "bearer",
+	}, nil, nil); r.Code != http.StatusUnauthorized {
+		t.Fatalf("第 1 次错误登录应返回 401，实际 %d", r.Code)
+	}
+	env.clock.Advance(14 * time.Minute)
+	for i := 1; i < 5; i++ {
 		r := doJSONReq(t, env.handler, http.MethodPost, "/v1/auth/login", map[string]any{
 			"username":  "owner",
 			"password":  "WrongPassword!999",
@@ -397,13 +442,22 @@ func TestHTTPDefaultDenyRolesNoLegacyOrRegistrationAndRateLimits(t *testing.T) {
 			t.Fatalf("第 %d 次错误登录应返回 401，实际 %d", i+1, r.Code)
 		}
 	}
+	env.clock.Advance(2 * time.Minute)
 	loginRate := doJSONReq(t, env.handler, http.MethodPost, "/v1/auth/login", map[string]any{
 		"username":  "owner",
 		"password":  adminPass,
 		"transport": "bearer",
 	}, nil, nil)
 	if loginRate.Code != http.StatusTooManyRequests || loginRate.Header().Get("Retry-After") == "" {
-		t.Fatalf("登录限流应返回 429 及 Retry-After，实际 %d", loginRate.Code)
+		t.Fatalf("第 5 次失败后 2 分钟仍应处于 15 分钟冷却期 429，实际 %d", loginRate.Code)
+	}
+	env.clock.Advance(14 * time.Minute)
+	if r := doJSONReq(t, env.handler, http.MethodPost, "/v1/auth/login", map[string]any{
+		"username":  "owner",
+		"password":  adminPass,
+		"transport": "bearer",
+	}, nil, nil); r.Code != http.StatusOK {
+		t.Fatalf("冷却满 15 分钟后正确登录应成功，实际 %d", r.Code)
 	}
 
 	// 核验日志不含 query token 与任何明文秘密
@@ -412,5 +466,144 @@ func TestHTTPDefaultDenyRolesNoLegacyOrRegistrationAndRateLimits(t *testing.T) {
 		if strings.Contains(logs, secret) {
 			t.Fatalf("诊断日志泄露敏感内容")
 		}
+	}
+}
+
+func TestHTTPCookieSecurePoliciesMaxAgeClampAndAllRateLimitDimensions(t *testing.T) {
+	const setupToken = "cookie-secure-and-limit-token-2026-abcd"
+	const adminPass = "SecureAdminPass!2026"
+
+	// 1. cookieSecure=always 下所有会话 Cookie 必带 Secure=true，且要求 https 同源
+	envAlways := newHTTPTestEnv(t, setupToken, "always")
+	badOrigin := doJSONReq(t, envAlways.handler, http.MethodPost, "/v1/bootstrap/admin", map[string]any{
+		"setupToken": setupToken,
+		"username":   "owner",
+		"password":   adminPass,
+		"transport":  "cookie",
+	}, map[string]string{"Origin": "http://127.0.0.1:8080"}, nil)
+	if badOrigin.Code != http.StatusForbidden {
+		t.Fatalf("cookieSecure=always 下 http Origin 应返回 403，实际 %d", badOrigin.Code)
+	}
+	okHTTPS := doJSONReq(t, envAlways.handler, http.MethodPost, "/v1/bootstrap/admin", map[string]any{
+		"setupToken": setupToken,
+		"username":   "owner",
+		"password":   adminPass,
+		"transport":  "cookie",
+	}, map[string]string{"Origin": "https://127.0.0.1:8080"}, nil)
+	if okHTTPS.Code != http.StatusCreated {
+		t.Fatalf("cookieSecure=always 合法初始化失败: %d %s", okHTTPS.Code, okHTTPS.Body.String())
+	}
+	for _, c := range okHTTPS.Result().Cookies() {
+		if !c.Secure {
+			t.Fatalf("cookieSecure=always 下 Cookie %s 必须带 Secure=true", c.Name)
+		}
+	}
+	var sessBody contract.AuthSessionResponse
+	_ = json.Unmarshal(okHTTPS.Body.Bytes(), &sessBody)
+
+	// 推进至距离 90 天绝对上限仅剩 400ms 时续期：MaxAge 应截断为 1 秒而非回退 30m/30d
+	curCookies := okHTTPS.Result().Cookies()
+	curCSRF := *sessBody.CsrfToken
+	for i := 0; i < 3; i++ {
+		envAlways.clock.Advance(25 * 24 * time.Hour)
+		r := doJSONReq(t, envAlways.handler, http.MethodPost, "/v1/auth/refresh", map[string]any{}, map[string]string{
+			"Origin":       "https://127.0.0.1:8080",
+			"X-CSRF-Token": curCSRF,
+		}, curCookies)
+		if r.Code != http.StatusOK {
+			t.Fatalf("滚动续期失败: %d %s", r.Code, r.Body.String())
+		}
+		var b contract.AuthSessionResponse
+		_ = json.Unmarshal(r.Body.Bytes(), &b)
+		curCookies = r.Result().Cookies()
+		curCSRF = *b.CsrfToken
+	}
+	envAlways.clock.Advance(15*24*time.Hour - 400*time.Millisecond)
+	nearEnd := doJSONReq(t, envAlways.handler, http.MethodPost, "/v1/auth/refresh", map[string]any{}, map[string]string{
+		"Origin":       "https://127.0.0.1:8080",
+		"X-CSRF-Token": curCSRF,
+	}, curCookies)
+	if nearEnd.Code != http.StatusOK {
+		t.Fatalf("绝对上限前 400ms 续期应成功，实际 %d", nearEnd.Code)
+	}
+	for _, c := range nearEnd.Result().Cookies() {
+		if c.MaxAge != 1 {
+			t.Fatalf("临近绝对上限时 Cookie %s MaxAge 应为 1 秒，实际 %d", c.Name, c.MaxAge)
+		}
+	}
+
+	// 2. cookieSecure=never 下 Cookie Secure=false；验证 IP 登录限流（20/15m）、跨 IP 单账号限流（15/15m）与续期 IP 限流（60/15m）
+	envNever := newHTTPTestEnv(t, setupToken, "never")
+	initNever := doJSONReq(t, envNever.handler, http.MethodPost, "/v1/bootstrap/admin", map[string]any{
+		"setupToken": setupToken,
+		"username":   "owner",
+		"password":   adminPass,
+		"transport":  "cookie",
+	}, map[string]string{"Origin": "http://127.0.0.1:8080"}, nil)
+	if initNever.Code != http.StatusCreated {
+		t.Fatalf("cookieSecure=never 初始化失败: %d", initNever.Code)
+	}
+	for _, c := range initNever.Result().Cookies() {
+		if c.Secure {
+			t.Fatalf("cookieSecure=never 下 Cookie %s 不应带 Secure", c.Name)
+		}
+	}
+
+	// 跨 IP 单账号失败 15 次后第 16 次应触发 429
+	for i := 0; i < 15; i++ {
+		rawBody, _ := json.Marshal(map[string]any{"username": "owner", "password": "BadPassword!999", "transport": "bearer"})
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/v1/auth/login", bytes.NewReader(rawBody))
+		req.RemoteAddr = "10.0.0." + string(rune('1'+i)) + ":12345"
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		envNever.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("跨 IP 第 %d 次错误登录应 401，实际 %d", i+1, rec.Code)
+		}
+	}
+	rawBody, _ := json.Marshal(map[string]any{"username": "owner", "password": adminPass, "transport": "bearer"})
+	req16 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/v1/auth/login", bytes.NewReader(rawBody))
+	req16.RemoteAddr = "10.0.1.99:12345"
+	req16.Header.Set("Content-Type", "application/json")
+	rec16 := httptest.NewRecorder()
+	envNever.handler.ServeHTTP(rec16, req16)
+	if rec16.Code != http.StatusTooManyRequests {
+		t.Fatalf("跨 IP 单账号第 16 次应触发 429，实际 %d", rec16.Code)
+	}
+
+	// 单 IP 登录总额 20 次后第 21 次触发 429（用不同用户名避开账号维度）
+	for i := 0; i < 20; i++ {
+		r := doJSONReq(t, envNever.handler, http.MethodPost, "/v1/auth/login", map[string]any{
+			"username":  "nonexistent_" + string(rune('a'+i)),
+			"password":  "SomePassword!999",
+			"transport": "bearer",
+		}, nil, nil)
+		if r.Code != http.StatusUnauthorized {
+			t.Fatalf("单 IP 第 %d 次登录应 401，实际 %d", i+1, r.Code)
+		}
+	}
+	ipRate := doJSONReq(t, envNever.handler, http.MethodPost, "/v1/auth/login", map[string]any{
+		"username":  "nonexistent_z",
+		"password":  "SomePassword!999",
+		"transport": "bearer",
+	}, nil, nil)
+	if ipRate.Code != http.StatusTooManyRequests {
+		t.Fatalf("单 IP 第 21 次登录应触发 429，实际 %d", ipRate.Code)
+	}
+
+	// 单 IP 续期 60 次后第 61 次触发 429
+	for i := 0; i < 60; i++ {
+		r := doJSONReq(t, envNever.handler, http.MethodPost, "/v1/auth/refresh", map[string]any{
+			"refreshToken": "invalid-refresh-token-0123456789abcdef",
+		}, nil, nil)
+		if r.Code != http.StatusUnauthorized {
+			t.Fatalf("第 %d 次无效续期应 401，实际 %d", i+1, r.Code)
+		}
+	}
+	refRate := doJSONReq(t, envNever.handler, http.MethodPost, "/v1/auth/refresh", map[string]any{
+		"refreshToken": "invalid-refresh-token-0123456789abcdef",
+	}, nil, nil)
+	if refRate.Code != http.StatusTooManyRequests {
+		t.Fatalf("第 61 次续期应触发 429，实际 %d", refRate.Code)
 	}
 }

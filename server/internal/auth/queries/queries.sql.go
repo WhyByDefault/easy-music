@@ -10,25 +10,6 @@ import (
 	"database/sql"
 )
 
-const countActiveSessionsByUser = `-- name: CountActiveSessionsByUser :one
-SELECT COUNT(*)
-FROM sessions
-WHERE user_id = ? AND revoked_at IS NULL AND refresh_expires_at > ? AND absolute_expires_at > ?
-`
-
-type CountActiveSessionsByUserParams struct {
-	UserID            string `json:"user_id"`
-	RefreshExpiresAt  string `json:"refresh_expires_at"`
-	AbsoluteExpiresAt string `json:"absolute_expires_at"`
-}
-
-func (q *Queries) CountActiveSessionsByUser(ctx context.Context, arg CountActiveSessionsByUserParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countActiveSessionsByUser, arg.UserID, arg.RefreshExpiresAt, arg.AbsoluteExpiresAt)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countActiveUsersAndAdmins = `-- name: CountActiveUsersAndAdmins :one
 SELECT
     CAST(COUNT(CASE WHEN status = 'active' THEN 1 END) AS INTEGER) AS active_users,
@@ -416,31 +397,33 @@ func (q *Queries) InsertSystemState(ctx context.Context, arg InsertSystemStatePa
 	return err
 }
 
-const revokeOldestActiveSessionForUser = `-- name: RevokeOldestActiveSessionForUser :exec
+const revokeExcessActiveSessionsForUser = `-- name: RevokeExcessActiveSessionsForUser :exec
 UPDATE sessions
 SET revoked_at = ?, revoked_reason = 'session_limit_exceeded'
-WHERE id = (
+WHERE id IN (
     SELECT s2.id
     FROM sessions s2
     WHERE s2.user_id = ? AND s2.revoked_at IS NULL AND s2.refresh_expires_at > ? AND s2.absolute_expires_at > ?
-    ORDER BY s2.last_used_at ASC, s2.created_at ASC
-    LIMIT 1
+    ORDER BY s2.last_used_at DESC, s2.created_at DESC
+    LIMIT -1 OFFSET ?
 )
 `
 
-type RevokeOldestActiveSessionForUserParams struct {
+type RevokeExcessActiveSessionsForUserParams struct {
 	RevokedAt         sql.NullString `json:"revoked_at"`
 	UserID            string         `json:"user_id"`
 	RefreshExpiresAt  string         `json:"refresh_expires_at"`
 	AbsoluteExpiresAt string         `json:"absolute_expires_at"`
+	Offset            int64          `json:"offset"`
 }
 
-func (q *Queries) RevokeOldestActiveSessionForUser(ctx context.Context, arg RevokeOldestActiveSessionForUserParams) error {
-	_, err := q.db.ExecContext(ctx, revokeOldestActiveSessionForUser,
+func (q *Queries) RevokeExcessActiveSessionsForUser(ctx context.Context, arg RevokeExcessActiveSessionsForUserParams) error {
+	_, err := q.db.ExecContext(ctx, revokeExcessActiveSessionsForUser,
 		arg.RevokedAt,
 		arg.UserID,
 		arg.RefreshExpiresAt,
 		arg.AbsoluteExpiresAt,
+		arg.Offset,
 	)
 	return err
 }
@@ -478,14 +461,14 @@ WHERE id = ? AND refresh_token_hash = ? AND revoked_at IS NULL
 `
 
 type RotateSessionTokensParams struct {
-	AccessTokenHash    string `json:"access_token_hash"`
-	RefreshTokenHash   string `json:"refresh_token_hash"`
-	CsrfTokenHash      string `json:"csrf_token_hash"`
-	AccessExpiresAt    string `json:"access_expires_at"`
-	RefreshExpiresAt   string `json:"refresh_expires_at"`
-	LastUsedAt         string `json:"last_used_at"`
-	ID                 string `json:"id"`
-	RefreshTokenHash_2 string `json:"refresh_token_hash_2"`
+	AccessTokenHash          string `json:"access_token_hash"`
+	RefreshTokenHash         string `json:"refresh_token_hash"`
+	CsrfTokenHash            string `json:"csrf_token_hash"`
+	AccessExpiresAt          string `json:"access_expires_at"`
+	RefreshExpiresAt         string `json:"refresh_expires_at"`
+	LastUsedAt               string `json:"last_used_at"`
+	ID                       string `json:"id"`
+	ExpectedRefreshTokenHash string `json:"expected_refresh_token_hash"`
 }
 
 func (q *Queries) RotateSessionTokens(ctx context.Context, arg RotateSessionTokensParams) (int64, error) {
@@ -497,7 +480,7 @@ func (q *Queries) RotateSessionTokens(ctx context.Context, arg RotateSessionToke
 		arg.RefreshExpiresAt,
 		arg.LastUsedAt,
 		arg.ID,
-		arg.RefreshTokenHash_2,
+		arg.ExpectedRefreshTokenHash,
 	)
 	if err != nil {
 		return 0, err

@@ -41,7 +41,11 @@ func main() {
 			if err != nil {
 				return nil, nil, err
 			}
-			logger.BootstrapState(initialized, string(authSvc.BootstrapTokenSource()))
+			bootstrapState := "pending"
+			if initialized {
+				bootstrapState = "initialized"
+			}
+			logger.ModuleEvent("auth", "bootstrap_state", bootstrapState, string(authSvc.BootstrapTokenSource()))
 
 			authHTTP := auth.NewHTTPHandlers(auth.HTTPOptions{
 				Service:      authSvc,

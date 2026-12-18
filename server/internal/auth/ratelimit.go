@@ -58,7 +58,7 @@ func (l *slidingWindowLimiter) Allow(key string) (allowed bool, retryAfter time.
 	return true, 0
 }
 
-// RecordFailure 记录一次失败尝试（用于登录失败计数，与成功清零配合）。
+// RecordFailure 记录一次失败尝试。
 func (l *slidingWindowLimiter) RecordFailure(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -68,7 +68,7 @@ func (l *slidingWindowLimiter) RecordFailure(key string) {
 	l.buckets[key] = append(ts, now)
 }
 
-// Reset 清空指定 key 的失败计数（例如登录成功后清除同 IP+账号失败窗口）。
+// Reset 清空指定 key 的计数。
 func (l *slidingWindowLimiter) Reset(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -109,7 +109,6 @@ func (l *slidingWindowLimiter) evictIfNeeded(now time.Time) {
 	if len(l.buckets) < l.maxKeys {
 		return
 	}
-	// 仍满时淘汰最久未活动的桶，确保内存严格有界。
 	var oldestKey string
 	var oldestTime time.Time
 	first := true
@@ -132,4 +131,117 @@ func (l *slidingWindowLimiter) retryAfter(oldest, now time.Time) time.Duration {
 		return time.Second
 	}
 	return wait
+}
+
+// loginPairKey 为无歧义的 IP + 规范化用户名复合限流键，避免原始字符串拼接碰撞。
+type loginPairKey struct {
+	ip       string
+	username string
+}
+
+type cooldownEntry struct {
+	failures    int
+	lastFailAt  time.Time
+	lockedUntil time.Time
+}
+
+// cooldownLimiter 实现“连续失败达到阈值后自末次失败起严格冷却固定时长”的有界内存限流器。
+type cooldownLimiter struct {
+	mu           sync.Mutex
+	maxFailures  int
+	cooldown     time.Duration
+	maxKeys      int
+	now          func() time.Time
+	entries      map[loginPairKey]*cooldownEntry
+}
+
+func newCooldownLimiter(maxFailures int, cooldown time.Duration, maxKeys int, now func() time.Time) *cooldownLimiter {
+	if maxKeys <= 0 {
+		maxKeys = defaultRateLimiterMaxKeys
+	}
+	if now == nil {
+		now = func() time.Time { return time.Now().UTC() }
+	}
+	return &cooldownLimiter{
+		maxFailures: maxFailures,
+		cooldown:    cooldown,
+		maxKeys:     maxKeys,
+		now:         now,
+		entries:     make(map[loginPairKey]*cooldownEntry),
+	}
+}
+
+func (c *cooldownLimiter) Check(key loginPairKey) (allowed bool, retryAfter time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	entry, ok := c.entries[key]
+	if !ok {
+		return true, 0
+	}
+	if !entry.lockedUntil.IsZero() {
+		if now.Before(entry.lockedUntil) {
+			wait := entry.lockedUntil.Sub(now)
+			if wait < time.Second {
+				wait = time.Second
+			}
+			return false, wait
+		}
+		delete(c.entries, key)
+		return true, 0
+	}
+	if now.Sub(entry.lastFailAt) >= c.cooldown {
+		delete(c.entries, key)
+	}
+	return true, 0
+}
+
+func (c *cooldownLimiter) RecordFailure(key loginPairKey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	entry, ok := c.entries[key]
+	if !ok || (!entry.lockedUntil.IsZero() && !now.Before(entry.lockedUntil)) || now.Sub(entry.lastFailAt) >= c.cooldown {
+		c.evictIfNeeded(now)
+		entry = &cooldownEntry{}
+		c.entries[key] = entry
+	}
+	entry.failures++
+	entry.lastFailAt = now
+	if entry.failures >= c.maxFailures {
+		entry.lockedUntil = now.Add(c.cooldown)
+	}
+}
+
+func (c *cooldownLimiter) Reset(key loginPairKey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, key)
+}
+
+func (c *cooldownLimiter) evictIfNeeded(now time.Time) {
+	if len(c.entries) < c.maxKeys {
+		return
+	}
+	for k, e := range c.entries {
+		if (!e.lockedUntil.IsZero() && !now.Before(e.lockedUntil)) || (e.lockedUntil.IsZero() && now.Sub(e.lastFailAt) >= c.cooldown) {
+			delete(c.entries, k)
+		}
+	}
+	if len(c.entries) < c.maxKeys {
+		return
+	}
+	var oldestKey loginPairKey
+	var oldestTime time.Time
+	first := true
+	for k, e := range c.entries {
+		if first || e.lastFailAt.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = e.lastFailAt
+			first = false
+		}
+	}
+	if !first {
+		delete(c.entries, oldestKey)
+	}
 }
