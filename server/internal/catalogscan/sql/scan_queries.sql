@@ -27,7 +27,7 @@ SELECT EXISTS(SELECT 1 FROM catalog_scans WHERE id=?);
 SELECT s.id,(SELECT job.id FROM catalog_scans job
  WHERE job.source_id=s.id ORDER BY job.seq DESC LIMIT 1) AS latest_scan_id,
  CAST(s.status AS TEXT) AS status
-FROM catalog_source_availability s WHERE s.id>sqlc.arg(cursor) ORDER BY s.id LIMIT sqlc.arg(page_size);
+FROM catalog_source_availability s WHERE s.id<>'managed-uploads' AND s.id>sqlc.arg(cursor) ORDER BY s.id LIMIT sqlc.arg(page_size);
 
 -- name: ListSourceIdentities :many
 SELECT path,identity FROM catalog_sources;

@@ -268,3 +268,15 @@ type CatalogTrackAvailability struct {
 	DelistedAt *string `json:"delistedAt,omitempty"`
 	RestoredAt *string `json:"restoredAt,omitempty"`
 }
+
+type CatalogUploadItem struct {
+	ItemID  string  `json:"itemId"`
+	Status  string  `json:"status"`
+	TrackID *string `json:"trackId,omitempty"`
+	Code    *string `json:"code,omitempty"`
+}
+
+type CatalogUploadBatch struct {
+	BatchID string              `json:"batchId"`
+	Items   []CatalogUploadItem `json:"items"`
+}

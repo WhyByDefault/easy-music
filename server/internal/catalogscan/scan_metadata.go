@@ -143,6 +143,8 @@ func runMedia(ctx context.Context, f *os.File, tool string, max int, args ...str
 	out := &cappedOutput{max: max}
 	cmd := exec.CommandContext(ctx, tool, args...)
 	cmd.Stdin, cmd.Stdout, cmd.WaitDelay = f, out, time.Second
+	// 媒体工具只需要命令路径和固定语言环境，无需读取服务部署变量。
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C"}
 	if err := cmd.Run(); err != nil {
 		return nil, errScanAudio
 	}

@@ -756,3 +756,37 @@ export function readCatalogTrackAvailability(value: unknown): CatalogTrackAvaila
   if (!isCatalogTrackAvailability(value)) throw Error("契约不匹配")
   return value
 }
+
+export interface CatalogUploadItem {
+  itemId: string
+  status: "pending" | "created" | "duplicate" | "failed"
+  trackId?: string
+  code?: "invalid_filename" | "unsupported_format" | "item_too_large" | "invalid_audio" | "processing_timeout" | "interrupted"
+}
+export function isCatalogUploadItem(value: unknown): value is CatalogUploadItem {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.itemId === "string" && o.itemId.length >= 1 && o.itemId.length <= 64) &&
+    (typeof o.status === "string" && (o.status === "pending" || o.status === "created" || o.status === "duplicate" || o.status === "failed")) &&
+    (o.trackId === undefined || (typeof o.trackId === "string" && o.trackId.length >= 1 && o.trackId.length <= 64)) &&
+    (o.code === undefined || (typeof o.code === "string" && (o.code === "invalid_filename" || o.code === "unsupported_format" || o.code === "item_too_large" || o.code === "invalid_audio" || o.code === "processing_timeout" || o.code === "interrupted")))
+}
+export function readCatalogUploadItem(value: unknown): CatalogUploadItem {
+  if (!isCatalogUploadItem(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogUploadBatch {
+  batchId: string
+  items: CatalogUploadItem[]
+}
+export function isCatalogUploadBatch(value: unknown): value is CatalogUploadBatch {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.batchId === "string" && o.batchId.length >= 1 && o.batchId.length <= 64) &&
+    (Array.isArray(o.items) && o.items.length >= 1 && o.items.length <= 8 && o.items.every((v0: unknown) => isCatalogUploadItem(v0)))
+}
+export function readCatalogUploadBatch(value: unknown): CatalogUploadBatch {
+  if (!isCatalogUploadBatch(value)) throw Error("契约不匹配")
+  return value
+}

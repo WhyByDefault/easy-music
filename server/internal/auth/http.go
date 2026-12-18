@@ -131,6 +131,10 @@ func AuthenticatedFromContext(ctx context.Context) (*AuthenticatedSession, bool)
 // RequireAuth 包装受保护处理器：强制核验 Bearer 或 Cookie 有效会话；
 // writeOp 为真时对 Cookie 通道强制执行同源 Origin/Referer、Sec-Fetch-Site、JSON Content-Type 与会话绑定 CSRF 校验。
 func (h *HTTPHandlers) RequireAuth(writeOp bool, next http.HandlerFunc) http.HandlerFunc {
+	return h.requireAuth(writeOp, true, next)
+}
+
+func (h *HTTPHandlers) requireAuth(writeOp, jsonBody bool, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		tok, transport, err := extractAccessToken(r)
 		if err != nil {
@@ -142,7 +146,7 @@ func (h *HTTPHandlers) RequireAuth(writeOp bool, next http.HandlerFunc) http.Han
 				h.writeAuthError(w, r, err)
 				return
 			}
-			if transport == TransportCookie {
+			if jsonBody && transport == TransportCookie {
 				if err := requireJSONContentType(r); err != nil {
 					h.writeAuthError(w, r, err)
 					return
@@ -167,7 +171,16 @@ func (h *HTTPHandlers) RequireAuth(writeOp bool, next http.HandlerFunc) http.Han
 
 // RequireAdmin 包装管理员专用处理器：未认证返回 401，普通成员返回 403。
 func (h *HTTPHandlers) RequireAdmin(writeOp bool, next http.HandlerFunc) http.HandlerFunc {
-	return h.RequireAuth(writeOp, func(w http.ResponseWriter, r *http.Request) {
+	return h.requireAdmin(writeOp, true, next)
+}
+
+// RequireAdminUpload 保留同源和 CSRF 校验。上传入口负责校验 multipart 类型及正文。
+func (h *HTTPHandlers) RequireAdminUpload(next http.HandlerFunc) http.HandlerFunc {
+	return h.requireAdmin(true, false, next)
+}
+
+func (h *HTTPHandlers) requireAdmin(writeOp, jsonBody bool, next http.HandlerFunc) http.HandlerFunc {
+	return h.requireAuth(writeOp, jsonBody, func(w http.ResponseWriter, r *http.Request) {
 		authed, ok := AuthenticatedFromContext(r.Context())
 		if !ok {
 			writeProblem(w, r, http.StatusUnauthorized, CodeUnauthorized, "需要登录认证", nil)

@@ -547,3 +547,25 @@ fun readCatalogTrackAvailability(o: JSONObject) = CatalogTrackAvailability(
     if (o.has("delistedAt")) readString(o.get("delistedAt"), null, null, null, null, true) else null,
     if (o.has("restoredAt")) readString(o.get("restoredAt"), null, null, null, null, true) else null
 )
+
+data class CatalogUploadItem(
+    val itemId: String,
+    val status: String,
+    val trackId: String?,
+    val code: String?,
+)
+fun readCatalogUploadItem(o: JSONObject) = CatalogUploadItem(
+    readString(o.get("itemId"), 1, 64, null, null, false),
+    readString(o.get("status"), null, null, setOf("pending", "created", "duplicate", "failed"), null, false),
+    if (o.has("trackId")) readString(o.get("trackId"), 1, 64, null, null, false) else null,
+    if (o.has("code")) readString(o.get("code"), null, null, setOf("invalid_filename", "unsupported_format", "item_too_large", "invalid_audio", "processing_timeout", "interrupted"), null, false) else null
+)
+
+data class CatalogUploadBatch(
+    val batchId: String,
+    val items: List<CatalogUploadItem>,
+)
+fun readCatalogUploadBatch(o: JSONObject) = CatalogUploadBatch(
+    readString(o.get("batchId"), 1, 64, null, null, false),
+    readList(o.get("items"), 1, 8) { v0 -> readCatalogUploadItem(v0 as JSONObject) }
+)

@@ -35,6 +35,15 @@
 
 使用 Cookie 会话发送上述空请求体时，仍需提供 `Content-Type: application/json`、同源信息和 `X-CSRF-Token`。
 
+## 正式批量上传
+
+使用管理员 Bearer 会话，或使用带同源信息与 `X-CSRF-Token` 的管理员 Cookie 会话。先选择批次和条目标识，每个标识使用 1–64 个 ASCII 字母、数字、下划线或连字符。同一服务器上的批次标识须唯一。
+
+- `POST /v1/admin/catalog/uploads/{batchId}` 接收 `multipart/form-data`。第一部分是逗号分隔的 `itemIds` 文本，例如 `part-a,part-b`，紧随等量同序的 `files` 文件部分。每批最多 8 项，正文最多 64 MiB，单项最多 16 MiB。允许后缀 `.flac`、`.alac`、`.m4a`、`.mp3` 和 `.aac`，实际容器、编码与完整音频解码均需通过校验。单项媒体处理限时 5 秒，批次处理限时 25 秒，仍受服务端 15 秒读请求限时约束。
+- `GET /v1/admin/catalog/uploads/{batchId}` 和成功的 POST 都按首次提交顺序返回完整批次。每项的 `status` 为 `pending`、`created`、`duplicate` 或 `failed`。成功项返回曲目 `trackId`，失败项返回可机读 `code`。中断恢复后仍需提交的条目为 `failed/interrupted`。
+- 首次提交固定批次成员。重试时可只发送失败的条目和所需文件，使用原批次与条目标识。误重放成功项只取回原回执。其他批次上传正在处理或重试加入新条目标识时返回 409。整批超限返回 413，尚未通过完整表单校验的请求不会发布曲目。
+- 曲库按主音频指纹复用曲目 ID。已有扫描来源副本的曲目可新增一份受管副本，同一指纹最多一份受管副本。管理员副本响应使用源标识 `managed-uploads`。上传和重试不会解除手工下架。
+
 ## 正式原音读取
 
 `GET /v1/audio/{id}` 和 `HEAD /v1/audio/{id}` 使用正式共享曲目 ID，并接受成员 Bearer 会话或同源 Cookie 会话。管理员试听使用同一路径。`GET /v1/info` 的 `audio: true` 表示该接口已启用。
