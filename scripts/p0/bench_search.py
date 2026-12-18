@@ -12,6 +12,48 @@ from test_drivers import tracks
 from test_search import CASES, fixtures, search
 
 
+# 查询词、两半短语并集大小、过滤后总数、首页有序 ID。
+FUZZY = [
+    ("moonligt", 1, 1, [7]),
+    ("冬夜不存在", 99991, 0, []),
+    ("song", 99994, 99991, list(range(10, 30))),
+]
+
+
+def fuzzy_load(server, conn, word, candidates, total, ids):
+    # 在固定索引上通过普通检索的总数测量并集，排除探测请求的耗时。
+    mid = len(word) // 2
+    left, right = word[:mid], word[mid:]
+
+    def count(term):
+        return search(server, term, limit=1, connection=conn)["total"]
+
+    actual = count(left) + count(right) - count(left + " " + right)
+    if actual != candidates:
+        raise AssertionError((word, actual, candidates))
+    elapsed = []
+    errors = 0
+    for i in range(110):
+        start = time.monotonic_ns()
+        try:
+            result = search(server, word, fuzzy=1, limit=20, connection=conn)
+            ms = (time.monotonic_ns() - start) / 1e6
+            if result["total"] != total or [x["id"] for x in result["items"]] != ids:
+                raise AssertionError("近似检索总数或排序错误")
+        except (OSError, http.client.HTTPException, AssertionError, ValueError):
+            if i < 10:
+                raise
+            conn.close()
+            errors += 1
+            continue
+        if i >= 10:
+            elapsed.append(ms)
+    print(json.dumps(dict(fuzzy=word, candidates=actual, total=total, ordered=len(elapsed),
+                          n=100, errors=errors, p95=None if errors else sorted(elapsed)[94]),
+                     ensure_ascii=False))
+    return errors
+
+
 def usage(root):
     return sum(p.stat().st_size for p in Path(root).glob("p0.db*"))
 
@@ -86,6 +128,8 @@ def run():
                 print(json.dumps(dict(kind=kind, n=100, hits=hits, expected=100*len(ids),
                                       extra=extra, ordered=ordered, errors=errors, p95=p95),
                                  ensure_ascii=False))
+            for case in FUZZY:
+                failures += fuzzy_load(server, conn, *case)
         start = time.monotonic_ns()
         server.call("PUT", "search/documents", [dict(docs[1], artists=["山南"], lyrics="落霞漫天")])
         elapsed = (time.monotonic_ns() - start) / 1e6
