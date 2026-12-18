@@ -79,7 +79,7 @@ class Bootstrap(unittest.TestCase):
             for reason, args in [
                 ("原音样本", []),
                 ("FFmpeg", ["-source", source, "-jobs", "1", "-ffmpeg", missing]),
-                ("音频工具", ["-source", source, "-jobs", "1", "-ffmpeg", BINARY, "-ffprobe", missing]),
+                ("音频工具 ffprobe", ["-source", source, "-jobs", "1", "-ffmpeg", BINARY, "-ffprobe", missing]),
             ]:
                 with self.subTest(reason=reason), tempfile.TemporaryDirectory(dir=root) as data:
                     self.fails(root, reason, "-data", data, "-store", "new", "-sample", *args)

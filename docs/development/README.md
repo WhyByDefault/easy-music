@@ -27,7 +27,8 @@
 | V07 转码 | [媒体回归](../../scripts/media/test_transcode.py)及三轮独立冷缓存实测，见下表 | 通过 |
 | V08 交接 | [真实交接](../../scripts/relay/real.py)和[模拟故障](../../scripts/media/test_import.py)分别通过 | 通过 |
 | V09 契约 | [兼容性负例](../../scripts/contract/test_compatibility.py)、[工具检查](../../scripts/contract/test_tools.py)、[两端样例](../../scripts/contract/smoke.py)通过 | 通过 |
-| V10–V12 | 交付形态、持续负载与驱动决策仍按后续任务执行 | 未验证 |
+| V10 | [双架构打包与试听](package.md) | 见专项记录 |
+| V11–V12 | 持续负载与驱动决策仍按后续任务执行 | 未验证 |
 
 真实旧库、NAS、Android 真机和本次改动的远程 CI 未验证。商业音源不适用，本阶段只使用合成插件。P0-12 还需评审空挂载与真实空来源的区分、坏歌词降级、检索成本、歌单过滤后分页、曲库与导入任务及历史的职责划分、跨模块只读投影和事务协调、生成模型归属及生产诊断。
 

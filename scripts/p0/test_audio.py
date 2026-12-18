@@ -66,6 +66,17 @@ class Audio(unittest.TestCase):
         self.server.__enter__()
         self.addCleanup(self.server.__exit__)
 
+    def test_preview(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/")
+        with conn.getresponse() as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.headers.get_content_type(), "text/html")
+            page = response.read().decode()
+            self.assertIn("原音", page)
+            self.assertIn("<audio", page)
+
     def check_pcm(self, data):
         with wave.open(io.BytesIO(data)) as audio:
             self.assertEqual(audio.getparams()[:5], (2, 2, 48000, 1440000, "NONE"))

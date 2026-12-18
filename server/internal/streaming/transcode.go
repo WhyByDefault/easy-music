@@ -206,6 +206,9 @@ func Register(mux *http.ServeMux, dir string, o Options) (func(), error) {
 		if _, err = exec.LookPath(o.FFmpeg); o.Jobs > 0 && err != nil {
 			return nil, errors.New("FFmpeg 不可用")
 		}
+		if _, err = exec.LookPath(o.Probe); err != nil {
+			return nil, errors.New("音频工具 ffprobe 不可用")
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		info, err := o.inspect(ctx, s.path)

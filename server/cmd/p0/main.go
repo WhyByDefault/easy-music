@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,9 @@ import (
 	"github.com/yongchangsong/easy-music/server/internal/importer"
 	"github.com/yongchangsong/easy-music/server/internal/streaming"
 )
+
+//go:embed preview.html
+var preview []byte
 
 func main() {
 	if err := run(); err != nil {
@@ -56,6 +60,11 @@ func run() error {
 			return err
 		}
 		defer shutdown()
+		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+			httpapi.Begin(w)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Write(preview)
+		})
 	}
 	if !writable(c.data) {
 		return errors.New("-data 目录不存在或不可写")
