@@ -26,7 +26,7 @@ func main() {
 		Stdout:     os.Stdout,
 		Stderr:     os.Stderr,
 		Version:    version,
-		Migrations: append(auth.Migrations(), catalogscan.ScanMigration(), catalogscan.AvailabilityMigration()),
+		Migrations: append(auth.Migrations(), catalogscan.ScanMigration(), catalogscan.AvailabilityMigration(), catalogscan.MemberCatalogMigration()),
 		Setup: func(ctx context.Context, cfg *platform.Config, store *platform.Store, logger *platform.Logger) (func(mux *http.ServeMux), func(), error) {
 			authSvc, err := auth.NewService(ctx, auth.ServiceOptions{
 				Store:              store,
@@ -56,9 +56,11 @@ func main() {
 			if err != nil {
 				return nil, nil, err
 			}
+			memberCatalog := catalogscan.NewMemberCatalog(store)
 			return func(mux *http.ServeMux) {
 				authHTTP.Register(mux)
 				scanner.Register(mux, authHTTP.RequireAdmin)
+				memberCatalog.Register(mux, authHTTP.RequireAuth, authHTTP.RequireAdmin)
 			}, stopScan, nil
 		},
 	})

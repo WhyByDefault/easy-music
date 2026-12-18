@@ -35,6 +35,17 @@
 
 使用 Cookie 会话发送上述空请求体时，仍需提供 `Content-Type: application/json`、同源信息和 `X-CSRF-Token`。
 
+## 成员浏览与检索
+
+[使用说明](../../docs/guides/browse-search.zh-CN.md) · [OpenAPI v1](v1.json)
+
+- `GET /v1/catalog/tracks` 支持 `artistId`、`albumId`、`genreId`、`folderId`，多个筛选取交集。一般按小写曲目名及曲目 ID 排列。指定专辑时按碟号、曲号及曲目 ID 排列，未知序号置后。详情 `GET /v1/catalog/tracks/{trackId}` 返回逐字段来源、歌词和封面 ID。所有关联来源暂不可用时状态为 `unavailable`，其他可见曲目为 `active`。手工下架或无关联副本返回 404。
+- `GET /v1/catalog/artists`、`/albums`、`/genres`、`/folders` 按小写名称和稳定分组 ID 排列。附 `/{groupId}` 读取详情。专辑由专辑名和专辑艺人集合确定。文件夹返回来源别名、相对层级和父分组 ID，根分组的 `relativePath` 为空串。文件夹列表可用 `parentId` 浏览下一级。文件夹曲目筛选包含其后代目录。各分组的 `trackCount` 按可见曲目去重。
+- `GET /v1/catalog/covers/{coverId}` 需存在对封面有引用的可见曲目。浏览和封面从已提交的曲库投影读取。查询不会逐条核验物理文件。
+- `GET /v1/catalog/search?q=...` 支持最多 100 字符和 8 个词。传 `fuzzy=1` 可追加至多一次字符编辑的近似命中，词数限 1、最少 4 字符。模糊只核验至多 512 个候选，超出时返回 `truncated: true`。索引查询超 250 ms 返回 503 `search_timeout`。全文页省略精确结果总数。结果按歌名精确、字段精确、歌名前缀、字段前缀、其他直接匹配、模糊匹配的顺序排列，同级按曲目 ID。服务无需保存查询历史。
+- 列表默认 20 条，最多 100 条。游标绑定成员、接口、查询、筛选、隐含排序和页大小。非法或跨作用域游标返回 400 `invalid_request`。游标对应的投影失效时返回 400 `stale_cursor`。服务重启后应从第一页重新查询。末页省略 `nextCursor`。
+- `POST /v1/admin/catalog/search/rebuild` 用空请求体发起重建。管理员会话校验沿用曲库写入规则，重复进行中的请求返回 409 `search_rebuild_busy`。重建按短事务更新，客户端断开或服务重启后待处理项可继续同步。执行中的扫描可继续提交。响应中的 `indexed` 统计该次请求亲自处理的投影项。
+
 ## P0 本机实验契约 v1
 
 仅监听 IPv4 回环地址。无生产账号或真实数据。GET `/v1/health` 每次检查数据目录能否创建并移除临时探针，禁止缓存，成功返回 200 和 `{"ready":true}`。失去可写性返回 503 和 `{"ready":false,"status":503,"code":"not_ready","detail":"数据目录不可写","requestId":"…"}`，恢复可写后自动恢复。响应头 `X-Request-Id` 标识本次请求。配置或初始探针失败时退出，不对外监听。

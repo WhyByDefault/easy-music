@@ -268,3 +268,42 @@ type CatalogTrackAvailability struct {
 	DelistedAt *string `json:"delistedAt,omitempty"`
 	RestoredAt *string `json:"restoredAt,omitempty"`
 }
+
+type MemberTrack struct {
+	ID       string          `json:"id"`
+	Copies   int64           `json:"copies"`
+	Status   string          `json:"status"`
+	Metadata CatalogMetadata `json:"metadata"`
+}
+
+type MemberTrackPage struct {
+	Items      []MemberTrack `json:"items"`
+	NextCursor *string       `json:"nextCursor,omitempty"`
+	Total      int64         `json:"total"`
+}
+
+type MemberCatalogGroup struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	TrackCount   int64    `json:"trackCount"`
+	AlbumArtists []string `json:"albumArtists,omitempty"`
+	SourceAlias  *string  `json:"sourceAlias,omitempty"`
+	RelativePath *string  `json:"relativePath,omitempty"`
+	ParentID     *string  `json:"parentId,omitempty"`
+}
+
+type MemberCatalogGroupPage struct {
+	Items      []MemberCatalogGroup `json:"items"`
+	NextCursor *string              `json:"nextCursor,omitempty"`
+	Total      int64                `json:"total"`
+}
+
+type MemberSearchPage struct {
+	Items      []MemberTrack `json:"items"`
+	NextCursor *string       `json:"nextCursor,omitempty"`
+	Truncated  bool          `json:"truncated"`
+}
+
+type MemberSearchRebuild struct {
+	Indexed int64 `json:"indexed"`
+}

@@ -133,6 +133,10 @@ GORACE=halt_on_error=1 EASYMUSIC_BINARY=server/bin/easymusic-member-race GOMAXPR
 | 数据库升级与回退 | macOS arm64，隔离 v2 SQLite 库 | 迁移至 v3 后保留持久化设置，以升级前快照回读 v2 设置 | 通过 |
 | 实际部署 | 真实 NAS、现有生产数据库、组合负载、远程 CI | 使用隔离目录模拟挂载故障。真实 NAS 的内核 I/O 阻塞与整馆发布写入等待留待部署和 V23 验证 | 未验证 |
 
+## P1-08 · 曲库浏览与检索
+
+[契约、注音来源、合成媒体回归和性能复现](member-search.md)覆盖 V11、V12。
+
 ## P0 历史记录 · 2026-12-18 本地复验
 
 以下为 [P0 技术验证](../specs/p0.md)的复验记录与复现步骤，场景编号仅在 P0 内有效。阶段结论见 [P0-12 结项复核](p0-decision.md)。

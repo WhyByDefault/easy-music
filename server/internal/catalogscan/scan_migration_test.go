@@ -109,3 +109,71 @@ func TestAvailabilityMigrationPreservesV3TrackAndSnapshot(t *testing.T) {
 		}
 	}
 }
+
+func TestMemberCatalogMigrationKeepsOriginalMetadataAndSnapshot(t *testing.T) {
+	ctx := context.Background()
+	opts := platform.StoreOptions{
+		Path:       filepath.Join(t.TempDir(), "easymusic.db"),
+		Migrations: append(auth.Migrations(), catalogscan.ScanMigration(), catalogscan.AvailabilityMigration()),
+	}
+	prior, err := platform.OpenStore(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const metadata = `{"title":{"source":"embedded","value":"迁移曲目"}}`
+	writeErr := prior.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO catalog_tracks(id) VALUES('existing-track');
+			INSERT INTO catalog_sources(id,path,identity,probe,probe_digest) VALUES('source','synthetic','identity','','');
+			INSERT INTO catalog_copies(source_id,path,file_key,digest,track_id,embedded,metadata)
+				VALUES('source','fixture.flac','fixture-key','fixture-digest','existing-track',?1,?1);
+			INSERT INTO catalog_track_overrides(track_id,delisted,delisted_at) VALUES('existing-track',1,'2026-01-01T00:00:00Z')`, metadata)
+		return err
+	})
+	closeErr := prior.Close(ctx)
+	if writeErr != nil || closeErr != nil {
+		t.Fatalf("准备正式曲库失败，写入 = %v，关闭 = %v", writeErr, closeErr)
+	}
+
+	// 读模型升级前创建平台快照。直接下行 SQL 也应保留相同源数据。
+	migration := catalogscan.MemberCatalogMigration()
+	up := opts
+	up.Migrations = append(opts.Migrations, migration)
+	current, err := platform.OpenStore(ctx, up)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = current.Close(ctx) })
+	if current.LastPreUpgradeSnapshot() == "" || current.SchemaVersion() != migration.Version {
+		t.Fatal("浏览投影升级版本或升级前快照缺失")
+	}
+	if err := current.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, migration.DownSQL)
+		return err
+	}); err != nil {
+		t.Fatalf("下行 SQL 失败，错误 = %v", err)
+	}
+	opts.Path = current.LastPreUpgradeSnapshot()
+	snapshot, err := platform.OpenStore(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = snapshot.Close(ctx) })
+	for _, store := range []*platform.Store{current, snapshot} {
+		err := store.ReadTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var id, got string
+			var hidden int
+			if err := tx.QueryRowContext(ctx, `SELECT t.id,c.metadata,o.delisted FROM catalog_tracks t
+					JOIN catalog_copies c ON c.track_id=t.id
+					JOIN catalog_track_overrides o ON o.track_id=t.id`).Scan(&id, &got, &hidden); err != nil {
+				return err
+			}
+			if id != "existing-track" || got != metadata || hidden != 1 {
+				t.Errorf("版本 %d 的曲目身份、元数据或下架状态变化", store.SchemaVersion())
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
