@@ -1,6 +1,6 @@
 # ADR 0002 · SQLite WAL、显式 SQL 和驱动对照
 
-**状态**　已采纳设计，实施和验证另行记录。参见[立项索引](../product/decisions.md) Q8、Q58–Q60、Q71。
+**状态**　已采纳设计，正式驱动选型已由 [ADR 0008](0008-sqlite-driver.md) 确定为纯 Go 驱动 `modernc.org/sqlite`。参见[立项索引](../product/decisions.md) Q8、Q58–Q60、Q71。
 
 ## 背景
 

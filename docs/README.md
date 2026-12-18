@@ -1,6 +1,6 @@
 # EasyMusic 项目手册
 
-**当前进度** P0 进行中，已提供[本机验证入口](development/README.md)。首次接手可从下面三个问题开始。
+**当前进度** P0 技术验证已完成复核，通过 [ADR 0008](adr/0008-sqlite-driver.md) 选定纯 Go SQLite 驱动，[P0-12 结论](development/p0-decision.md)裁决**有条件进入 P1**（未达标分页与多档环境缺口带入 P1/P3 补验，本机入口见[工程入口](development/README.md)）。首次接手可从下面三个问题开始。
 
 | 想解决的问题 | 先读 | 接下来 |
 | --- | --- | --- |
