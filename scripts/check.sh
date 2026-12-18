@@ -3,6 +3,8 @@ set -eu
 
 cd "$(dirname "$0")/.."
 python3 scripts/check_docs.py
+python3 scripts/contract/generate.py
+python3 -m unittest discover -s scripts/contract -v
 (
     cd server
     go vet ./...

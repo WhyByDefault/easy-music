@@ -1,0 +1,41 @@
+{
+  "openapi": "3.1.0",
+  "info": {"title": "EasyMusic P0", "version": "1.0.0"},
+  "paths": {
+    "/v1/info": {
+      "get": {
+        "operationId": "serviceInfo",
+        "description": "公开服务说明。能力缺失按关闭处理。版本可显示，错误仅显示 detail。",
+        "responses": {
+          "200": {"description":"可用", "content":{"application/json":{"schema":{"$ref":"#/components/schemas/ServiceInfo"}}}},
+          "503": {"description":"暂不可用", "content":{"application/json":{"schema":{"$ref":"#/components/schemas/Problem"}}}}
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ServiceInfo": {
+        "type": "object",
+        "required": ["apiVersion", "version", "audio"],
+        "properties": {
+          "apiVersion": {"type":"string"},
+          "version": {"type":"string"},
+          "audio": {"type":"boolean","description":"是否开启合成原音实验"},
+          "transcode": {"type":"boolean","description":"音频实验是否配置转码任务"},
+          "relay": {"type":"boolean","description":"是否配置隔离导入端口，不表示上游健康"}
+        }
+      },
+      "Problem": {
+        "type":"object",
+        "required":["status","code","detail","requestId"],
+        "properties":{
+          "status":{"type":"integer"},
+          "code":{"type":"string"},
+          "detail":{"type":"string","description":"允许原样展示的提示"},
+          "requestId":{"type":"string"}
+        }
+      }
+    }
+  }
+}

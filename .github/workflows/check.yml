@@ -19,6 +19,13 @@ jobs:
           persist-credentials: false
       - name: 校验文档、构建并实测本机服务
         run: ./scripts/check.sh
+      - name: 运行 TypeScript 契约样例
+        run: |
+          for bin in "$RUNNER_TOOL_CACHE"/node/22.*/x64/bin; do
+            if [ -x "$bin/node" ]; then export PATH="$bin:$PATH"; fi
+          done
+          node --version
+          PYTHONPATH=scripts/p0 python3 scripts/contract/smoke.py
       - name: 准备音频实验工具
         run: |
           sudo apt-get update

@@ -99,3 +99,30 @@ V06 的 30 秒 WAV 与三档 AAC 全部解码，时长偏差在 0.1 秒内。低
 
 - 真实联调通过。Linux arm64 服务与 amd64 模拟运行的 AudioRelay b7657b5 共用隔离网络。使用[合成插件](../../scripts/relay/synthetic.py)，不接第三方源。准备本地含 Python 3 和 FFmpeg 7.1.6 的实验镜像，构建 Linux 服务后执行 `LAB_IMAGE=easy-p0-lab:local P0_BINARY=server/bin/p0 RELAY_IMAGE=ghcr.io/yongchangsong/audiorelay@sha256:11034e0ff70943cfc9766f60f437292bc5ba9fd40191076e68e3c88d0e773b58 ./scripts/relay/check.sh`。镜像须已在本地。两种角色、搜索、清单解析、异步任务、HTTP WAV 和有无 LRC、重启关闭扩展后的文本匹配及歌单顺序通过。
 - 模拟故障通过。沿用 V05 测试命令，[回归](../../scripts/media/test_import.py)覆盖候选过期、文件截断、服务重启后复用任务、重复追加和下架保护。未验证外部商业音源、跨主机网络及生产账号。
+
+## V09 · 服务能力契约
+
+以 [v1.json](../../api/openapi/v1.json) 为唯一生成输入。仓内 [Python 生成器](../../scripts/contract/generate.py)仅处理本接口的扁平对象和字符串、整数、布尔字段。[Go](../../server/cmd/p0/wire.go)、[TypeScript](../../admin/contract/wire.ts) 和 [Kotlin](../../android/contract/Wire.kt) 传输类型及客户端读取函数随代码提交，禁止手改。服务端的能力计算、客户端降级、错误提示和各端领域模型保持手写。
+
+从仓库根目录运行。仅修改契约后需要第一行。生成与检查均先核对 v1 历史字段和必填性。新增字段只能可选。破坏性改动应另立版本，不能重写旧版本基线来放行。
+
+```sh
+python3 scripts/contract/generate.py --write
+python3 scripts/contract/generate.py
+./scripts/check.sh
+```
+
+检查入口会比较生成物，在隔离副本中删除必填字段、更改类型、新增可选字段、制造生成物漂移，再构建并实测 Go 服务。CI 另跑 [TypeScript 样例](../../admin/contract/sample.ts)。本机使用 Node.js 22.23.4 的内置 TypeScript 支持和 fetch，类型检查另用已有的 TypeScript 5.9.3。
+
+```sh
+tsc --strict --target es2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --noEmit admin/contract/*.ts
+PYTHONPATH=scripts/p0 python3 scripts/contract/smoke.py
+```
+
+同时验证 [Kotlin 样例](../../android/contract/Sample.kt)时，启动本机 Android 模拟器，设置 ANDROID_HOME 指向 SDK、KOTLIN_LIB 指向已有 Gradle 8.11.1 发行包的 lib 目录（含 Kotlin 2.0.20 编译器和标准库）。将 JDK 21、SDK platform-tools 及 build-tools/35.0.1 加入 PATH，安装环境须已有 platforms/android-35。以下序列号替换为 `adb devices` 中的目标模拟器。
+
+```sh
+PYTHONPATH=scripts/p0 python3 scripts/contract/smoke.py --android emulator-5584
+```
+
+实测 macOS arm64、Python 3.15.2、Go 1.26.12、OpenJDK 21.0.13.1、D8 8.6.2-dev、ADB 37.0.3 和 Android 15（API 35）模拟器。脚本编译临时 DEX，通过 dalvikvm 和 Android 自带的 org.json 从 10.0.2.2 访问宿主机回环端口，结束后清理设备上的样例。两端依次核对默认缺省值、增加未知字段的响应、503 not_ready、恢复、原音开启和导入开启。新增字段用真实成功结果扩展后经 HTTP 回放，其他响应直接来自同一个 Go 实例。输出顺序为 API 版本、程序版本、原音、转码、导入，失败时输出状态和业务码。未覆盖浏览器页面、真机或完整应用。

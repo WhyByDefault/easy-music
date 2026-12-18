@@ -100,18 +100,15 @@ func run() error {
 		return errors.New("-data 目录不存在或不可写")
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
-		id := rand.Text()
-		w.Header().Set("X-Request-Id", id)
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", "application/json")
-		if !writable(*data) {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			json.NewEncoder(w).Encode(map[string]any{"ready": false, "status": 503, "code": "not_ready", "detail": "数据目录不可写", "requestId": id})
-			return
-		}
-		json.NewEncoder(w).Encode(map[string]bool{"ready": true})
-	})
+	info := ServiceInfo{APIVersion: "v1", Version: "p0", Audio: *sample}
+	if *sample {
+		info.Transcode = new(audio.Jobs > 0)
+	}
+	if *store != "" {
+		info.Relay = new(*relay != 0)
+	}
+	mux.HandleFunc("GET /v1/info", statusHandler(*data, info, false))
+	mux.HandleFunc("GET /v1/health", statusHandler(*data, map[string]bool{"ready": true}, true))
 	if *relay < 0 || *relay > 65535 || *relay != 0 && *store == "" {
 		return errors.New("请检查 -relay-port 和 -store")
 	}
@@ -153,5 +150,30 @@ func run() error {
 			return errors.New("服务退出超时")
 		}
 		return nil
+	}
+}
+
+// 两个公开端点共用就绪探针。健康检查额外保留原有的 ready 字段。
+func statusHandler(data string, result any, health bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := rand.Text()
+		w.Header().Set("X-Request-Id", id)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		out := json.NewEncoder(w)
+		if writable(data) {
+			out.Encode(result)
+			return
+		}
+		problem := Problem{Status: http.StatusServiceUnavailable, Code: "not_ready", Detail: "数据目录不可写", RequestID: id}
+		w.WriteHeader(problem.Status)
+		if health {
+			out.Encode(struct {
+				Problem
+				Ready bool `json:"ready"`
+			}{Problem: problem})
+			return
+		}
+		out.Encode(problem)
 	}
 }

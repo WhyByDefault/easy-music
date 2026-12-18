@@ -60,6 +60,7 @@ exec ffmpeg "$@"
 
     def test_profiles(self):
         with self.start() as self.server:
+            self.assertIs(self.server.call("GET", "info")["transcode"], True)
             self.probe(self.play("original"), None)
             for q in (64, 128, 256):
                 self.probe(self.play(q), q)

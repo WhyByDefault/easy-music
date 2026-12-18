@@ -35,3 +35,13 @@
 ### V08 单曲与实验歌单
 
 -store 模式下 demo、peer 各有一张私有实验歌单。/v1/imports 下 POST preview 传 titles（1–50 个合成标题）或 input（测试解析器输入），返回 items 的 title、matched。POST search 传 title，search 和 add 可传上游页码 page（默认 1，最大 100，每页最多 100 个候选），返回精确匹配候选的 title 和 key。POST add 传 title，可带 key 确认外部候选，可设 append 为 true 追加该项。无 key 时仅匹配本地。外部任务按成员、测试标题和候选键记录，重试复用上游任务，成功后返回 id、title、member 和 lyrics。GET playlist 按追加顺序返回本人 items，分页沿用 tracks。未启用扩展的外部请求 409，候选失效或歧义 409，手工下架 410，交接失败 502。原始候选句柄、路径及凭据不返回。
+
+### V09 服务说明
+
+[OpenAPI 3.1.0 契约](v1.json)覆盖匿名 GET `/v1/info`。与健康检查共用可写探针、追踪头和禁止缓存策略。客户端可展示 API 版本 `apiVersion` 与程序版本 `version`，根据开关显示对应入口。开关只反映配置，访问具体资源仍需通过身份与权限校验。
+
+- 默认返回 200 和 `{"apiVersion":"v1","version":"p0","audio":false}`。开启 `-sample` 后 `audio` 为真并返回 `transcode`，其值取决于 `-jobs` 是否为正。开启 `-store` 后返回 `relay`，其值取决于是否配置 `-relay-port`，不探测上游。
+- 缺失可选开关视为关闭，忽略未知字段。必需字段缺失或类型不符时应拒绝响应。
+- 目录失去可写性返回 503 和 `{"status":503,"code":"not_ready","detail":"数据目录不可写","requestId":"…"}`。仅 `detail` 可直接作为用户提示。程序按状态和业务码处理错误，诊断时核对 `requestId` 与响应头 `X-Request-Id`。
+
+[生成、兼容性检查与两端样例](../../docs/development/README.md#v09--服务能力契约)可独立于完整应用运行。
