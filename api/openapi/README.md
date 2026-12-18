@@ -31,3 +31,7 @@
 ### V07 合成音质实验
 
 沿用 V06 身份、范围和下架规则。GET /v1/audio/1 可选 quality=original（默认）、64、128、256，其他值 400。响应 X-Quality 为实际档位，AAC 使用 audio/mp4。兼容且低于目标的 AAC 原音直接交付。未开启转码时需转码的请求返回 409 transcode_disabled，生成失败 503 transcode_failed。DELETE /v1/audio-cache 仅 demo 可用，成功 204，清空后在读请求可继续，先前在途产物不再入缓存。
+
+### V08 单曲与实验歌单
+
+-store 模式下 demo、peer 各有一张私有实验歌单。/v1/imports 下 POST preview 传 titles（1–50 个合成标题）或 input（测试解析器输入），返回 items 的 title、matched。POST search 传 title，返回精确匹配候选的 title 和 key。POST add 传 title，可带 key 确认外部候选，可设 append 为 true 追加该项。无 key 时仅匹配本地。外部任务按成员及唯一测试标题记录，重试复用上游任务，成功后返回 id、title、member 和 lyrics。GET playlist 按追加顺序返回本人 items，分页沿用 tracks。未启用扩展的外部请求 409，候选失效或歧义 409，手工下架 410，交接失败 502。原始候选句柄、路径及凭据不返回。

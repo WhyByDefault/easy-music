@@ -53,7 +53,7 @@ func (fn endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var result any
 	var err error
 	member := r.Header.Get("X-P0-Member")
-	peerAllowed := r.Pattern == "GET /v1/search" || r.Pattern == "GET /v1/events" || r.Pattern == "POST /v1/events" || r.Pattern == "GET /v1/tracks"
+	peerAllowed := strings.HasPrefix(r.Pattern, "POST /v1/imports/") || r.Pattern == "GET /v1/imports/playlist" || r.Pattern == "GET /v1/search" || r.Pattern == "GET /v1/events" || r.Pattern == "POST /v1/events" || r.Pattern == "GET /v1/tracks"
 	if member != "demo" && !(member == "peer" && peerAllowed) {
 		err = problem{401, "unauthorized", "需要实验成员身份"}
 	} else {
@@ -71,8 +71,9 @@ func (fn endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(result)
 }
 
-func Register(mux *http.ServeMux, db *sql.DB, dir, legacyDir string) {
+func Register(mux *http.ServeMux, db *sql.DB, dir, legacyDir string, relayPort int) {
 	a := api{db, filepath.Join(dir, "snapshot.db"), make(chan struct{}, 1), new(atomic.Int64)}
+	a.registerImports(mux, dir, relayPort)
 	if legacyDir != "" {
 		a.registerLegacy(mux, legacyDir)
 	}

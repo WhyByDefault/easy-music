@@ -187,7 +187,7 @@ func (l *legacy) list(r *http.Request) (any, error) {
 	}
 	rows, err := l.db.QueryContext(r.Context(), `SELECT id,count(path),coalesce(max(CASE WHEN seen THEN lyrics END),''),
  CASE WHEN manual THEN 'manual' WHEN count(path)=0 THEN 'missing' ELSE 'active' END
- FROM media LEFT JOIN locations ON id=track GROUP BY id ORDER BY id LIMIT ? OFFSET ?`, limit, offset)
+ FROM media LEFT JOIN (SELECT track,path,lyrics,seen FROM locations UNION ALL SELECT track,'import',lyrics,1 FROM imported) ON id=track GROUP BY id ORDER BY id LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return nil, err
 	}

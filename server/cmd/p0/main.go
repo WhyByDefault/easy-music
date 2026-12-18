@@ -61,6 +61,7 @@ func run() error {
 	flags.SetOutput(io.Discard)
 	data := flags.String("data", "", "隔离数据目录")
 	store := flags.String("store", "", "实验库 new 或 open")
+	relay := flags.Int("relay-port", 0, "隔离 AudioRelay 回环端口")
 	legacy := flags.String("legacy", "", "模拟只读旧目录")
 	sample := flags.Bool("sample", false, "启用合成原音实验")
 	var audio streaming.Options
@@ -111,6 +112,9 @@ func run() error {
 		}
 		json.NewEncoder(w).Encode(map[string]bool{"ready": true})
 	})
+	if *relay < 0 || *relay > 65535 || *relay != 0 && *store == "" {
+		return errors.New("请检查 -relay-port 和 -store")
+	}
 	if *legacy != "" && *store == "" {
 		return errors.New("-legacy 需要实验库")
 	}
@@ -120,7 +124,7 @@ func run() error {
 			return errors.New("实验库启动失败，请检查 -store、文件及版本")
 		}
 		defer db.Close()
-		catalog.Register(mux, db, *data, *legacy)
+		catalog.Register(mux, db, *data, *legacy, *relay)
 	}
 	if *sample {
 		shutdown, err := streaming.Register(mux, *data, audio)

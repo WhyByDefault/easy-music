@@ -77,7 +77,7 @@ port=50885 ready_ms=5.632
 
 ## V05 · 模拟旧目录
 
-[接口](../../api/openapi/README.md)和[回归](../../scripts/media/test_scan.py)仅供临时单来源。当前新建 v4 实验库，旧实验库不执行迁移。构建后在 PATH 提供 FFmpeg，运行 `PYTHONPATH=scripts/p0 python3 -m unittest discover -s scripts/media -v`。本组在 Linux arm64、Go 1.26.12、FFmpeg 7.1.6 上实测。3 份单声道 1 秒样本（两份 FLAC、一份 MP3）得到两个身份，首次解析 3 次，无变更增量 0 次。增量仍读文件摘要和同名 LRC。预览失败不发确认凭据，断挂、空目录、坏文件和取消均保留上次结果。每轮核对相对路径与 SHA-256。未验证真实旧库、网络挂载及大型目录，单请求限时 10 秒。
+[接口](../../api/openapi/README.md)和[回归](../../scripts/media/test_scan.py)仅供临时单来源。当时新建 v4 实验库，旧实验库不执行迁移。构建后在 PATH 提供 FFmpeg，运行 `PYTHONPATH=scripts/p0 python3 -m unittest discover -s scripts/media -v`。本组在 Linux arm64、Go 1.26.12、FFmpeg 7.1.6 上实测。3 份单声道 1 秒样本（两份 FLAC、一份 MP3）得到两个身份，首次解析 3 次，无变更增量 0 次。增量仍读文件摘要和同名 LRC。预览失败不发确认凭据，断挂、空目录、坏文件和取消均保留上次结果。每轮核对相对路径与 SHA-256。未验证真实旧库、网络挂载及大型目录，单请求限时 10 秒。
 
 ## V07 · 同档复用
 
@@ -92,3 +92,10 @@ V06 的 30 秒 WAV 与三档 AAC 全部解码，时长偏差在 0.1 秒内。低
 | 8840 | 55108 | 599.56、599.37、599.54、599.77、599.96 |
 
 上表为 6b4cb94 初版，复测用 `GOMAXPROCS=2 GOMEMLIMIT=512MiB PYTHONPATH=scripts/p0:scripts/media python3 -m unittest test_transcode.Transcode.test_sharing`。审查后增加六路全部成功、截断文件重试、等待期间下架及普通 M4A 降档。校验增加整段包数核对，冷启动耗时应重新测量。
+
+## V08 · 外部导入
+
+当前新建 v5 隔离库，不升级旧实验数据。默认关闭，`-relay-port` 仅限同一回环内的隔离服务。凭据通过 AUDIORELAY_API_KEY 注入。每次选一项，按成员、标题和候选键记录任务，按指纹去重，每位成员一张实验歌单。仅精确匹配合成标题，音频上限 16 MiB、UTF-8 歌词上限 64 KiB。失败后以原选择重试，过期需重选。
+
+- 真实联调通过。Linux arm64 服务与 amd64 模拟运行的 AudioRelay b7657b5 共用隔离网络。使用[合成插件](../../scripts/relay/synthetic.py)，不接第三方源。准备本地含 Python 3 和 FFmpeg 7.1.6 的实验镜像，构建 Linux 服务后执行 `LAB_IMAGE=easy-p0-lab:local P0_BINARY=server/bin/p0 RELAY_IMAGE=ghcr.io/yongchangsong/audiorelay@sha256:11034e0ff70943cfc9766f60f437292bc5ba9fd40191076e68e3c88d0e773b58 ./scripts/relay/check.sh`。镜像须已在本地。两种角色、搜索、清单解析、异步任务、HTTP WAV 和有无 LRC、重启关闭扩展后的文本匹配及歌单顺序通过。
+- 模拟故障通过。沿用 V05 测试命令，[回归](../../scripts/media/test_import.py)覆盖候选过期、文件截断、服务重启后复用任务、重复追加和下架保护。未验证外部商业音源、跨主机网络及生产账号。
