@@ -254,28 +254,31 @@ func (u *Uploads) stageFile(ctx context.Context, root *os.Root, item queries.Cat
 func (u *Uploads) accept(ctx context.Context, root *os.Root, source scanSource, object queries.CatalogUploadItem, name string, media scanMedia) error {
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	fail := func(code string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if bounded.Err() != nil {
+			code = "processing_timeout"
+		}
+		return u.markFailed(ctx, root, object, code)
+	}
 
 	path := uploadStagePath(object)
 	file, before, err := openRegular(root, path)
 	if err != nil {
-		return err
+		return fail("item_unavailable")
 	}
 	defer file.Close()
 	hash := sha256.New()
 	_, err = io.Copy(hash, scanReader{bounded, file})
-	if err != nil {
-		return err
+	if err != nil || bounded.Err() != nil {
+		return fail("item_unavailable")
 	}
 	digest := hex.EncodeToString(hash.Sum(nil))
 	meta, cover, _, track, err := media.extract(bounded, file, name, scanFormats[object.Extension])
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if bounded.Err() != nil {
-		return u.markFailed(ctx, root, object, "processing_timeout")
-	}
-	if err != nil {
-		return u.markFailed(ctx, root, object, "invalid_audio")
+	if err != nil || bounded.Err() != nil {
+		return fail("invalid_audio")
 	}
 	metadata, err := json.Marshal(meta)
 	if err != nil {
@@ -287,11 +290,15 @@ func (u *Uploads) accept(ctx context.Context, root *os.Root, source scanSource, 
 	}
 	defer verified.Close()
 	if !unchanged(verified, path, before) {
-		return errSource
+		return fail("item_unavailable")
 	}
-	exists, err := u.verifyManagedCopy(bounded, verified, track)
-	if err != nil {
+	existing, err := u.readManagedCopy(ctx, track)
+	exists := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if (exists && !managedCopyMatches(bounded, verified, existing)) || bounded.Err() != nil {
+		return fail("item_unavailable")
 	}
 	published := object.ObjectKey + object.Extension
 	if !exists {
@@ -309,32 +316,27 @@ func (u *Uploads) accept(ctx context.Context, root *os.Root, source scanSource, 
 	return u.commit(ctx, object, track, digest, published, string(metadata), cover, exists)
 }
 
-func (u *Uploads) verifyManagedCopy(ctx context.Context, root *os.Root, track string) (bool, error) {
+func (u *Uploads) readManagedCopy(ctx context.Context, track string) (queries.ReadManagedTrackCopyRow, error) {
 	var existing queries.ReadManagedTrackCopyRow
 	err := u.scanner.store.ReadTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		existing, err = queries.New(tx).ReadManagedTrackCopy(ctx, track)
 		return err
 	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
+	return existing, err
+}
+
+func managedCopyMatches(ctx context.Context, root *os.Root, existing queries.ReadManagedTrackCopyRow) bool {
 	file, before, err := openRegular(root, existing.Path)
 	if err != nil {
-		return false, err
+		return false
 	}
 	defer file.Close()
 	hash := sha256.New()
 	if _, err := io.Copy(hash, scanReader{ctx, file}); err != nil {
-		return false, err
+		return false
 	}
-	if hex.EncodeToString(hash.Sum(nil)) != existing.Digest || !unchanged(root, existing.Path, before) {
-		return false, errSource
-	}
-	return true, nil
+	return hex.EncodeToString(hash.Sum(nil)) == existing.Digest && unchanged(root, existing.Path, before)
 }
 
 func (u *Uploads) commit(ctx context.Context, object queries.CatalogUploadItem, track, digest, name, metadata string, cover *scanCover, copyExists bool) error {

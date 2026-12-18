@@ -3959,7 +3959,7 @@
             "in": "header",
             "name": "If-Range",
             "required": false,
-            "description": "强 ETag 不匹配、日期或弱 ETag 时返回完整响应。仅对 GET 字节范围有效。",
+            "description": "仅对 GET 字节范围有效，只接受与当前原音字节完全一致的强 ETag。验证失败时忽略整个 Range，包含格式无效或超出段数的值。If-Match 等前置条件仍优先。",
             "schema": {
               "type": "string"
             }
@@ -4250,7 +4250,7 @@
             }
           },
           "416": {
-            "description": "范围无效或不可满足（invalid_range）。",
+            "description": "生效的范围无效或不可满足（invalid_range）。",
             "headers": {
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -7690,11 +7690,13 @@
           },
           "code": {
             "type": "string",
+            "description": "单项处理失败的稳定错误码。item_unavailable 表示该条目的暂存对象或同指纹受管副本暂不可用，可在恢复后重试。processing_timeout 表示单项处理超过 5 秒。",
             "enum": [
               "invalid_filename",
               "unsupported_format",
               "item_too_large",
               "invalid_audio",
+              "item_unavailable",
               "processing_timeout",
               "interrupted"
             ]

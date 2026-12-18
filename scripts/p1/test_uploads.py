@@ -124,6 +124,46 @@ class UploadTest(unittest.TestCase):
         self.assertEqual(self.catalog("POST", f"/tracks/{new_track}/delist", 200)["status"], "manual")
         self.assertEqual(self.catalog("POST", f"/tracks/{new_track}/restore", 200)["status"], "active")
 
+    def test_unavailable_managed_copy_does_not_interrupt_batch(self):
+        self.require_media()
+        original = self.root / "stored.flac"
+        new = self.root / "new.flac"
+        self.encode(original, "flac", 440)
+        self.encode(new, "flac", 570)
+        self.start()
+        original_bytes, new_bytes = original.read_bytes(), new.read_bytes()
+        original_item = ("known", "stored.flac", original_bytes)
+        receipt = self.upload("stored", [original_item])
+        track_id = receipt["items"][0]["trackId"]
+        managed = self.data / "uploads"
+        stored, = managed.iterdir()
+        saved = self.root / "saved.flac"
+        stored.rename(saved)
+
+        batch = self.upload("mixed-copy", [original_item, ("new", "new.flac", new_bytes)])
+        failed, created = batch["items"]
+        self.assertEqual(failed, {"itemId": "known", "status": "failed", "code": "item_unavailable"})
+        self.assertEqual(created["status"], "created")
+        self.assertNotEqual(created["trackId"], track_id)
+        self.assertEqual(self.call("GET", f"{UPLOAD}/mixed-copy", 200), batch)
+        self.assertEqual([p.read_bytes() for p in managed.iterdir()], [new_bytes])
+        self.assertEqual(saved.read_bytes(), original_bytes)
+
+        damaged = b"\x00" + original_bytes[1:]
+        stored.write_bytes(damaged)
+        self.assertEqual(self.upload("mixed-copy", [original_item]), batch)
+        self.assertEqual(stored.read_bytes(), damaged)
+        saved.replace(stored)
+        result = self.upload("mixed-copy", [original_item])
+        self.assertEqual(result["items"], [
+            {"itemId": "known", "status": "duplicate", "trackId": track_id}, created,
+        ])
+        self.assertEqual(self.call("GET", f"{UPLOAD}/mixed-copy", 200), result)
+        self.assertEqual(self.call("GET", f"{UPLOAD}/stored", 200), receipt)
+        self.assertCountEqual([p.read_bytes() for p in managed.iterdir()], [original_bytes, new_bytes])
+        copies = self.catalog("GET", f"/tracks/{track_id}/copies", 200)["items"]
+        self.assertEqual([copy["sourceId"] for copy in copies], ["managed-uploads"])
+
     def raw_upload(self, batch, body, *, omit_last=False):
         """发送 HTTP 上传但保留响应待读，用于精确控制暂存进度或丢回执。"""
         conn = self.enterContext(socket.create_connection(("127.0.0.1", self.port), timeout=5))

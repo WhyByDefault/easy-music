@@ -41,6 +41,7 @@
 
 - `POST /v1/admin/catalog/uploads/{batchId}` 接收 `multipart/form-data`。第一部分是逗号分隔的 `itemIds` 文本，例如 `part-a,part-b`，紧随等量同序的 `files` 文件部分。每批最多 8 项，正文最多 64 MiB，单项最多 16 MiB。允许后缀 `.flac`、`.alac`、`.m4a`、`.mp3` 和 `.aac`，实际容器、编码与完整音频解码均需通过校验。单项媒体处理限时 5 秒，批次处理限时 25 秒，仍受服务端 15 秒读请求限时约束。
 - `GET /v1/admin/catalog/uploads/{batchId}` 和成功的 POST 都按首次提交顺序返回完整批次。每项的 `status` 为 `pending`、`created`、`duplicate` 或 `failed`。成功项返回曲目 `trackId`，失败项返回可机读 `code`。中断恢复后仍需提交的条目为 `failed/interrupted`。
+- 读取暂存对象或核验同指纹受管副本失败时，该条目返回 `failed/item_unavailable`。计算摘要、探测或副本核验超过单项时限时，该条目返回 `failed/processing_timeout`。同批后续条目仍可继续处理。如需复用已入账的副本，先恢复对原文件的访问，再重试失败项。
 - 首次提交固定批次成员。重试时可只发送失败的条目和所需文件，使用原批次与条目标识。误重放成功项只取回原回执。其他批次上传正在处理或重试加入新条目标识时返回 409。整批超限返回 413，尚未通过完整表单校验的请求不会发布曲目。
 - 曲库按主音频指纹复用曲目 ID。已有扫描来源副本的曲目可新增一份受管副本，同一指纹最多一份受管副本。管理员副本响应使用源标识 `managed-uploads`。上传和重试不会解除手工下架。
 
@@ -50,8 +51,9 @@
 
 - 默认原音成功响应带 `Accept-Ranges: bytes`、容器媒体类型、`Content-Length`、`X-Quality: original` 与按完整容器字节计算的强 `ETag`。HEAD 忽略 Range，返回完整原音的响应头，所有状态均无正文。
 - `Range: bytes=…` 支持单段、开放、后缀和多段。206 单段通过 `Content-Range` 标识范围，多段为 `multipart/byteranges`，各段均带类型和范围。最多 8 段，无可用区间或格式错误返回 416 及 `Content-Range: bytes */总长`。重叠总量超过原音长度时返回完整 200。
-- `If-Match` 失败返回 412。`If-None-Match` 命中返回 304。续传时发送原响应的强 ETag 作为 `If-Range`，响应 206 时核对范围和总长再追加。若返回 200，用完整文件覆盖本地片段。日期与弱 ETag 会按验证失败处理。
+- `If-Match` 失败返回 412。`If-None-Match` 命中返回 304。通过前置条件后，`If-Range` 验证失败会忽略整个 Range，包括格式无效或超出段数的值，返回完整 200。日期与弱 ETag 按验证失败处理。续传时发送原响应的强 ETag 作为 `If-Range`，响应 206 时核对范围和总长再追加。若返回 200，用完整文件覆盖本地片段。
 - 失效或缺少会话返回 401。404 的业务码区分 `unknown_track` 与已裁决的 `track_missing`。手工下架返回 410 `track_delisted`，来源失联或文件尚未核实返回 503 `audio_unavailable`。收到 503 后保留本地片段并允许重试。
+- 客户端按 `Content-Length` 检查响应是否完整。服务发现已经发送的 200 或 206 响应在交付中截断时，用原响应状态和固定诊断码 `audio_stream_interrupted` 记录请求。
 
 ## 成员浏览与检索
 

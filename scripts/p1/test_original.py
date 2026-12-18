@@ -236,6 +236,15 @@ class OriginalAudioTest(unittest.TestCase):
             for value in ('"unrelated"', "W/" + etag, "Sun, 06 Nov 1994 08:49:37 GMT", f'{etag}, "unrelated"'):
                 reply, data = read(200, Range="bytes=0-1", **{"If-Range": value})
                 self.assert_media(200, reply, data, mime, digest, length, original)
+            for bad in ("bytes=3-1", "bytes=0-0," * 8 + "0-0"):
+                reply, data = read(200, Range=bad, **{"If-Range": '"stale"'})
+                self.assert_media(200, reply, data, mime, digest, length, original)
+                self.assertIsNone(reply.get("Content-Range"))
+                reply, data = read(416, Range=bad, **{"If-Range": etag})
+                self.assertEqual(reply["Content-Range"], f"bytes */{length}")
+                self.assertEqual(json.loads(data)["code"], "invalid_range")
+                _, data = read(412, Range=bad, **{"If-Range": '"stale"', "If-Match": '"different"'})
+                self.assertEqual(json.loads(data)["code"], "precondition_failed")
             reply, data = read(200, **{"If-Range": '"stale"', "If-Modified-Since": "Sun, 06 Nov 2094 08:49:37 GMT"})
             self.assert_media(200, reply, data, mime, digest, length, original)
 
@@ -361,6 +370,51 @@ class OriginalAudioTest(unittest.TestCase):
         for private in (str(self.root), member, self.owner, "isolated-audio-password!"):
             self.assertNotIn(private, logs)
         self.assertIn('"code":"track_delisted"', logs)
+
+    def test_changed_file_after_range_headers_logs_interrupted_stream(self):
+        self.setup_media_tools()
+        original = self.music / "interrupted.flac"
+        self.media("-f", "lavfi", "-i", "anoisesrc=amplitude=0.9:sample_rate=48000:duration=80:seed=27",
+                   "-ac", "2", "-c:a", "flac", "-sample_fmt", "s32", original)
+        source = original.read_bytes()
+        self.assertGreater(len(source), 8 << 20)
+        self.start()
+        member = self.member()
+        self.wait(self.register(self.music))
+        track = self.tracks()[0]["id"]
+        digest = sha256(source).hexdigest()
+        request = {"Range": "bytes=1-", "If-Range": f'"{digest}"'}
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(conn.close)
+        conn.connect()
+        conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 << 10)
+        conn.request("GET", f"/v1/audio/{track}", headers={**request, "Authorization": f"Bearer {member}"})
+        response = conn.getresponse()
+        self.assertEqual(response.status, 206)
+        self.assertEqual(response.headers["Content-Length"], str(len(source) - 1))
+        request_id = response.headers["X-Request-Id"]
+        self.assertTrue(request_id)
+        self.assertEqual(response.read(4096), source[1:4097])
+        # 限小接收缓冲区，在响应仍写入时改变正在交付的文件版本。
+        with original.open("r+b") as changed:
+            changed.write(b"\x00")
+        with self.assertRaises(http.client.IncompleteRead) as failure:
+            response.read()
+        self.assertLess(len(failure.exception.partial), len(source) - 4097)
+        conn.close()
+
+        reply, failure_body = self.audio(503, track, token=member)
+        self.assertEqual(json.loads(failure_body)["code"], "audio_unavailable")
+        with original.open("r+b") as changed:
+            changed.write(source[:1])
+        resumed, retry_body = self.audio(206, track, token=member, headers=request)
+        self.assert_media(206, resumed, retry_body, "audio/flac", digest, len(source) - 1, source[1:])
+        logs = os.pread(self.log.fileno(), os.fstat(self.log.fileno()).st_size, 0)
+        events = {entry["requestId"]: entry for line in logs.splitlines() if (entry := json.loads(line)).get("requestId")}
+        self.assertEqual(events[request_id]["status"], 206)
+        self.assertEqual(events[request_id].get("code"), "audio_stream_interrupted")
+        self.assertEqual(events[reply["X-Request-Id"]]["code"], "audio_unavailable")
+        self.assertIsNone(events[resumed["X-Request-Id"]].get("code"))
 
     def test_throttled_original_keeps_streaming_past_global_deadline(self):
         self.setup_media_tools()
