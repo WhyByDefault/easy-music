@@ -156,3 +156,61 @@ func TestHTTPHealthInfoReadinessAndNoExperimentalRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPReadinessTracksSeparateDBDirAndTaskSummary(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	dbDir := filepath.Join(root, "db")
+	for _, d := range []string{dataDir, dbDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := OpenStore(ctx, StoreOptions{Path: filepath.Join(dbDir, "easymusic.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close(ctx)
+
+	var logBuf bytes.Buffer
+	logger, err := NewLogger(&logBuf, "info")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger.TaskSummary("backup", "failed", "snapshot_failed", 0, 12)
+
+	handler := NewHTTPHandler(HTTPOptions{
+		DataDir: dataDir,
+		DBDir:   dbDir,
+		Store:   store,
+		Logger:  logger,
+	})
+
+	call := func(path string) int {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec.Code
+	}
+	if call("/v1/health") != http.StatusOK || call("/v1/info") != http.StatusOK {
+		t.Fatal("expected 200 when both dataDir and dbDir are writable")
+	}
+
+	offlineDB := filepath.Join(root, "db-offline")
+	if err := os.Rename(dbDir, offlineDB); err != nil {
+		t.Fatal(err)
+	}
+	if call("/v1/health") != http.StatusServiceUnavailable || call("/v1/info") != http.StatusServiceUnavailable {
+		t.Fatal("expected 503 when separate dbDir goes offline")
+	}
+	if err := os.Rename(offlineDB, dbDir); err != nil {
+		t.Fatal(err)
+	}
+	if call("/v1/health") != http.StatusOK || call("/v1/info") != http.StatusOK {
+		t.Fatal("expected 200 recovery after restoring separate dbDir")
+	}
+
+	if strings.Contains(logBuf.String(), root) {
+		t.Fatalf("logs leaked root path: %s", logBuf.String())
+	}
+}

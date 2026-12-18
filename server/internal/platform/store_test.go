@@ -2,10 +2,12 @@ package platform
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -362,6 +364,10 @@ PRAGMA user_version = 2;`,
 	for err := range errCh {
 		t.Fatalf("interleaved read/write error: %v", err)
 	}
+	finalMetrics := store.Metrics()
+	t.Logf("v02_concurrency committed=%d failed=%d cancelled=%d backpressured=%d totalWaitMs=%.3f maxWaitMs=%.3f",
+		finalMetrics.Committed, finalMetrics.Failed, finalMetrics.Cancelled, finalMetrics.Backpressured,
+		float64(finalMetrics.TotalWaitNs)/1e6, float64(finalMetrics.MaxWaitNs)/1e6)
 }
 
 func TestStoreUpgradeFailureSnapshotAndRollback(t *testing.T) {
@@ -386,10 +392,13 @@ func TestStoreUpgradeFailureSnapshotAndRollback(t *testing.T) {
 		}
 	}
 
-	// 验证显式原子快照发布且拒绝覆盖
+	// 验证显式原子快照发布、0600 权限且拒绝覆盖
 	explicitSnap := filepath.Join(dir, "manual-snapshot.db")
 	if err := v1.Snapshot(ctx, explicitSnap); err != nil {
 		t.Fatalf("Snapshot failed: %v", err)
+	}
+	if info, err := os.Stat(explicitSnap); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("snapshot mode = %o (err=%v), want 0600", info.Mode().Perm(), err)
 	}
 	if err := v1.Snapshot(ctx, explicitSnap); !errors.Is(err, ErrSnapshotExists) {
 		t.Fatalf("duplicate Snapshot = %v, want ErrSnapshotExists", err)
@@ -398,7 +407,12 @@ func TestStoreUpgradeFailureSnapshotAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2. 模拟升级到 v2 在中途失败（创建半成品表后触发 SQL 错误）
+	// 2. 模拟升级到 v2 在中途失败（创建半成品表后触发 SQL 错误），同时验证结构化日志脱敏
+	var upgradeLog bytes.Buffer
+	logger, err := NewLogger(&upgradeLog, "info")
+	if err != nil {
+		t.Fatal(err)
+	}
 	failingMigrations := append(DefaultMigrations(), Migration{
 		Version: 2,
 		Module:  "test",
@@ -415,6 +429,7 @@ PRAGMA user_version = 2;`,
 		Path:        dbPath,
 		SnapshotDir: snapDir,
 		Migrations:  failingMigrations,
+		Logger:      logger,
 	})
 	if err == nil {
 		t.Fatal("expected migration failure, got nil")
@@ -422,6 +437,18 @@ PRAGMA user_version = 2;`,
 	var se *StoreError
 	if !errors.As(err, &se) || se.Code != "migration_failed" {
 		t.Fatalf("err = %v, want migration_failed", err)
+	}
+	// 核验升级失败诊断日志为合法 JSON 且不含宿主机路径或原始 SQLite 错误
+	logStr := upgradeLog.String()
+	if strings.Contains(logStr, dir) || strings.Contains(logStr, "nonexistent_table_causes_failure") {
+		t.Fatalf("upgrade failure log leaked path or raw SQL: %s", logStr)
+	}
+	var upgradeEvt map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(logStr)), &upgradeEvt); err != nil {
+		t.Fatalf("upgrade log invalid json: %v (%s)", err, logStr)
+	}
+	if upgradeEvt["msg"] != "storage.event" || upgradeEvt["code"] != "migration_failed" {
+		t.Fatalf("unexpected upgrade log event: %v", upgradeEvt)
 	}
 
 	// 3. 验证升级前快照已原子生成且可被原 v1 程序回读，内容与已提交清单一致且完整性通过
@@ -539,6 +566,142 @@ func TestStoreSIGKILLCrashRecovery(t *testing.T) {
 	if unconfirmedCount != 0 && unconfirmedCount != 50 {
 		t.Fatalf("unconfirmed batch partially committed: got %d rows", unconfirmedCount)
 	}
+}
+
+func TestStoreDownScriptMissingDownUncheckpointedWALAndCloseTimeout(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("missing down migration rejected", func(t *testing.T) {
+		_, err := OpenStore(ctx, StoreOptions{
+			Path: filepath.Join(t.TempDir(), "no-down.db"),
+			Migrations: []Migration{
+				{Version: 1, Module: "platform", Name: "001_no_down", UpSQL: platformInitUpSQL, DownSQL: ""},
+			},
+		})
+		var se *StoreError
+		if !errors.As(err, &se) || se.Code != "migration_invalid" {
+			t.Fatalf("err = %v, want migration_invalid", err)
+		}
+	})
+
+	t.Run("001_platform down script cleanly rolls back schema and header", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "down.db")
+		s, err := OpenStore(ctx, StoreOptions{Path: dbPath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		raw, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		if _, err := raw.Exec(DefaultMigrations()[0].DownSQL); err != nil {
+			t.Fatalf("exec down.sql failed: %v", err)
+		}
+		var tables, userVer, appID int
+		if err := raw.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('schema_migrations','platform_settings')`).Scan(&tables); err != nil {
+			t.Fatal(err)
+		}
+		if err := raw.QueryRow(`PRAGMA user_version`).Scan(&userVer); err != nil {
+			t.Fatal(err)
+		}
+		if err := raw.QueryRow(`PRAGMA application_id`).Scan(&appID); err != nil {
+			t.Fatal(err)
+		}
+		if tables != 0 || userVer != 0 || appID != 0 {
+			t.Fatalf("after down.sql: tables=%d userVer=%d appID=%d, want 0/0/0", tables, userVer, appID)
+		}
+	})
+
+	t.Run("uncheckpointed WAL higher version rejected without modifying bytes", func(t *testing.T) {
+		srcDir := t.TempDir()
+		srcDB := filepath.Join(srcDir, "easymusic.db")
+		s, err := OpenStore(ctx, StoreOptions{Path: srcDB})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		// 打开一个禁用自动 checkpoint 的连接并在 WAL 中将 user_version 升至 99，然后拷贝 .db + -wal 到隔离目录
+		raw, err := sql.Open("sqlite", srcDB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := raw.Exec(`PRAGMA wal_autocheckpoint = 0; PRAGMA user_version = 99;`); err != nil {
+			raw.Close()
+			t.Fatal(err)
+		}
+		copyDir := t.TempDir()
+		copyDB := filepath.Join(copyDir, "easymusic.db")
+		copyWAL := copyDB + "-wal"
+		dbBytes, err := os.ReadFile(srcDB)
+		if err != nil {
+			raw.Close()
+			t.Fatal(err)
+		}
+		walBytes, err := os.ReadFile(srcDB + "-wal")
+		if err != nil || len(walBytes) == 0 {
+			raw.Close()
+			t.Fatalf("expected non-empty WAL: err=%v len=%d", err, len(walBytes))
+		}
+		if err := os.WriteFile(copyDB, dbBytes, 0o600); err != nil {
+			raw.Close()
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(copyWAL, walBytes, 0o600); err != nil {
+			raw.Close()
+			t.Fatal(err)
+		}
+		raw.Close()
+
+		beforeDB := fileSHA256(t, copyDB)
+		beforeWAL := fileSHA256(t, copyWAL)
+		_, err = OpenStore(ctx, StoreOptions{Path: copyDB})
+		var se *StoreError
+		if !errors.As(err, &se) || se.Code != "store_version_too_new" {
+			t.Fatalf("OpenStore on uncheckpointed v99 WAL = %v, want store_version_too_new", err)
+		}
+		if fileSHA256(t, copyDB) != beforeDB || fileSHA256(t, copyWAL) != beforeWAL {
+			t.Fatal("uncheckpointed higher-version DB or WAL bytes were modified")
+		}
+		if _, err := os.Stat(copyDB + "-shm"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("unexpected -shm file created on rejected WAL DB")
+		}
+	})
+
+	t.Run("Close returns timeout error when active writer exceeds deadline", func(t *testing.T) {
+		s, err := OpenStore(ctx, StoreOptions{Path: filepath.Join(t.TempDir(), "close-timeout.db")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		started := make(chan struct{})
+		release := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = s.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				close(started)
+				<-release
+				return nil
+			})
+		}()
+		<-started
+
+		shortCtx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+		defer cancel()
+		err = s.Close(shortCtx)
+		close(release)
+		<-done
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Close with active writer = %v, want context.DeadlineExceeded", err)
+		}
+	})
 }
 
 func crashTestMigrations() []Migration {

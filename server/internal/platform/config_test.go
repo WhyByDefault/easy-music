@@ -234,6 +234,70 @@ func TestConfigRejectsUnknownInvalidOverlappingAndNetworkFS(t *testing.T) {
 		})
 		assertSanitizedErr(t, err, "invalid_audio_tool")
 	})
+
+	t.Run("single custom tempDir overlapping default cacheDir", func(t *testing.T) {
+		defaultCache := filepath.Join(dataDir, "cache")
+		if err := os.MkdirAll(defaultCache, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadBootstrap(LoadOptions{
+			Environ: []string{
+				"EASYMUSIC_DATA_DIR=" + dataDir,
+				"EASYMUSIC_TEMP_DIR=" + defaultCache,
+			},
+		})
+		assertSanitizedErr(t, err, "path_overlap")
+	})
+
+	t.Run("dbPath inside default cacheDir rejected", func(t *testing.T) {
+		defaultCache := filepath.Join(dataDir, "cache")
+		if err := os.MkdirAll(defaultCache, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadBootstrap(LoadOptions{
+			Environ: []string{
+				"EASYMUSIC_DATA_DIR=" + dataDir,
+				"EASYMUSIC_DB_PATH=" + filepath.Join(defaultCache, "easymusic.db"),
+			},
+		})
+		assertSanitizedErr(t, err, "path_overlap")
+	})
+
+	t.Run("empty logLevel rejected", func(t *testing.T) {
+		_, err := LoadBootstrap(LoadOptions{
+			Environ: []string{
+				"EASYMUSIC_DATA_DIR=" + dataDir,
+				"EASYMUSIC_LOG_LEVEL=",
+			},
+		})
+		assertSanitizedErr(t, err, "invalid_config_value")
+	})
+
+	t.Run("empty optional path keeps default source and default audio name allows missing binary", func(t *testing.T) {
+		cfgPath := filepath.Join(root, "defaults.json")
+		body := `{"dataDir":"` + dataDir + `","cacheDir":"","tempDir":"","ffmpegPath":"ffmpeg","ffprobePath":"ffprobe"}`
+		if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loader, err := LoadBootstrap(LoadOptions{
+			Args: []string{"-config", cfgPath},
+			LookPath: func(string) (string, error) {
+				return "", errors.New("tool not installed")
+			},
+		})
+		if err != nil {
+			t.Fatalf("LoadBootstrap failed: %v", err)
+		}
+		cfg, err := loader.Resolve(nil)
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		for _, f := range cfg.Fields() {
+			if (f.Key == "cacheDir" || f.Key == "tempDir") && f.Source != SourceDefault {
+				t.Fatalf("field %s source = %s, want default", f.Key, f.Source)
+			}
+		}
+	})
 }
 
 func TestConfigFieldRedactsSensitiveValues(t *testing.T) {

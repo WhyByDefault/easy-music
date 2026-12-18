@@ -2,6 +2,7 @@
 package platform
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -12,8 +13,7 @@ import (
 
 // Logger 输出受限白名单字段的 JSON 结构化诊断日志，禁止记录原始路径、URL、凭据或个人明细。
 type Logger struct {
-	base  *slog.Logger
-	level slog.Level
+	base *slog.Logger
 }
 
 // NewLogger 创建输出到 w 的结构化日志器。level 仅接受 debug、info、warn、error。
@@ -36,18 +36,15 @@ func NewLogger(w io.Writer, level string) (*Logger, error) {
 			return a
 		},
 	})
-	return &Logger{
-		base:  slog.New(handler),
-		level: parsed,
-	}, nil
+	return &Logger{base: slog.New(handler)}, nil
 }
 
 func parseLogLevel(raw string) (slog.Level, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "info":
-		return slog.LevelInfo, nil
 	case "debug":
 		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
 	case "warn":
 		return slog.LevelWarn, nil
 	case "error":
@@ -84,7 +81,7 @@ func (l *Logger) HTTPRequest(requestID, route string, status int, code string, l
 	if code != "" {
 		attrs = append(attrs, slog.String("code", code))
 	}
-	l.base.LogAttrs(nil, lvl, "http.request", attrs...)
+	l.base.LogAttrs(context.Background(), lvl, "http.request", attrs...)
 }
 
 // StartupFailed 记录脱敏启动失败事件，仅包含固定错误码与安全中文说明。
@@ -96,7 +93,7 @@ func (l *Logger) StartupFailed(code, detail string) {
 	if detail != "" {
 		attrs = append(attrs, slog.String("detail", detail))
 	}
-	l.base.LogAttrs(nil, slog.LevelError, "startup.failed", attrs...)
+	l.base.LogAttrs(context.Background(), slog.LevelError, "startup.failed", attrs...)
 }
 
 // ServerReady 记录服务就绪与独立的迁移耗时。
@@ -104,7 +101,7 @@ func (l *Logger) ServerReady(port int, schemaVersion int, startup, migration tim
 	if l == nil {
 		return
 	}
-	l.base.LogAttrs(nil, slog.LevelInfo, "server.ready",
+	l.base.LogAttrs(context.Background(), slog.LevelInfo, "server.ready",
 		slog.Int("port", port),
 		slog.Int("schemaVersion", schemaVersion),
 		slog.Float64("latencyMs", roundMs(startup)),
@@ -121,7 +118,7 @@ func (l *Logger) ServerShutdown(code string, duration time.Duration) {
 	if code != "ok" {
 		lvl = slog.LevelError
 	}
-	l.base.LogAttrs(nil, lvl, "server.shutdown",
+	l.base.LogAttrs(context.Background(), lvl, "server.shutdown",
 		slog.String("code", code),
 		slog.Float64("latencyMs", roundMs(duration)),
 	)
@@ -144,7 +141,7 @@ func (l *Logger) StorageEvent(event, code string, schemaVersion int, duration ti
 	if code != "" {
 		attrs = append(attrs, slog.String("code", code))
 	}
-	l.base.LogAttrs(nil, lvl, "storage.event", attrs...)
+	l.base.LogAttrs(context.Background(), lvl, "storage.event", attrs...)
 }
 
 // TaskSummary 记录脱敏后台任务摘要，不含文件路径或个人记录。
@@ -165,13 +162,31 @@ func (l *Logger) TaskSummary(category, status, code string, count int, duration 
 	if code != "" {
 		attrs = append(attrs, slog.String("code", code))
 	}
-	l.base.LogAttrs(nil, lvl, "task.summary", attrs...)
+	l.base.LogAttrs(context.Background(), lvl, "task.summary", attrs...)
 }
 
 type sanitizedError interface {
 	error
 	SanitizedCode() string
 	SanitizedMessage() string
+}
+
+// RuntimeError 表示运行时监听、服务或关闭阶段的脱敏错误。
+type RuntimeError struct {
+	Code    string
+	Message string
+}
+
+func (e *RuntimeError) Error() string {
+	return e.Message
+}
+
+func (e *RuntimeError) SanitizedCode() string {
+	return e.Code
+}
+
+func (e *RuntimeError) SanitizedMessage() string {
+	return e.Message
 }
 
 // FormatSanitizedError 返回不含原始输入的安全诊断码与消息。

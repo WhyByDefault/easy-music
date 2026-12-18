@@ -46,6 +46,7 @@ type Capabilities struct {
 // HTTPOptions 提供正式 HTTP 入口的依赖。
 type HTTPOptions struct {
 	DataDir      string
+	DBDir        string
 	Store        *Store
 	Logger       *Logger
 	Capabilities Capabilities
@@ -73,8 +74,8 @@ func NewHTTPHandler(opts HTTPOptions) http.Handler {
 		Relay:      &relay,
 	}
 
-	mux.HandleFunc("GET /v1/health", readinessHandler(opts.DataDir, opts.Store, HealthResponse{Ready: true}, true))
-	mux.HandleFunc("GET /v1/info", readinessHandler(opts.DataDir, opts.Store, infoPayload, false))
+	mux.HandleFunc("GET /v1/health", readinessHandler(opts.DataDir, opts.DBDir, opts.Store, HealthResponse{Ready: true}, true))
+	mux.HandleFunc("GET /v1/info", readinessHandler(opts.DataDir, opts.DBDir, opts.Store, infoPayload, false))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -100,7 +101,7 @@ func NewHTTPHandler(opts HTTPOptions) http.Handler {
 	})
 }
 
-func readinessHandler(dataDir string, store *Store, payload any, health bool) http.HandlerFunc {
+func readinessHandler(dataDir, dbDir string, store *Store, payload any, health bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		requestID := w.Header().Get("X-Request-Id")
 		w.Header().Set("Content-Type", "application/json")
@@ -108,6 +109,10 @@ func readinessHandler(dataDir string, store *Store, payload any, health bool) ht
 
 		if !isDirWritable(dataDir) {
 			writeNotReady(w, r.Method, requestID, "数据目录不可写", health)
+			return
+		}
+		if dbDir != "" && dbDir != dataDir && !isDirWritable(dbDir) {
+			writeNotReady(w, r.Method, requestID, "存储目录不可写", health)
 			return
 		}
 		if store != nil {
@@ -154,6 +159,10 @@ type diagnosticWriter struct {
 	status      int
 	errorCode   string
 	wroteHeader bool
+}
+
+func (w *diagnosticWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }
 
 func (w *diagnosticWriter) WriteHeader(status int) {

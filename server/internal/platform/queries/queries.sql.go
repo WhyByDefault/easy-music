@@ -9,29 +9,6 @@ import (
 	"context"
 )
 
-const deleteSetting = `-- name: DeleteSetting :exec
-DELETE FROM platform_settings
-WHERE key = ?
-`
-
-func (q *Queries) DeleteSetting(ctx context.Context, key string) error {
-	_, err := q.db.ExecContext(ctx, deleteSetting, key)
-	return err
-}
-
-const getSetting = `-- name: GetSetting :one
-SELECT key, value, updated_at
-FROM platform_settings
-WHERE key = ?
-`
-
-func (q *Queries) GetSetting(ctx context.Context, key string) (PlatformSetting, error) {
-	row := q.db.QueryRowContext(ctx, getSetting, key)
-	var i PlatformSetting
-	err := row.Scan(&i.Key, &i.Value, &i.UpdatedAt)
-	return i, err
-}
-
 const listMigrations = `-- name: ListMigrations :many
 SELECT version, module, name, applied_at
 FROM schema_migrations

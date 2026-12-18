@@ -2,3 +2,4 @@
 DROP TABLE IF EXISTS platform_settings;
 DROP TABLE IF EXISTS schema_migrations;
 PRAGMA user_version = 0;
+PRAGMA application_id = 0;

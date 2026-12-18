@@ -353,7 +353,7 @@ class P1BootstrapTest(unittest.TestCase):
                 finally:
                     ro.chmod(0o700)
 
-            # 验证仓库内双语部署示例 deploy/config.example.json 字段全部受正式入口认可
+            # 验证仓库内双语部署示例 deploy/config.example.json 仅替换目录与端口即可直接启动
             example_path = ROOT / "deploy/config.example.json"
             self.assertTrue(example_path.is_file(), "缺少 deploy/config.example.json")
             example = json.loads(example_path.read_text(encoding="utf-8"))
@@ -368,11 +368,6 @@ class P1BootstrapTest(unittest.TestCase):
             example["dbPath"] = str(ex_data / "easymusic.db")
             example["allowedSourceRoots"] = [str(ex_music)]
             example["backupDir"] = str(ex_backup)
-            example["cacheDir"] = ""
-            example["tempDir"] = ""
-            # 仅测试示例 JSON 键合法性，显式路径工具交由专用测试验证
-            del example["ffmpegPath"]
-            del example["ffprobePath"]
             test_cfg = Path(root, "example-run.json")
             test_cfg.write_text(json.dumps(example), encoding="utf-8")
             with EasyMusicProcess({}, args=["-config", str(test_cfg)]) as srv:

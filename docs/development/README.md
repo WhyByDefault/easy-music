@@ -210,6 +210,14 @@ EASYMUSIC_DATA_DIR="$DATA_DIR" EASYMUSIC_PORT=8080 server/bin/easymusic
 ./scripts/local.sh sh -c 'EASYMUSIC_BINARY=server/bin/easymusic GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p1 -v'
 ```
 
+### P1-01 实测记录（V01、V02）
+
+| 场景 | 基线和环境 | 操作与预期 | 实际与证据 | 判定 |
+| --- | --- | --- | --- | --- |
+| V01 · 空目录启动、200→503→200、配置优先级与脱敏 | `codex/p1-specs`（`#14`），macOS arm64、Go 1.26.12、sqlc v1.31.1、Python 3.15.2，`GOMAXPROCS=2 GOMEMLIMIT=512MiB` | 纯 Go 构建 `server/bin/easymusic`；从空目录就绪，验证 `/v1/health` 与 `/v1/info` 的 200→503→200、追踪号、禁止缓存、HEAD 无正文、无 P0 实验路由、冲突配置优先级与安全失败、示例配置启动、优雅退出与同端口重启、stderr 全量脱敏 | `test_bootstrap.py` 5 项全部通过（含 `deploy/config.example.json` 直启）；首次就绪 6.7 ms、重启 5.6 ms（`-race` 下 32.3 / 27.8 ms）；虚构路径、凭据、请求头与查询参数在日志及响应中均为 0 泄漏 | 通过 |
+| V02 · 纯 Go 库、连接参数、并发队列与故障恢复 | 同上（另验 `GOOS=linux GOARCH=amd64/arm64 CGO_ENABLED=0` 交叉构建） | `go list -deps` 不含 `mattn/go-sqlite3` 与 `cmd/p0`；逐连接核验 WAL/FULL/外键/5000 ms；核验回退脚本；P0 与高版本库（含未 checkpoint WAL）字节不变；并发读与短写交错记录等待/回压/取消，回滚无部分写；模拟升级失败与 `SIGKILL` 恢复 | `go test -v -race ./internal/platform` 全部通过；并发实测 `committed=5 failed=1 cancelled=1 backpressured=28 totalWaitMs=9.419 maxWaitMs=7.391`；升级失败前生成 `0600` 原子快照且可由 v1 回读，`SIGKILL` 重启精确回读 200 条已提交记录且 `integrity_check=ok` | 通过 |
+| 未覆盖边界 | 物理掉电、真实 SMB/NFS 挂载、原生 Linux `amd64`/`arm64` 裸机与远程 CI | 隔离本地验证之外的生产环境与底层硬件故障 | 本机以可注入文件系统检查覆盖网络文件系统拒绝分支，未做物理掉电、真实 NAS 挂载与远程 CI 实跑；后续在对应阶段与主干 CI 补验 | 未验证 |
+
 ## 本地检查环境
 
 已有 Go、sqlc 可放在项目 tmp/tools/go/bin 和 tmp/tools 或使用 PATH。执行 `./scripts/local.sh` 检查工具并创建项目缓存，再用 `./scripts/local.sh ./scripts/check.sh` 和 `./scripts/local.sh sh scripts/checks/race.sh` 分别运行常规与竞态检查。脚本不安装工具。[生成检查](../../scripts/checks/generated.sh)核对各模块上行 SQL 清单（含 P0 实验 `001`–`005` 与 P1 `platform` 独立基线 `001_platform`），在临时副本对照 `catalog`、`history` 与 `platform` 三个生成目录，失败时在 server 运行 sqlc generate 并审读差异。

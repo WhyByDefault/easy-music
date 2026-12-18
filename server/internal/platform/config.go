@@ -213,38 +213,55 @@ func IsMutableSettingKey(key string) bool {
 
 // ValidateSettingValue 校验单个后台可变配置键及其字符串表示值。
 func ValidateSettingValue(key, raw string) error {
+	var parsed rawRuntime
+	return applyRuntimeSettingString(&parsed, key, raw)
+}
+
+func applyRuntimeSettingString(dst *rawRuntime, key, raw string) error {
 	switch key {
 	case SettingTranscodeEnabled:
-		_, err := parseBoolStrict(raw)
-		return err
-	case SettingTranscodeMaxJobs:
-		v, err := parseIntStrict(raw, "invalid_config_value", "转码并发上限须为 0–8 的整数")
+		b, err := parseBoolStrict(raw)
 		if err != nil {
 			return err
 		}
-		if v < 0 || v > 8 {
+		dst.transcodeEnabled = &b
+		return nil
+	case SettingTranscodeMaxJobs:
+		n, err := parseIntStrict(raw, "invalid_config_value", "转码并发上限须为 0–8 的整数")
+		if err != nil {
+			return err
+		}
+		if n < 0 || n > 8 {
 			return &ConfigError{Code: "invalid_config_value", Message: "转码并发上限须为 0–8 的整数"}
 		}
+		dst.transcodeMaxJobs = &n
 		return nil
 	case SettingTranscodeCacheMaxBytes:
-		v, err := parseInt64Strict(raw, "invalid_config_value", "转码缓存上限须为非负整数")
+		n, err := parseInt64Strict(raw, "invalid_config_value", "转码缓存上限须为非负整数")
 		if err != nil {
 			return err
 		}
-		if v < 0 {
+		if n < 0 {
 			return &ConfigError{Code: "invalid_config_value", Message: "转码缓存上限须为非负整数"}
 		}
+		dst.transcodeCacheMaxBytes = &n
 		return nil
 	case SettingDefaultQuality:
-		return validateQuality(raw)
+		q := strings.TrimSpace(raw)
+		if err := validateQuality(q); err != nil {
+			return err
+		}
+		dst.defaultQuality = &q
+		return nil
 	case SettingScanMaxConcurrency:
-		v, err := parseIntStrict(raw, "invalid_config_value", "扫描并发数须为 1–8 的整数")
+		n, err := parseIntStrict(raw, "invalid_config_value", "扫描并发数须为 1–8 的整数")
 		if err != nil {
 			return err
 		}
-		if v < 1 || v > 8 {
+		if n < 1 || n > 8 {
 			return &ConfigError{Code: "invalid_config_value", Message: "扫描并发数须为 1–8 的整数"}
 		}
+		dst.scanMaxConcurrency = &n
 		return nil
 	default:
 		return &ConfigError{Code: "unknown_config", Message: "存在未知配置项"}
@@ -307,250 +324,15 @@ func LoadBootstrap(opts LoadOptions) (*BootstrapLoader, error) {
 		},
 	}
 
-	// ListenHost
-	loader.sources["listenHost"] = SourceDefault
-	if fc.ListenHost != nil {
-		loader.Bootstrap.ListenHost = strings.TrimSpace(*fc.ListenHost)
-		loader.sources["listenHost"] = SourceFile
-	}
-	if v, ok := envMap["EASYMUSIC_LISTEN_HOST"]; ok {
-		loader.Bootstrap.ListenHost = strings.TrimSpace(v)
-		loader.sources["listenHost"] = SourceEnv
-	}
-	if err := validateListenHost(loader.Bootstrap.ListenHost); err != nil {
+	if err := loader.resolveNetwork(fc, envMap); err != nil {
 		return nil, err
 	}
-
-	// Port
-	loader.sources["port"] = SourceDefault
-	if fc.Port != nil {
-		loader.Bootstrap.Port = *fc.Port
-		loader.sources["port"] = SourceFile
-	}
-	if v, ok := envMap["EASYMUSIC_PORT"]; ok {
-		p, err := parseIntStrict(v, "invalid_port", "监听端口须为 0–65535 的十进制整数")
-		if err != nil {
-			return nil, err
-		}
-		loader.Bootstrap.Port = p
-		loader.sources["port"] = SourceEnv
-	}
-	if loader.Bootstrap.Port < 0 || loader.Bootstrap.Port > 65535 {
-		return nil, &ConfigError{Code: "invalid_port", Message: "监听端口超出范围（0–65535）"}
-	}
-
-	// DataDir
-	var rawDataDir string
-	loader.sources["dataDir"] = SourceDefault
-	if fc.DataDir != nil {
-		rawDataDir = strings.TrimSpace(*fc.DataDir)
-		loader.sources["dataDir"] = SourceFile
-	}
-	if v, ok := envMap["EASYMUSIC_DATA_DIR"]; ok {
-		rawDataDir = strings.TrimSpace(v)
-		loader.sources["dataDir"] = SourceEnv
-	}
-	if rawDataDir == "" {
-		return nil, &ConfigError{Code: "missing_data_dir", Message: "必须配置持久化数据目录"}
-	}
-	dataDir, err := resolveExistingDir(rawDataDir)
-	if err != nil {
-		return nil, &ConfigError{Code: "data_dir_unwritable", Message: "持久化数据目录不存在或不可访问"}
-	}
-	if err := checkFS(dataDir); err != nil {
+	if err := loader.resolveDirectories(fc, envMap, checkFS); err != nil {
 		return nil, err
 	}
-	if !isDirWritable(dataDir) {
-		return nil, &ConfigError{Code: "data_dir_unwritable", Message: "持久化数据目录不可写"}
-	}
-	loader.Bootstrap.DataDir = dataDir
-
-	// DBPath
-	var rawDBPath string
-	loader.sources["dbPath"] = SourceDefault
-	if fc.DBPath != nil {
-		rawDBPath = strings.TrimSpace(*fc.DBPath)
-		loader.sources["dbPath"] = SourceFile
-	}
-	if v, ok := envMap["EASYMUSIC_DB_PATH"]; ok {
-		rawDBPath = strings.TrimSpace(v)
-		loader.sources["dbPath"] = SourceEnv
-	}
-	var dbDir string
-	if rawDBPath == "" {
-		dbDir = dataDir
-		loader.Bootstrap.DBPath = filepath.Join(dataDir, "easymusic.db")
-	} else {
-		parent, dbPath, err := resolveDBPath(rawDBPath)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkFS(parent); err != nil {
-			return nil, err
-		}
-		if !isDirWritable(parent) {
-			return nil, &ConfigError{Code: "data_dir_unwritable", Message: "数据库所在目录不可写"}
-		}
-		dbDir = parent
-		loader.Bootstrap.DBPath = dbPath
-	}
-
-	// AllowedSourceRoots
-	var rawSources []string
-	loader.sources["allowedSourceRoots"] = SourceDefault
-	if fc.AllowedSourceRoots != nil {
-		rawSources = append([]string(nil), (*fc.AllowedSourceRoots)...)
-		loader.sources["allowedSourceRoots"] = SourceFile
-	}
-	if v, ok := envMap["EASYMUSIC_ALLOWED_SOURCE_ROOTS"]; ok {
-		if strings.TrimSpace(v) == "" {
-			rawSources = nil
-		} else {
-			parts := filepath.SplitList(v)
-			rawSources = make([]string, 0, len(parts))
-			for _, part := range parts {
-				trimmed := strings.TrimSpace(part)
-				if trimmed == "" {
-					return nil, &ConfigError{Code: "invalid_config_value", Message: "只读来源目录列表中存在空路径"}
-				}
-				rawSources = append(rawSources, trimmed)
-			}
-		}
-		loader.sources["allowedSourceRoots"] = SourceEnv
-	}
-	resolvedSources := make([]string, 0, len(rawSources))
-	for _, s := range rawSources {
-		if strings.TrimSpace(s) == "" {
-			return nil, &ConfigError{Code: "invalid_config_value", Message: "只读来源目录列表中存在空路径"}
-		}
-		resolved, err := resolveExistingDir(s)
-		if err != nil {
-			return nil, &ConfigError{Code: "invalid_source_dir", Message: "只读来源目录不存在或不是目录"}
-		}
-		resolvedSources = append(resolvedSources, resolved)
-	}
-	loader.Bootstrap.AllowedSourceRoots = resolvedSources
-
-	// BackupDir
-	var rawBackupDir string
-	loader.sources["backupDir"] = SourceDefault
-	if fc.BackupDir != nil {
-		rawBackupDir = strings.TrimSpace(*fc.BackupDir)
-		loader.sources["backupDir"] = SourceFile
-	}
-	if v, ok := envMap["EASYMUSIC_BACKUP_DIR"]; ok {
-		rawBackupDir = strings.TrimSpace(v)
-		loader.sources["backupDir"] = SourceEnv
-	}
-	if rawBackupDir != "" {
-		backupDir, err := resolveExistingDir(rawBackupDir)
-		if err != nil {
-			return nil, &ConfigError{Code: "invalid_backup_dir", Message: "备份目录不存在或不是目录"}
-		}
-		if !isDirWritable(backupDir) {
-			return nil, &ConfigError{Code: "invalid_backup_dir", Message: "备份目录不可写"}
-		}
-		loader.Bootstrap.BackupDir = backupDir
-	}
-
-	// CacheDir & TempDir
-	customCache, err := resolveOptionalSubdir(fc.CacheDir, envMap, "EASYMUSIC_CACHE_DIR", filepath.Join(dataDir, "cache"), "cacheDir", loader.sources)
-	if err != nil {
+	if err := loader.resolveToolsAndOps(fc, envMap, lookPath); err != nil {
 		return nil, err
 	}
-	loader.Bootstrap.CacheDir = customCache.path
-
-	customTemp, err := resolveOptionalSubdir(fc.TempDir, envMap, "EASYMUSIC_TEMP_DIR", filepath.Join(dataDir, "temp"), "tempDir", loader.sources)
-	if err != nil {
-		return nil, err
-	}
-	loader.Bootstrap.TempDir = customTemp.path
-
-	// 校验目录隔离（符号链接解析后不得重合或互相包含）
-	if err := validateDirectoryIsolation(dataDir, dbDir, resolvedSources, loader.Bootstrap.BackupDir, customCache, customTemp); err != nil {
-		return nil, err
-	}
-
-	// Audio tool paths
-	loader.sources["ffmpegPath"] = SourceDefault
-	if fc.FFmpegPath != nil {
-		v := strings.TrimSpace(*fc.FFmpegPath)
-		if v == "" {
-			return nil, &ConfigError{Code: "invalid_audio_tool", Message: "FFmpeg 路径不能为空"}
-		}
-		loader.Bootstrap.FFmpegPath = v
-		loader.sources["ffmpegPath"] = SourceFile
-	}
-	if v, ok := envMap["EASYMUSIC_FFMPEG_PATH"]; ok {
-		v = strings.TrimSpace(v)
-		if v == "" {
-			return nil, &ConfigError{Code: "invalid_audio_tool", Message: "FFmpeg 路径不能为空"}
-		}
-		loader.Bootstrap.FFmpegPath = v
-		loader.sources["ffmpegPath"] = SourceEnv
-	}
-	if loader.sources["ffmpegPath"] != SourceDefault {
-		if _, err := lookPath(loader.Bootstrap.FFmpegPath); err != nil {
-			return nil, &ConfigError{Code: "invalid_audio_tool", Message: "显式指定的 FFmpeg 工具不可用"}
-		}
-	}
-
-	loader.sources["ffprobePath"] = SourceDefault
-	if fc.FFprobePath != nil {
-		v := strings.TrimSpace(*fc.FFprobePath)
-		if v == "" {
-			return nil, &ConfigError{Code: "invalid_audio_tool", Message: "ffprobe 路径不能为空"}
-		}
-		loader.Bootstrap.FFprobePath = v
-		loader.sources["ffprobePath"] = SourceFile
-	}
-	if v, ok := envMap["EASYMUSIC_FFPROBE_PATH"]; ok {
-		v = strings.TrimSpace(v)
-		if v == "" {
-			return nil, &ConfigError{Code: "invalid_audio_tool", Message: "ffprobe 路径不能为空"}
-		}
-		loader.Bootstrap.FFprobePath = v
-		loader.sources["ffprobePath"] = SourceEnv
-	}
-	if loader.sources["ffprobePath"] != SourceDefault {
-		if _, err := lookPath(loader.Bootstrap.FFprobePath); err != nil {
-			return nil, &ConfigError{Code: "invalid_audio_tool", Message: "显式指定的 ffprobe 工具不可用"}
-		}
-	}
-
-	// LogLevel
-	loader.sources["logLevel"] = SourceDefault
-	if fc.LogLevel != nil {
-		loader.Bootstrap.LogLevel = strings.ToLower(strings.TrimSpace(*fc.LogLevel))
-		loader.sources["logLevel"] = SourceFile
-	}
-	if v, ok := envMap["EASYMUSIC_LOG_LEVEL"]; ok {
-		loader.Bootstrap.LogLevel = strings.ToLower(strings.TrimSpace(v))
-		loader.sources["logLevel"] = SourceEnv
-	}
-	if _, err := parseLogLevel(loader.Bootstrap.LogLevel); err != nil {
-		return nil, err
-	}
-
-	// ShutdownTimeout
-	shutdownSec := 10
-	loader.sources["shutdownTimeoutSeconds"] = SourceDefault
-	if fc.ShutdownTimeoutSeconds != nil {
-		shutdownSec = *fc.ShutdownTimeoutSeconds
-		loader.sources["shutdownTimeoutSeconds"] = SourceFile
-	}
-	if v, ok := envMap["EASYMUSIC_SHUTDOWN_TIMEOUT_SECONDS"]; ok {
-		parsed, err := parseIntStrict(v, "invalid_config_value", "关闭超时须为 1–300 的整数秒")
-		if err != nil {
-			return nil, err
-		}
-		shutdownSec = parsed
-		loader.sources["shutdownTimeoutSeconds"] = SourceEnv
-	}
-	if shutdownSec < 1 || shutdownSec > 300 {
-		return nil, &ConfigError{Code: "invalid_config_value", Message: "关闭超时须为 1–300 的整数秒"}
-	}
-	loader.Bootstrap.ShutdownTimeout = time.Duration(shutdownSec) * time.Second
 
 	// 预先校验来自 file 和 env 的第二阶段运行配置，确保非法配置在打开数据库前即失败。
 	loader.fileRuntime = rawRuntime{
@@ -567,11 +349,246 @@ func LoadBootstrap(opts LoadOptions) (*BootstrapLoader, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := validateRawRuntime(loader.envRuntime); err != nil {
-		return nil, err
+	return loader, nil
+}
+
+func (l *BootstrapLoader) resolveNetwork(fc fileConfig, envMap map[string]string) error {
+	l.sources["listenHost"] = SourceDefault
+	if fc.ListenHost != nil {
+		l.Bootstrap.ListenHost = strings.TrimSpace(*fc.ListenHost)
+		l.sources["listenHost"] = SourceFile
+	}
+	if v, ok := envMap["EASYMUSIC_LISTEN_HOST"]; ok {
+		l.Bootstrap.ListenHost = strings.TrimSpace(v)
+		l.sources["listenHost"] = SourceEnv
+	}
+	if err := validateListenHost(l.Bootstrap.ListenHost); err != nil {
+		return err
 	}
 
-	return loader, nil
+	l.sources["port"] = SourceDefault
+	if fc.Port != nil {
+		l.Bootstrap.Port = *fc.Port
+		l.sources["port"] = SourceFile
+	}
+	if v, ok := envMap["EASYMUSIC_PORT"]; ok {
+		p, err := parseIntStrict(v, "invalid_port", "监听端口须为 0–65535 的十进制整数")
+		if err != nil {
+			return err
+		}
+		l.Bootstrap.Port = p
+		l.sources["port"] = SourceEnv
+	}
+	if l.Bootstrap.Port < 0 || l.Bootstrap.Port > 65535 {
+		return &ConfigError{Code: "invalid_port", Message: "监听端口超出范围（0–65535）"}
+	}
+	return nil
+}
+
+func (l *BootstrapLoader) resolveDirectories(fc fileConfig, envMap map[string]string, checkFS func(string) error) error {
+	// DataDir
+	var rawDataDir string
+	l.sources["dataDir"] = SourceDefault
+	if fc.DataDir != nil && strings.TrimSpace(*fc.DataDir) != "" {
+		rawDataDir = strings.TrimSpace(*fc.DataDir)
+		l.sources["dataDir"] = SourceFile
+	}
+	if v, ok := envMap["EASYMUSIC_DATA_DIR"]; ok {
+		rawDataDir = strings.TrimSpace(v)
+		l.sources["dataDir"] = SourceEnv
+	}
+	if rawDataDir == "" {
+		return &ConfigError{Code: "missing_data_dir", Message: "必须配置持久化数据目录"}
+	}
+	dataDir, err := resolveExistingDir(rawDataDir)
+	if err != nil {
+		return &ConfigError{Code: "data_dir_unwritable", Message: "持久化数据目录不存在或不可访问"}
+	}
+	if err := checkFS(dataDir); err != nil {
+		return err
+	}
+	if !isDirWritable(dataDir) {
+		return &ConfigError{Code: "data_dir_unwritable", Message: "持久化数据目录不可写"}
+	}
+	l.Bootstrap.DataDir = dataDir
+
+	// DBPath（空字符串回退默认时不覆盖来源标记）
+	var rawDBPath string
+	l.sources["dbPath"] = SourceDefault
+	if fc.DBPath != nil && strings.TrimSpace(*fc.DBPath) != "" {
+		rawDBPath = strings.TrimSpace(*fc.DBPath)
+		l.sources["dbPath"] = SourceFile
+	}
+	if v, ok := envMap["EASYMUSIC_DB_PATH"]; ok && strings.TrimSpace(v) != "" {
+		rawDBPath = strings.TrimSpace(v)
+		l.sources["dbPath"] = SourceEnv
+	}
+	var dbDir string
+	if rawDBPath == "" {
+		dbDir = dataDir
+		l.Bootstrap.DBPath = filepath.Join(dataDir, "easymusic.db")
+	} else {
+		parent, dbPath, err := resolveDBPath(rawDBPath)
+		if err != nil {
+			return err
+		}
+		if err := checkFS(parent); err != nil {
+			return err
+		}
+		if !isDirWritable(parent) {
+			return &ConfigError{Code: "data_dir_unwritable", Message: "数据库所在目录不可写"}
+		}
+		dbDir = parent
+		l.Bootstrap.DBPath = dbPath
+	}
+
+	// AllowedSourceRoots
+	var rawSources []string
+	l.sources["allowedSourceRoots"] = SourceDefault
+	if fc.AllowedSourceRoots != nil {
+		rawSources = append([]string(nil), (*fc.AllowedSourceRoots)...)
+		l.sources["allowedSourceRoots"] = SourceFile
+	}
+	if v, ok := envMap["EASYMUSIC_ALLOWED_SOURCE_ROOTS"]; ok {
+		if strings.TrimSpace(v) == "" {
+			rawSources = nil
+		} else {
+			parts := filepath.SplitList(v)
+			rawSources = make([]string, 0, len(parts))
+			for _, part := range parts {
+				trimmed := strings.TrimSpace(part)
+				if trimmed == "" {
+					return &ConfigError{Code: "invalid_config_value", Message: "只读来源目录列表中存在空路径"}
+				}
+				rawSources = append(rawSources, trimmed)
+			}
+		}
+		l.sources["allowedSourceRoots"] = SourceEnv
+	}
+	resolvedSources := make([]string, 0, len(rawSources))
+	for _, s := range rawSources {
+		if strings.TrimSpace(s) == "" {
+			return &ConfigError{Code: "invalid_config_value", Message: "只读来源目录列表中存在空路径"}
+		}
+		resolved, err := resolveExistingDir(s)
+		if err != nil {
+			return &ConfigError{Code: "invalid_source_dir", Message: "只读来源目录不存在或不是目录"}
+		}
+		resolvedSources = append(resolvedSources, resolved)
+	}
+	l.Bootstrap.AllowedSourceRoots = resolvedSources
+
+	// BackupDir（空字符串表示未启用备份目录，保留 SourceDefault）
+	var rawBackupDir string
+	l.sources["backupDir"] = SourceDefault
+	if fc.BackupDir != nil && strings.TrimSpace(*fc.BackupDir) != "" {
+		rawBackupDir = strings.TrimSpace(*fc.BackupDir)
+		l.sources["backupDir"] = SourceFile
+	}
+	if v, ok := envMap["EASYMUSIC_BACKUP_DIR"]; ok && strings.TrimSpace(v) != "" {
+		rawBackupDir = strings.TrimSpace(v)
+		l.sources["backupDir"] = SourceEnv
+	}
+	if rawBackupDir != "" {
+		backupDir, err := resolveExistingDir(rawBackupDir)
+		if err != nil {
+			return &ConfigError{Code: "invalid_backup_dir", Message: "备份目录不存在或不是目录"}
+		}
+		if !isDirWritable(backupDir) {
+			return &ConfigError{Code: "invalid_backup_dir", Message: "备份目录不可写"}
+		}
+		l.Bootstrap.BackupDir = backupDir
+	}
+
+	// CacheDir & TempDir
+	cacheSub, err := resolveOptionalSubdir(fc.CacheDir, envMap, "EASYMUSIC_CACHE_DIR", filepath.Join(dataDir, "cache"), "cacheDir", l.sources)
+	if err != nil {
+		return err
+	}
+	l.Bootstrap.CacheDir = cacheSub.path
+
+	tempSub, err := resolveOptionalSubdir(fc.TempDir, envMap, "EASYMUSIC_TEMP_DIR", filepath.Join(dataDir, "temp"), "tempDir", l.sources)
+	if err != nil {
+		return err
+	}
+	l.Bootstrap.TempDir = tempSub.path
+
+	return validateDirectoryIsolation(dataDir, dbDir, resolvedSources, l.Bootstrap.BackupDir, cacheSub, tempSub)
+}
+
+func (l *BootstrapLoader) resolveToolsAndOps(fc fileConfig, envMap map[string]string, lookPath func(string) (string, error)) error {
+	var err error
+	l.Bootstrap.FFmpegPath, err = resolveAudioTool(fc.FFmpegPath, envMap, "EASYMUSIC_FFMPEG_PATH", "ffmpeg", "ffmpegPath", "FFmpeg", l.sources, lookPath)
+	if err != nil {
+		return err
+	}
+	l.Bootstrap.FFprobePath, err = resolveAudioTool(fc.FFprobePath, envMap, "EASYMUSIC_FFPROBE_PATH", "ffprobe", "ffprobePath", "ffprobe", l.sources, lookPath)
+	if err != nil {
+		return err
+	}
+
+	// LogLevel（显式设为空字符串应拒绝，避免产生空级别）
+	l.sources["logLevel"] = SourceDefault
+	if fc.LogLevel != nil {
+		l.Bootstrap.LogLevel = strings.ToLower(strings.TrimSpace(*fc.LogLevel))
+		l.sources["logLevel"] = SourceFile
+	}
+	if v, ok := envMap["EASYMUSIC_LOG_LEVEL"]; ok {
+		l.Bootstrap.LogLevel = strings.ToLower(strings.TrimSpace(v))
+		l.sources["logLevel"] = SourceEnv
+	}
+	if _, err := parseLogLevel(l.Bootstrap.LogLevel); err != nil {
+		return err
+	}
+
+	// ShutdownTimeout
+	shutdownSec := 10
+	l.sources["shutdownTimeoutSeconds"] = SourceDefault
+	if fc.ShutdownTimeoutSeconds != nil {
+		shutdownSec = *fc.ShutdownTimeoutSeconds
+		l.sources["shutdownTimeoutSeconds"] = SourceFile
+	}
+	if v, ok := envMap["EASYMUSIC_SHUTDOWN_TIMEOUT_SECONDS"]; ok {
+		parsed, err := parseIntStrict(v, "invalid_config_value", "关闭超时须为 1–300 的整数秒")
+		if err != nil {
+			return err
+		}
+		shutdownSec = parsed
+		l.sources["shutdownTimeoutSeconds"] = SourceEnv
+	}
+	if shutdownSec < 1 || shutdownSec > 300 {
+		return &ConfigError{Code: "invalid_config_value", Message: "关闭超时须为 1–300 的整数秒"}
+	}
+	l.Bootstrap.ShutdownTimeout = time.Duration(shutdownSec) * time.Second
+	return nil
+}
+
+func resolveAudioTool(fileVal *string, envMap map[string]string, envKey, defaultName, fieldKey, label string, sources map[string]ConfigSource, lookPath func(string) (string, error)) (string, error) {
+	val := defaultName
+	sources[fieldKey] = SourceDefault
+	if fileVal != nil {
+		v := strings.TrimSpace(*fileVal)
+		if v == "" {
+			return "", &ConfigError{Code: "invalid_audio_tool", Message: label + " 路径不能为空"}
+		}
+		val = v
+		sources[fieldKey] = SourceFile
+	}
+	if v, ok := envMap[envKey]; ok {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return "", &ConfigError{Code: "invalid_audio_tool", Message: label + " 路径不能为空"}
+		}
+		val = v
+		sources[fieldKey] = SourceEnv
+	}
+	// 仅当显式覆盖为非默认工具路径时在启动期强制 LookPath；默认命令名在未启用音频功能的主机上按需查找。
+	if val != defaultName {
+		if _, err := lookPath(val); err != nil {
+			return "", &ConfigError{Code: "invalid_audio_tool", Message: "显式指定的 " + label + " 工具不可用"}
+		}
+	}
+	return val, nil
 }
 
 // Resolve 执行第二阶段配置合并：按 env > file > db > default 确定可变业务设置与锁定状态。
@@ -589,39 +606,22 @@ func (l *BootstrapLoader) Resolve(dbSettings map[string]string) (*Config, error)
 	}
 
 	// 解析 DB 中的可变配置（未知键或非法值拒绝，部署级键即使误写入 DB 也绝不生效）
-	dbParsed := rawRuntime{}
+	var dbParsed rawRuntime
 	for key, val := range dbSettings {
 		if !IsMutableSettingKey(key) {
 			return nil, &ConfigError{Code: "unknown_config", Message: "数据库包含未知或受限的配置键"}
 		}
-		if err := ValidateSettingValue(key, val); err != nil {
+		if err := applyRuntimeSettingString(&dbParsed, key, val); err != nil {
 			return nil, err
-		}
-		switch key {
-		case SettingTranscodeEnabled:
-			b, _ := parseBoolStrict(val)
-			dbParsed.transcodeEnabled = &b
-		case SettingTranscodeMaxJobs:
-			n, _ := parseIntStrict(val, "invalid_config_value", "")
-			dbParsed.transcodeMaxJobs = &n
-		case SettingTranscodeCacheMaxBytes:
-			n, _ := parseInt64Strict(val, "invalid_config_value", "")
-			dbParsed.transcodeCacheMaxBytes = &n
-		case SettingDefaultQuality:
-			q := strings.TrimSpace(val)
-			dbParsed.defaultQuality = &q
-		case SettingScanMaxConcurrency:
-			n, _ := parseIntStrict(val, "invalid_config_value", "")
-			dbParsed.scanMaxConcurrency = &n
 		}
 	}
 
 	// 合并优先级：env > file > db > default
-	srcTranscodeEnabled := resolveBool(&cfg.Runtime.TranscodeEnabled, dbParsed.transcodeEnabled, l.fileRuntime.transcodeEnabled, l.envRuntime.transcodeEnabled)
-	srcTranscodeMaxJobs := resolveInt(&cfg.Runtime.TranscodeMaxJobs, dbParsed.transcodeMaxJobs, l.fileRuntime.transcodeMaxJobs, l.envRuntime.transcodeMaxJobs)
-	srcTranscodeCacheMaxBytes := resolveInt64(&cfg.Runtime.TranscodeCacheMaxBytes, dbParsed.transcodeCacheMaxBytes, l.fileRuntime.transcodeCacheMaxBytes, l.envRuntime.transcodeCacheMaxBytes)
-	srcDefaultQuality := resolveString(&cfg.Runtime.DefaultQuality, dbParsed.defaultQuality, l.fileRuntime.defaultQuality, l.envRuntime.defaultQuality)
-	srcScanMaxConcurrency := resolveInt(&cfg.Runtime.ScanMaxConcurrency, dbParsed.scanMaxConcurrency, l.fileRuntime.scanMaxConcurrency, l.envRuntime.scanMaxConcurrency)
+	srcTranscodeEnabled := resolveValue(&cfg.Runtime.TranscodeEnabled, dbParsed.transcodeEnabled, l.fileRuntime.transcodeEnabled, l.envRuntime.transcodeEnabled)
+	srcTranscodeMaxJobs := resolveValue(&cfg.Runtime.TranscodeMaxJobs, dbParsed.transcodeMaxJobs, l.fileRuntime.transcodeMaxJobs, l.envRuntime.transcodeMaxJobs)
+	srcTranscodeCacheMaxBytes := resolveValue(&cfg.Runtime.TranscodeCacheMaxBytes, dbParsed.transcodeCacheMaxBytes, l.fileRuntime.transcodeCacheMaxBytes, l.envRuntime.transcodeCacheMaxBytes)
+	srcDefaultQuality := resolveValue(&cfg.Runtime.DefaultQuality, dbParsed.defaultQuality, l.fileRuntime.defaultQuality, l.envRuntime.defaultQuality)
+	srcScanMaxConcurrency := resolveValue(&cfg.Runtime.ScanMaxConcurrency, dbParsed.scanMaxConcurrency, l.fileRuntime.scanMaxConcurrency, l.envRuntime.scanMaxConcurrency)
 
 	// 构建来源与锁定元数据
 	addDeploymentField := func(key string, value any, sensitive bool) {
@@ -660,58 +660,7 @@ func (l *BootstrapLoader) Resolve(dbSettings map[string]string) (*Config, error)
 	return cfg, nil
 }
 
-func resolveBool(target *bool, dbVal, fileVal, envVal *bool) ConfigSource {
-	src := SourceDefault
-	if dbVal != nil {
-		*target = *dbVal
-		src = SourceDB
-	}
-	if fileVal != nil {
-		*target = *fileVal
-		src = SourceFile
-	}
-	if envVal != nil {
-		*target = *envVal
-		src = SourceEnv
-	}
-	return src
-}
-
-func resolveInt(target *int, dbVal, fileVal, envVal *int) ConfigSource {
-	src := SourceDefault
-	if dbVal != nil {
-		*target = *dbVal
-		src = SourceDB
-	}
-	if fileVal != nil {
-		*target = *fileVal
-		src = SourceFile
-	}
-	if envVal != nil {
-		*target = *envVal
-		src = SourceEnv
-	}
-	return src
-}
-
-func resolveInt64(target *int64, dbVal, fileVal, envVal *int64) ConfigSource {
-	src := SourceDefault
-	if dbVal != nil {
-		*target = *dbVal
-		src = SourceDB
-	}
-	if fileVal != nil {
-		*target = *fileVal
-		src = SourceFile
-	}
-	if envVal != nil {
-		*target = *envVal
-		src = SourceEnv
-	}
-	return src
-}
-
-func resolveString(target *string, dbVal, fileVal, envVal *string) ConfigSource {
+func resolveValue[T any](target *T, dbVal, fileVal, envVal *T) ConfigSource {
 	src := SourceDefault
 	if dbVal != nil {
 		*target = *dbVal
@@ -795,7 +744,6 @@ func loadJSONConfig(path string) (fileConfig, error) {
 		}
 		return fc, &ConfigError{Code: "invalid_config_value", Message: "配置文件格式或字段类型无效"}
 	}
-	// 拒绝尾随多余 JSON 内容
 	var trailing any
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return fc, &ConfigError{Code: "invalid_config_value", Message: "配置文件包含多余内容"}
@@ -805,37 +753,22 @@ func loadJSONConfig(path string) (fileConfig, error) {
 
 func parseEnvRuntime(envMap map[string]string) (rawRuntime, error) {
 	var r rawRuntime
-	if v, ok := envMap["EASYMUSIC_TRANSCODE_ENABLED"]; ok {
-		b, err := parseBoolStrict(v)
-		if err != nil {
-			return r, err
-		}
-		r.transcodeEnabled = &b
+	mapping := []struct {
+		envKey string
+		dbKey  string
+	}{
+		{"EASYMUSIC_TRANSCODE_ENABLED", SettingTranscodeEnabled},
+		{"EASYMUSIC_TRANSCODE_MAX_JOBS", SettingTranscodeMaxJobs},
+		{"EASYMUSIC_TRANSCODE_CACHE_MAX_BYTES", SettingTranscodeCacheMaxBytes},
+		{"EASYMUSIC_DEFAULT_QUALITY", SettingDefaultQuality},
+		{"EASYMUSIC_SCAN_MAX_CONCURRENCY", SettingScanMaxConcurrency},
 	}
-	if v, ok := envMap["EASYMUSIC_TRANSCODE_MAX_JOBS"]; ok {
-		n, err := parseIntStrict(v, "invalid_config_value", "转码并发上限须为 0–8 的整数")
-		if err != nil {
-			return r, err
+	for _, item := range mapping {
+		if v, ok := envMap[item.envKey]; ok {
+			if err := applyRuntimeSettingString(&r, item.dbKey, v); err != nil {
+				return r, err
+			}
 		}
-		r.transcodeMaxJobs = &n
-	}
-	if v, ok := envMap["EASYMUSIC_TRANSCODE_CACHE_MAX_BYTES"]; ok {
-		n, err := parseInt64Strict(v, "invalid_config_value", "转码缓存上限须为非负整数")
-		if err != nil {
-			return r, err
-		}
-		r.transcodeCacheMaxBytes = &n
-	}
-	if v, ok := envMap["EASYMUSIC_DEFAULT_QUALITY"]; ok {
-		q := strings.TrimSpace(v)
-		r.defaultQuality = &q
-	}
-	if v, ok := envMap["EASYMUSIC_SCAN_MAX_CONCURRENCY"]; ok {
-		n, err := parseIntStrict(v, "invalid_config_value", "扫描并发数须为 1–8 的整数")
-		if err != nil {
-			return r, err
-		}
-		r.scanMaxConcurrency = &n
 	}
 	return r, nil
 }
@@ -918,16 +851,20 @@ type optionalSubdir struct {
 func resolveOptionalSubdir(fileVal *string, envMap map[string]string, envKey, defaultPath, fieldKey string, sources map[string]ConfigSource) (optionalSubdir, error) {
 	var raw string
 	sources[fieldKey] = SourceDefault
-	if fileVal != nil {
+	if fileVal != nil && strings.TrimSpace(*fileVal) != "" {
 		raw = strings.TrimSpace(*fileVal)
 		sources[fieldKey] = SourceFile
 	}
-	if v, ok := envMap[envKey]; ok {
+	if v, ok := envMap[envKey]; ok && strings.TrimSpace(v) != "" {
 		raw = strings.TrimSpace(v)
 		sources[fieldKey] = SourceEnv
 	}
 	if raw == "" {
-		return optionalSubdir{path: defaultPath, custom: false}, nil
+		// 若默认子目录已存在于磁盘（含符号链接），解析其真实路径以便隔离校验识别别名。
+		if resolved, err := resolveExistingDir(defaultPath); err == nil {
+			return optionalSubdir{path: resolved, custom: false}, nil
+		}
+		return optionalSubdir{path: filepath.Clean(defaultPath), custom: false}, nil
 	}
 	resolved, err := resolveExistingDir(raw)
 	if err != nil || !isDirWritable(resolved) {
@@ -1006,22 +943,25 @@ func validateDirectoryIsolation(dataDir, dbDir string, sources []string, backupD
 		}
 	}
 
-	// 3. 自定义缓存/临时目录与只读来源、备份目录、数据根祖先及彼此间必须隔离
+	// 3. 缓存/临时目录（无论默认还是自定义）均须与只读来源、备份目录、数据库目录及彼此隔离
 	checkAux := func(aux optionalSubdir) error {
-		if !aux.custom {
-			return nil
-		}
 		for _, src := range sources {
-			if !dirsSeparate(aux.path, src) {
+			if !pathsSeparate(aux.path, src) {
 				return &ConfigError{Code: "path_overlap", Message: "缓存或临时目录不能与只读来源目录重合或嵌套"}
 			}
 		}
-		if backupDir != "" && !dirsSeparate(aux.path, backupDir) {
+		if backupDir != "" && !pathsSeparate(aux.path, backupDir) {
 			return &ConfigError{Code: "path_overlap", Message: "缓存或临时目录不能与备份目录重合或嵌套"}
 		}
-		// 允许自定义目录位于 dataDir 内部子目录，但禁止与 dataDir/dbDir 相同或成为其祖先。
-		if !dirOutsideOrChildOf(dataDir, aux.path) || !dirOutsideOrChildOf(dbDir, aux.path) {
-			return &ConfigError{Code: "path_overlap", Message: "缓存或临时目录不能与数据或数据库目录重合或包含它们"}
+		// 允许位于 dataDir 内部子目录，但禁止与 dataDir 相同或成为其祖先；同时禁止与 dbDir 重合或嵌套。
+		if !pathOutside(dataDir, aux.path) {
+			return &ConfigError{Code: "path_overlap", Message: "缓存或临时目录不能与数据目录重合或包含数据目录"}
+		}
+		if dbDir != dataDir && !pathsSeparate(dbDir, aux.path) {
+			return &ConfigError{Code: "path_overlap", Message: "数据库目录不能与缓存或临时目录重合或嵌套"}
+		}
+		if dbDir == dataDir && !pathOutside(dbDir, aux.path) {
+			return &ConfigError{Code: "path_overlap", Message: "缓存或临时目录不能与数据库目录重合或包含数据库目录"}
 		}
 		return nil
 	}
@@ -1031,18 +971,17 @@ func validateDirectoryIsolation(dataDir, dbDir string, sources []string, backupD
 	if err := checkAux(temp); err != nil {
 		return err
 	}
-	if cache.custom && temp.custom && !dirsSeparate(cache.path, temp.path) {
+	if !pathsSeparate(cache.path, temp.path) {
 		return &ConfigError{Code: "path_overlap", Message: "缓存目录与临时目录不能重合或嵌套"}
 	}
 	return nil
 }
 
-// dirsSeparate 返回两个已解析目录是否互不包含且不为同一目录（按文件系统身份比较）。
+// dirsSeparate 返回两个已存在目录是否互不包含且不为同一目录（按文件系统身份比较）。
 func dirsSeparate(a, b string) bool {
 	return dirOutside(a, b) && dirOutside(b, a)
 }
 
-// dirOutside 判断 target 是否完全位于 parent 之外（不相同且不是其后代）。
 func dirOutside(target, parent string) bool {
 	parentInfo, err := os.Stat(parent)
 	if err != nil {
@@ -1062,7 +1001,25 @@ func dirOutside(target, parent string) bool {
 	}
 }
 
-// dirOutsideOrChildOf 要求 candidate 不是 base 本身，也不是 base 的祖先目录。
-func dirOutsideOrChildOf(base, candidate string) bool {
-	return dirOutside(base, candidate)
+// pathsSeparate 在路径可能尚未创建（如默认 <dataDir>/cache）时安全判断两路径是否重合或互相包含。
+func pathsSeparate(a, b string) bool {
+	return pathOutside(a, b) && pathOutside(b, a)
+}
+
+func pathOutside(target, parent string) bool {
+	_, errT := os.Stat(target)
+	_, errP := os.Stat(parent)
+	if errT == nil && errP == nil {
+		return dirOutside(target, parent)
+	}
+	cleanT := filepath.Clean(target)
+	cleanP := filepath.Clean(parent)
+	rel, err := filepath.Rel(cleanP, cleanT)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return false
+	}
+	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

@@ -247,14 +247,14 @@ func normalizeMigrations(in []Migration) ([]Migration, error) {
 	sort.Slice(out, func(i, j int) bool { return out[i].Version < out[j].Version })
 	for i, m := range out {
 		expected := i + 1
-		if m.Version != expected || m.Module == "" || m.Name == "" || m.UpSQL == "" {
-			return nil, &StoreError{Code: "migration_invalid", Message: "迁移版本序列无效或缺少必需脚本"}
+		if m.Version != expected || m.Module == "" || m.Name == "" || m.UpSQL == "" || m.DownSQL == "" {
+			return nil, &StoreError{Code: "migration_invalid", Message: "迁移版本序列无效或缺少必需的升级/回退脚本"}
 		}
 	}
 	return out, nil
 }
 
-// inspectTargetFile 在调用 SQLite 前以纯只读方式校验既有文件的 100 字节 SQLite 头。
+// inspectTargetFile 在调用 SQLite 前以纯只读方式校验既有文件的 SQLite 头及未 checkpoint 的 WAL 帧。
 func inspectTargetFile(path string, targetVersion int) (isNew bool, err error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -286,6 +286,16 @@ func inspectTargetFile(path string, targetVersion int) (isNew bool, err error) {
 
 	userVer := int(binary.BigEndian.Uint32(hdr[60:64]))
 	appID := int(binary.BigEndian.Uint32(hdr[68:72]))
+
+	// 若存在未 checkpoint 的 -wal 文件，以纯只读方式扫描已提交的 1 号页帧覆盖版本号与标识，
+	// 防止对 P0 或更高版本活动 WAL 副本触发 SQLite 写操作或创建 -shm 文件。
+	if walUserVer, walAppID, ok, err := inspectCommittedWALPage1(path + "-wal"); err != nil {
+		return false, &StoreError{Code: "store_corrupt", Message: "无法只读解析既有 WAL 日志", cause: err}
+	} else if ok {
+		userVer = walUserVer
+		appID = walAppID
+	}
+
 	switch appID {
 	case p0ApplicationID:
 		return false, &StoreError{Code: "store_p0_unsupported", Message: "检测到 P0 实验库，正式服务禁止接管或写入"}
@@ -297,6 +307,73 @@ func inspectTargetFile(path string, targetVersion int) (isNew bool, err error) {
 	default:
 		return false, &StoreError{Code: "store_unknown_db", Message: "检测到未知来源的数据库文件，已拒绝打开"}
 	}
+}
+
+// inspectCommittedWALPage1 纯只读扫描 SQLite WAL 文件中已提交事务的最后一个 1 号页头。
+func inspectCommittedWALPage1(walPath string) (userVer int, appID int, found bool, err error) {
+	info, err := os.Lstat(walPath)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && info.Size() == 0) {
+		return 0, 0, false, nil
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return 0, 0, false, errors.New("invalid wal file")
+	}
+	if info.Size() < 32 {
+		return 0, 0, false, nil
+	}
+
+	f, err := os.Open(walPath)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	defer f.Close()
+
+	var walHdr [32]byte
+	if _, err := io.ReadFull(f, walHdr[:]); err != nil {
+		return 0, 0, false, err
+	}
+	magic := binary.BigEndian.Uint32(walHdr[0:4])
+	if magic != 0x377f0682 && magic != 0x377f0683 {
+		return 0, 0, false, nil
+	}
+	pageSize := int(binary.BigEndian.Uint32(walHdr[8:12]))
+	if pageSize < 512 || pageSize > 65536 || pageSize&(pageSize-1) != 0 {
+		return 0, 0, false, nil
+	}
+	salt1 := binary.BigEndian.Uint32(walHdr[16:20])
+	salt2 := binary.BigEndian.Uint32(walHdr[20:24])
+
+	frame := make([]byte, 24+pageSize)
+	var pendingPage1 []byte
+	var committedPage1 []byte
+
+	for {
+		_, readErr := io.ReadFull(f, frame)
+		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+			break
+		}
+		if readErr != nil {
+			return 0, 0, false, readErr
+		}
+		fSalt1 := binary.BigEndian.Uint32(frame[8:12])
+		fSalt2 := binary.BigEndian.Uint32(frame[12:16])
+		if fSalt1 != salt1 || fSalt2 != salt2 {
+			// WAL 循环复用时后续帧属于旧代盐值，当前有效日志到此结束。
+			break
+		}
+		pgno := binary.BigEndian.Uint32(frame[0:4])
+		dbSize := binary.BigEndian.Uint32(frame[4:8])
+		if pgno == 1 && len(frame) >= 24+100 {
+			pendingPage1 = append(pendingPage1[:0], frame[24:24+100]...)
+		}
+		if dbSize > 0 && len(pendingPage1) == 100 {
+			committedPage1 = append(committedPage1[:0], pendingPage1...)
+		}
+	}
+	if len(committedPage1) != 100 || string(committedPage1[:16]) != "SQLite format 3\x00" {
+		return 0, 0, false, nil
+	}
+	return int(binary.BigEndian.Uint32(committedPage1[60:64])), int(binary.BigEndian.Uint32(committedPage1[68:72])), true, nil
 }
 
 func (s *Store) initialize(ctx context.Context, isNew bool, migrations []Migration, targetVersion int) error {
@@ -331,9 +408,13 @@ func (s *Store) initialize(ctx context.Context, isNew bool, migrations []Migrati
 		}
 
 		// 校验 schema_migrations 记录与 user_version 一致
-		var recorded int
-		if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations").Scan(&recorded); err != nil {
+		recordedRows, err := queries.New(s.db).ListMigrations(ctx)
+		if err != nil {
 			return &StoreError{Code: "store_corrupt", Message: "无法核验迁移元数据表", cause: err}
+		}
+		recorded := 0
+		if len(recordedRows) > 0 {
+			recorded = int(recordedRows[len(recordedRows)-1].Version)
 		}
 		if recorded != userVer {
 			return &StoreError{Code: "store_corrupt", Message: "数据库迁移记录与结构版本不一致"}
@@ -370,14 +451,14 @@ func (s *Store) initialize(ctx context.Context, isNew bool, migrations []Migrati
 		return nil
 	}
 
-	// 首次创建空白库
+	// 首次创建空白库：先在默认回滚日志模式下提交初始迁移，确保主文件第 1 页原子写入 application_id 与 user_version，再切换 WAL。
 	migStart := time.Now()
+	if err := s.applyMigrations(ctx, migrations); err != nil {
+		return err
+	}
 	var journal string
 	if err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&journal); err != nil || journal != "wal" {
 		return &StoreError{Code: "store_wal_unavailable", Message: "SQLite WAL 模式不可用", cause: err}
-	}
-	if err := s.applyMigrations(ctx, migrations); err != nil {
-		return err
 	}
 	if err := s.checkpointHeader(ctx); err != nil {
 		return err
@@ -670,6 +751,9 @@ func (s *Store) Snapshot(ctx context.Context, destPath string) error {
 	if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", tmpPath); err != nil {
 		return err
 	}
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		return err
+	}
 	if err := verifyStandaloneIntegrity(ctx, tmpPath); err != nil {
 		return err
 	}
@@ -768,12 +852,14 @@ func (s *Store) Close(ctx context.Context) error {
 	s.closeOnce.Do(func() {
 		s.closed.Store(true)
 		close(s.closing)
+		var drainErr error
 		select {
 		case s.writerSem <- struct{}{}:
 			defer func() { <-s.writerSem }()
 		case <-ctx.Done():
+			drainErr = ctx.Err()
 		}
-		closeErr = s.db.Close()
+		closeErr = errors.Join(drainErr, s.db.Close())
 	})
 	return closeErr
 }

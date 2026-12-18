@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"time"
 )
@@ -79,12 +80,13 @@ func Run(ctx context.Context, args []string, environ []string, stdout, stderr io
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		closeStore(5 * time.Second)
-		return fail(&ConfigError{Code: "listen_failed", Message: "监听失败，请检查监听地址与端口是否已占用或无权限"})
+		return fail(&RuntimeError{Code: "listen_failed", Message: "监听失败，请检查监听地址与端口是否已占用或无权限"})
 	}
 
 	// P1-01 尚未挂载音频串流与转码端点，能力按实际可用性如实公布；外部能力在 P1 阶段保持关闭。
 	handler := NewHTTPHandler(HTTPOptions{
 		DataDir: cfg.Bootstrap.DataDir,
+		DBDir:   filepath.Dir(cfg.Bootstrap.DBPath),
 		Store:   store,
 		Logger:  logger,
 		Capabilities: Capabilities{
@@ -126,7 +128,7 @@ func Run(ctx context.Context, args []string, environ []string, stdout, stderr io
 		closeStore(cfg.Bootstrap.ShutdownTimeout)
 		if err != nil {
 			logger.ServerShutdown("serve_error", 0)
-			return &ConfigError{Code: "serve_error", Message: "HTTP 服务异常退出"}
+			return &RuntimeError{Code: "serve_error", Message: "HTTP 服务异常退出"}
 		}
 		return nil
 	case <-ctx.Done():
@@ -135,10 +137,19 @@ func Run(ctx context.Context, args []string, environ []string, stdout, stderr io
 		defer cancel()
 
 		httpErr := srv.Shutdown(shutdownCtx)
-		storeErr := store.Close(shutdownCtx)
+		if httpErr != nil {
+			_ = srv.Close()
+		}
+		storeCtx := shutdownCtx
+		var cancelStore context.CancelFunc
+		if storeCtx.Err() != nil {
+			storeCtx, cancelStore = context.WithTimeout(context.Background(), time.Second)
+			defer cancelStore()
+		}
+		storeErr := store.Close(storeCtx)
 		if httpErr != nil || storeErr != nil {
 			logger.ServerShutdown("shutdown_timeout", time.Since(shutdownStart))
-			return &ConfigError{Code: "shutdown_timeout", Message: "服务优雅退出超时"}
+			return &RuntimeError{Code: "shutdown_timeout", Message: "服务优雅退出超时"}
 		}
 		logger.ServerShutdown("ok", time.Since(shutdownStart))
 		return nil
