@@ -29,6 +29,22 @@ The planning snapshot contains no repackaged application code, music, fonts, art
 
 - [Unicode 17.0.0 Unihan](https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip)，Copyright © Unicode, Inc.，Unicode-3.0。正式 Go 服务内嵌由 `kMandarin` 提取的[普通话注音表](server/internal/catalogscan/unihan/kMandarin.txt)，用于离线查询。导出时选首读音、去声调并按码点排序，过程及摘要见[检索验收记录](docs/development/member-search.md)。分发正式服务时随附[原始许可声明](server/internal/catalogscan/unihan/LICENSE.txt)。
 
+## P1 同源管理后台（Q57 前端构建与内嵌依赖）
+
+管理后台源码位于 [admin/](admin/)，锁定清单位于 [admin/package.json](admin/package.json) 与 [admin/package-lock.json](admin/package-lock.json)，确定性离线构建产物通过 `//go:embed` 内嵌于 [server/internal/adminui/dist/](server/internal/adminui/dist/)。路由、状态机、双语 i18n 与 SVG 图标均在仓内自写，不加载任何远程 CDN 脚本、字体或样式。
+
+- [react](https://www.npmjs.com/package/react) `19.3.1`，MIT，Meta Platforms, Inc.，运行期组件树渲染（打入内嵌 JS 产物）。
+- [react-dom](https://www.npmjs.com/package/react-dom) `19.3.1`，MIT，Meta Platforms, Inc.，运行期浏览器 DOM 挂载（打入内嵌 JS 产物）。
+- [vite](https://www.npmjs.com/package/vite) `8.4.4`，MIT，Evan You and Vite contributors，仅构建时打包与开发代理，不进入最终发行二进制。
+- [@vitejs/plugin-react](https://www.npmjs.com/package/@vitejs/plugin-react) `6.3.1`，MIT，Vite contributors，仅构建时 React JSX 编译。
+- [tailwindcss](https://www.npmjs.com/package/tailwindcss) `4.3.5`，MIT，Tailwind Labs, Inc.，构建时按需生成静态 CSS（仅产物 CSS 进入内嵌目录）。
+- [@tailwindcss/vite](https://www.npmjs.com/package/@tailwindcss/vite) `4.3.5`，MIT，Tailwind Labs, Inc.，仅构建时 Vite Tailwind 集成插件。
+- [typescript](https://www.npmjs.com/package/typescript) `5.9.3`，Apache-2.0，Microsoft Corporation，仅构建与类型检查时使用。
+- [@types/react](https://www.npmjs.com/package/@types/react) `19.3.4`，MIT，DefinitelyTyped contributors，仅类型检查时使用。
+- [@types/react-dom](https://www.npmjs.com/package/@types/react-dom) `19.3.0`，MIT，DefinitelyTyped contributors，仅类型检查时使用。
+
+以上依赖均未经源码修改，完整传递依赖与完整性摘要固定于 [admin/package-lock.json](admin/package-lock.json)。正式发布前按 `react` / `react-dom` 实际随包范围收齐许可文本。
+
 ## V10 本地镜像
 
 [Dockerfile](scripts/p0/Dockerfile)以 Debian trixie-slim 为基础，按多架构摘要固定基础层和 [mwader/static-ffmpeg](https://github.com/wader/static-ffmpeg) 7.1.1。仅原样复制 FFmpeg 和 ffprobe 两个命令到 /usr/bin，独立进程调用。工具声明 Copyright (c) the FFmpeg developers，启用 --enable-gpl 和 --enable-version3。基础系统声明见镜像 /usr/share/doc，构建目录 packages.txt、ffmpeg.txt、ffprobe.txt 分别记录系统包和工具构建选项。Go 依赖由 server/go.mod 和 go.sum 固定。仅本地验证，未分发镜像。分发前仍须逐项复核静态链接库、许可文本及对应源码提供义务。

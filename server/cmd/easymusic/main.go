@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/yongchangsong/easy-music/server/internal/adminui"
 	"github.com/yongchangsong/easy-music/server/internal/auth"
 	"github.com/yongchangsong/easy-music/server/internal/catalogscan"
 	"github.com/yongchangsong/easy-music/server/internal/platform"
@@ -63,6 +64,7 @@ func main() {
 			uploads := catalogscan.StartUploads(ctx, scanner)
 			memberCatalog := catalogscan.NewMemberCatalog(store)
 			return func(mux *http.ServeMux) {
+				adminui.Register(mux)
 				authHTTP.Register(mux)
 				scanner.Register(mux, authHTTP.RequireAdmin)
 				uploads.Register(mux, authHTTP)
