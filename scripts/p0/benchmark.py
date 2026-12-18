@@ -45,12 +45,21 @@ def documents(count):
     return rows
 
 
+def cgroup():
+    """兼容容器命名空间根目录和宿主上的嵌套 cgroup v2。"""
+    root = Path("/sys/fs/cgroup")
+    relative = next(line.split(":", 2)[2] for line in Path("/proc/self/cgroup").read_text().splitlines()
+                    if line.startswith("0::"))
+    nested = root / relative.lstrip("/")
+    return nested if (nested / "memory.current").is_file() else root
+
+
 def resource(pid):
     status = Path(f"/proc/{pid}/status").read_text().splitlines()
     rss = int(next(s for s in status if s.startswith("VmRSS:")).split()[1]) * 1024
     stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
     io = dict(line.split(": ") for line in Path(f"/proc/{pid}/io").read_text().splitlines())
-    cg = Path("/sys/fs/cgroup")
+    cg = cgroup()
     return dict(rssBytes=rss, cpuSeconds=(int(stat[11])+int(stat[12]))/os.sysconf("SC_CLK_TCK"),
                 readBytes=int(io["read_bytes"]), writeBytes=int(io["write_bytes"]),
                 containerBytes=int((cg / "memory.current").read_text()))
@@ -151,8 +160,8 @@ def phase(server, name, seconds, clients, count, digest, round_number):
     result = dict(phase=name, round=round_number, seconds=elapsed, clients=clients, rows=count,
                   inputSha256=digest, seed=SEED, binarySha256=sha256(BINARY.read_bytes()).hexdigest(),
                   arch=platform.machine(), python=platform.python_version(),
-                  cpuLimit=Path("/sys/fs/cgroup/cpu.max").read_text().strip(),
-                  memoryLimit=Path("/sys/fs/cgroup/memory.max").read_text().strip(),
+                  cpuLimit=(cgroup() / "cpu.max").read_text().strip(),
+                  memoryLimit=(cgroup() / "memory.max").read_text().strip(),
                   audioSha256=sha256(ORIGINAL).hexdigest(), audioBytes=len(ORIGINAL),
                   readyMs=server.start_ms, rssBytes=summary([s["rssBytes"] for s in samples]),
                   containerBytes=summary([s["containerBytes"] for s in samples]),
