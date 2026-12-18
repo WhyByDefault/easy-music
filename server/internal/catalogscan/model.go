@@ -16,7 +16,20 @@ type scanJob struct {
 	Errors         int64         `json:"errors"`
 	LyricsWarnings int64         `json:"lyricsWarnings"`
 	Findings       []scanFinding `json:"findings"`
+	Empty          *emptyScan    `json:"empty,omitempty"`
 	pending        []scanFinding
+}
+
+type emptyScan struct {
+	Snapshot string      `json:"snapshot"`
+	Impact   emptyImpact `json:"impact"`
+}
+
+type emptyImpact struct {
+	Copies                   int64  `json:"copies"`
+	Tracks                   int64  `json:"tracks"`
+	TracksWithoutOtherCopies int64  `json:"tracksWithoutOtherCopies"`
+	ExpiresAt                string `json:"expiresAt"`
 }
 
 type scanFinding struct {

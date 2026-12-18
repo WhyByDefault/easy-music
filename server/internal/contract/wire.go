@@ -148,6 +148,7 @@ type CreateCatalogSourceRequest struct {
 type CatalogSource struct {
 	ID           string  `json:"id"`
 	LatestScanID *string `json:"latestScanId,omitempty"`
+	Status       *string `json:"status,omitempty"`
 }
 
 type CatalogSourcePage struct {
@@ -179,6 +180,7 @@ type CatalogScan struct {
 	Errors         int64                `json:"errors"`
 	LyricsWarnings int64                `json:"lyricsWarnings"`
 	Findings       []CatalogScanFinding `json:"findings"`
+	EmptyImpact    *CatalogEmptyImpact  `json:"emptyImpact,omitempty"`
 }
 
 type CatalogText struct {
@@ -250,4 +252,19 @@ type CatalogLyrics struct {
 type CatalogFindingPage struct {
 	Items      []CatalogScanFinding `json:"items"`
 	NextCursor *string              `json:"nextCursor,omitempty"`
+}
+
+type CatalogEmptyImpact struct {
+	Copies                   int64  `json:"copies"`
+	Tracks                   int64  `json:"tracks"`
+	TracksWithoutOtherCopies int64  `json:"tracksWithoutOtherCopies"`
+	ExpiresAt                string `json:"expiresAt"`
+}
+
+type CatalogTrackAvailability struct {
+	ID         string  `json:"id"`
+	Status     string  `json:"status"`
+	Copies     int64   `json:"copies"`
+	DelistedAt *string `json:"delistedAt,omitempty"`
+	RestoredAt *string `json:"restoredAt,omitempty"`
 }

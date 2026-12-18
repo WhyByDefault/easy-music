@@ -409,6 +409,11 @@ func (c *Scanner) collect(ctx context.Context, job *scanJob) string {
 		return "file_errors"
 	}
 	if job.Unique == 0 && len(old) != 0 {
+		snapshot, err := c.emptySnapshot(ctx, source)
+		if err != nil {
+			return "scan_incomplete"
+		}
+		job.Empty = &emptyScan{Snapshot: snapshot}
 		return "empty_source"
 	}
 	return ""
@@ -574,10 +579,6 @@ func cachedCandidates(ctx context.Context, tx *sql.Tx, job *scanJob, batch []sca
 
 // 只有完整、可核实且无错误的扫描才清理缺失。有效项与任务终态通过同一事务发布。
 func (c *Scanner) finish(ctx context.Context, job scanJob, reason string, publish bool) error {
-	progress, err := json.Marshal(job)
-	if err != nil {
-		return err
-	}
 	return c.store.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		q := queries.New(tx)
 		state, err := q.ReadScanState(ctx, job.ID)
@@ -591,6 +592,14 @@ func (c *Scanner) finish(ctx context.Context, job scanJob, reason string, publis
 		if state == "canceling" {
 			result, why = "canceled", ""
 		} else if publish {
+			if reason == "file_errors" {
+				// 路径被换曲也会清除旧关联，只有完整成功时才允许。
+				if err := q.DropUnconfirmedReplacements(ctx, queries.DropUnconfirmedReplacementsParams{
+					ScanID: job.ID, SourceID: job.SourceID,
+				}); err != nil {
+					return err
+				}
+			}
 			if err := q.PublishCovers(ctx, job.ID); err != nil {
 				return err
 			}
@@ -613,8 +622,27 @@ func (c *Scanner) finish(ctx context.Context, job scanJob, reason string, publis
 		if err := clearCandidates(ctx, tx, job.ID); err != nil {
 			return err
 		}
-		return q.FinishScan(ctx, queries.FinishScanParams{ID: job.ID, State: result, FinishReason: why, Progress: string(progress)})
+		if why == "empty_source" {
+			expires := time.Now().UTC().Add(emptyConfirmationLifetime).Format(time.RFC3339Nano)
+			impact, err := previewEmpty(ctx, q, job.SourceID, expires)
+			if err != nil {
+				return err
+			}
+			job.Empty.Impact = impact
+		} else {
+			job.Empty = nil
+		}
+		job.State = result
+		return writeScanResult(ctx, q, job, why)
 	})
+}
+
+func writeScanResult(ctx context.Context, q *queries.Queries, job scanJob, reason string) error {
+	progress, err := json.Marshal(job)
+	if err != nil {
+		return err
+	}
+	return q.FinishScan(ctx, queries.FinishScanParams{ID: job.ID, State: job.State, FinishReason: reason, Progress: string(progress)})
 }
 
 func clearCandidates(ctx context.Context, tx *sql.Tx, id string) error {

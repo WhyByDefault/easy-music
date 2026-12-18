@@ -417,12 +417,14 @@ export function readCreateCatalogSourceRequest(value: unknown): CreateCatalogSou
 export interface CatalogSource {
   id: string
   latestScanId?: string
+  status?: "degraded" | "suspected_empty"
 }
 export function isCatalogSource(value: unknown): value is CatalogSource {
   if (!isRecord(value)) return false
   const o = value
   return (typeof o.id === "string" && o.id.length <= 64) &&
-    (o.latestScanId === undefined || (typeof o.latestScanId === "string" && o.latestScanId.length <= 64))
+    (o.latestScanId === undefined || (typeof o.latestScanId === "string" && o.latestScanId.length <= 64)) &&
+    (o.status === undefined || (typeof o.status === "string" && (o.status === "degraded" || o.status === "suspected_empty")))
 }
 export function readCatalogSource(value: unknown): CatalogSource {
   if (!isCatalogSource(value)) throw Error("契约不匹配")
@@ -487,6 +489,7 @@ export interface CatalogScan {
   errors: number
   lyricsWarnings: number
   findings: CatalogScanFinding[]
+  emptyImpact?: CatalogEmptyImpact
 }
 export function isCatalogScan(value: unknown): value is CatalogScan {
   if (!isRecord(value)) return false
@@ -504,7 +507,8 @@ export function isCatalogScan(value: unknown): value is CatalogScan {
     (typeof o.unsupported === "number" && Number.isSafeInteger(o.unsupported) && o.unsupported >= 0) &&
     (typeof o.errors === "number" && Number.isSafeInteger(o.errors) && o.errors >= 0) &&
     (typeof o.lyricsWarnings === "number" && Number.isSafeInteger(o.lyricsWarnings) && o.lyricsWarnings >= 0) &&
-    (Array.isArray(o.findings) && o.findings.length <= 100 && o.findings.every((v0: unknown) => isCatalogScanFinding(v0)))
+    (Array.isArray(o.findings) && o.findings.length <= 100 && o.findings.every((v0: unknown) => isCatalogScanFinding(v0))) &&
+    (o.emptyImpact === undefined || isCatalogEmptyImpact(o.emptyImpact))
 }
 export function readCatalogScan(value: unknown): CatalogScan {
   if (!isCatalogScan(value)) throw Error("契约不匹配")
@@ -710,5 +714,45 @@ export function isCatalogFindingPage(value: unknown): value is CatalogFindingPag
 }
 export function readCatalogFindingPage(value: unknown): CatalogFindingPage {
   if (!isCatalogFindingPage(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogEmptyImpact {
+  copies: number
+  tracks: number
+  tracksWithoutOtherCopies: number
+  expiresAt: string
+}
+export function isCatalogEmptyImpact(value: unknown): value is CatalogEmptyImpact {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.copies === "number" && Number.isSafeInteger(o.copies) && o.copies >= 0) &&
+    (typeof o.tracks === "number" && Number.isSafeInteger(o.tracks) && o.tracks >= 0) &&
+    (typeof o.tracksWithoutOtherCopies === "number" && Number.isSafeInteger(o.tracksWithoutOtherCopies) && o.tracksWithoutOtherCopies >= 0) &&
+    isIsoUtcDateTime(o.expiresAt)
+}
+export function readCatalogEmptyImpact(value: unknown): CatalogEmptyImpact {
+  if (!isCatalogEmptyImpact(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogTrackAvailability {
+  id: string
+  status: "active" | "missing" | "unavailable" | "manual"
+  copies: number
+  delistedAt?: string
+  restoredAt?: string
+}
+export function isCatalogTrackAvailability(value: unknown): value is CatalogTrackAvailability {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.id === "string" && o.id.length <= 64) &&
+    (typeof o.status === "string" && (o.status === "active" || o.status === "missing" || o.status === "unavailable" || o.status === "manual")) &&
+    (typeof o.copies === "number" && Number.isSafeInteger(o.copies) && o.copies >= 0) &&
+    (o.delistedAt === undefined || isIsoUtcDateTime(o.delistedAt)) &&
+    (o.restoredAt === undefined || isIsoUtcDateTime(o.restoredAt))
+}
+export function readCatalogTrackAvailability(value: unknown): CatalogTrackAvailability {
+  if (!isCatalogTrackAvailability(value)) throw Error("契约不匹配")
   return value
 }

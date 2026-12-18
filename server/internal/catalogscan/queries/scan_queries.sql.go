@@ -82,6 +82,41 @@ func (q *Queries) DeleteScanFiles(ctx context.Context, scanID string) error {
 	return err
 }
 
+const delistTrack = `-- name: DelistTrack :exec
+INSERT INTO catalog_track_overrides(track_id,delisted,delisted_at)
+VALUES(?1,1,?2)
+ON CONFLICT(track_id) DO UPDATE SET delisted=1,delisted_at=excluded.delisted_at
+WHERE catalog_track_overrides.delisted=0
+`
+
+type DelistTrackParams struct {
+	TrackID    string
+	DelistedAt string
+}
+
+func (q *Queries) DelistTrack(ctx context.Context, arg DelistTrackParams) error {
+	_, err := q.db.ExecContext(ctx, delistTrack, arg.TrackID, arg.DelistedAt)
+	return err
+}
+
+const dropUnconfirmedReplacements = `-- name: DropUnconfirmedReplacements :exec
+DELETE FROM catalog_scan_files
+WHERE scan_id=?1 AND EXISTS (
+    SELECT 1 FROM catalog_copies c WHERE c.source_id=?2
+    AND c.path=catalog_scan_files.path AND c.track_id<>catalog_scan_files.track_id
+)
+`
+
+type DropUnconfirmedReplacementsParams struct {
+	ScanID   string
+	SourceID string
+}
+
+func (q *Queries) DropUnconfirmedReplacements(ctx context.Context, arg DropUnconfirmedReplacementsParams) error {
+	_, err := q.db.ExecContext(ctx, dropUnconfirmedReplacements, arg.ScanID, arg.SourceID)
+	return err
+}
+
 const enqueueScan = `-- name: EnqueueScan :exec
 INSERT INTO catalog_scans(id,source_id,mode,state) VALUES(?,?,?,'queued')
 `
@@ -117,6 +152,73 @@ func (q *Queries) FinishScan(ctx context.Context, arg FinishScanParams) error {
 		arg.ID,
 	)
 	return err
+}
+
+const latestSourceScan = `-- name: LatestSourceScan :one
+SELECT id FROM catalog_scans WHERE source_id=? ORDER BY seq DESC LIMIT 1
+`
+
+func (q *Queries) LatestSourceScan(ctx context.Context, sourceID string) (string, error) {
+	row := q.db.QueryRowContext(ctx, latestSourceScan, sourceID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const listRestorableCopies = `-- name: ListRestorableCopies :many
+SELECT c.source_id,c.path,c.digest,c.file_key, src.path AS source_path,src.identity,src.probe,src.probe_digest
+FROM catalog_copies c JOIN catalog_source_availability s ON s.id=c.source_id
+JOIN catalog_sources src ON src.id=c.source_id
+WHERE c.track_id=?1 AND c.file_key>?2 AND s.status='ready'
+ORDER BY c.file_key LIMIT 32
+`
+
+type ListRestorableCopiesParams struct {
+	TrackID string
+	Cursor  string
+}
+
+type ListRestorableCopiesRow struct {
+	SourceID    string
+	Path        string
+	Digest      string
+	FileKey     string
+	SourcePath  string
+	Identity    string
+	Probe       string
+	ProbeDigest string
+}
+
+func (q *Queries) ListRestorableCopies(ctx context.Context, arg ListRestorableCopiesParams) ([]ListRestorableCopiesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRestorableCopies, arg.TrackID, arg.Cursor)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRestorableCopiesRow
+	for rows.Next() {
+		var i ListRestorableCopiesRow
+		if err := rows.Scan(
+			&i.SourceID,
+			&i.Path,
+			&i.Digest,
+			&i.FileKey,
+			&i.SourcePath,
+			&i.Identity,
+			&i.Probe,
+			&i.ProbeDigest,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listScanFindings = `-- name: ListScanFindings :many
@@ -161,8 +263,9 @@ func (q *Queries) ListScanFindings(ctx context.Context, arg ListScanFindingsPara
 
 const listScanSources = `-- name: ListScanSources :many
 SELECT s.id,(SELECT job.id FROM catalog_scans job
- WHERE job.source_id=s.id ORDER BY job.seq DESC LIMIT 1) AS latest_scan_id
-FROM catalog_sources s WHERE s.id>?1 ORDER BY s.id LIMIT ?2
+ WHERE job.source_id=s.id ORDER BY job.seq DESC LIMIT 1) AS latest_scan_id,
+ CAST(s.status AS TEXT) AS status
+FROM catalog_source_availability s WHERE s.id>?1 ORDER BY s.id LIMIT ?2
 `
 
 type ListScanSourcesParams struct {
@@ -173,6 +276,7 @@ type ListScanSourcesParams struct {
 type ListScanSourcesRow struct {
 	ID           string
 	LatestScanID string
+	Status       string
 }
 
 func (q *Queries) ListScanSources(ctx context.Context, arg ListScanSourcesParams) ([]ListScanSourcesRow, error) {
@@ -184,7 +288,7 @@ func (q *Queries) ListScanSources(ctx context.Context, arg ListScanSourcesParams
 	var items []ListScanSourcesRow
 	for rows.Next() {
 		var i ListScanSourcesRow
-		if err := rows.Scan(&i.ID, &i.LatestScanID); err != nil {
+		if err := rows.Scan(&i.ID, &i.LatestScanID, &i.Status); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -279,6 +383,33 @@ func (q *Queries) NextQueuedScan(ctx context.Context) (string, error) {
 	var id string
 	err := row.Scan(&id)
 	return id, err
+}
+
+const previewEmptySource = `-- name: PreviewEmptySource :one
+WITH requested AS (SELECT CAST(?1 AS TEXT) AS source_id),
+     affected AS (
+    SELECT track_id,count(*) AS copies FROM catalog_copies
+    WHERE source_id=(SELECT source_id FROM requested) GROUP BY track_id
+)
+SELECT CAST(coalesce(sum(copies),0) AS INTEGER) AS copies, count(*) AS tracks,
+       count(*) FILTER (WHERE NOT EXISTS (
+           SELECT 1 FROM catalog_copies c WHERE c.track_id=affected.track_id
+             AND c.source_id<>(SELECT source_id FROM requested)
+       )) AS tracks_without_other_copies
+FROM affected
+`
+
+type PreviewEmptySourceRow struct {
+	Copies                   int64
+	Tracks                   int64
+	TracksWithoutOtherCopies int64
+}
+
+func (q *Queries) PreviewEmptySource(ctx context.Context, sourceID string) (PreviewEmptySourceRow, error) {
+	row := q.db.QueryRowContext(ctx, previewEmptySource, sourceID)
+	var i PreviewEmptySourceRow
+	err := row.Scan(&i.Copies, &i.Tracks, &i.TracksWithoutOtherCopies)
+	return i, err
 }
 
 const publishCopies = `-- name: PublishCopies :exec
@@ -391,6 +522,56 @@ func (q *Queries) ReadScanState(ctx context.Context, id string) (string, error) 
 	var state string
 	err := row.Scan(&state)
 	return state, err
+}
+
+const readTrackAvailability = `-- name: ReadTrackAvailability :one
+SELECT t.id, o.delisted_at, o.restored_at,
+    (SELECT count(*) FROM catalog_copies c WHERE c.track_id=t.id) AS copies,
+    CAST(CASE
+        WHEN o.delisted=1 THEN 'manual'
+        WHEN NOT EXISTS(SELECT 1 FROM catalog_copies c WHERE c.track_id=t.id) THEN 'missing'
+        WHEN EXISTS(SELECT 1 FROM catalog_copies c JOIN catalog_source_availability s ON s.id=c.source_id
+                    WHERE c.track_id=t.id AND s.status='ready') THEN 'active'
+        ELSE 'unavailable'
+    END AS TEXT) AS status
+FROM catalog_tracks t LEFT JOIN catalog_track_overrides o ON o.track_id=t.id
+WHERE t.id=?
+`
+
+type ReadTrackAvailabilityRow struct {
+	ID         string
+	DelistedAt sql.NullString
+	RestoredAt sql.NullString
+	Copies     int64
+	Status     string
+}
+
+func (q *Queries) ReadTrackAvailability(ctx context.Context, id string) (ReadTrackAvailabilityRow, error) {
+	row := q.db.QueryRowContext(ctx, readTrackAvailability, id)
+	var i ReadTrackAvailabilityRow
+	err := row.Scan(
+		&i.ID,
+		&i.DelistedAt,
+		&i.RestoredAt,
+		&i.Copies,
+		&i.Status,
+	)
+	return i, err
+}
+
+const restoreTrack = `-- name: RestoreTrack :exec
+UPDATE catalog_track_overrides SET delisted=0,restored_at=?1
+WHERE track_id=?2
+`
+
+type RestoreTrackParams struct {
+	RestoredAt sql.NullString
+	TrackID    string
+}
+
+func (q *Queries) RestoreTrack(ctx context.Context, arg RestoreTrackParams) error {
+	_, err := q.db.ExecContext(ctx, restoreTrack, arg.RestoredAt, arg.TrackID)
+	return err
 }
 
 const scanExists = `-- name: ScanExists :one
@@ -532,6 +713,27 @@ func (q *Queries) StageScanFile(ctx context.Context, arg StageScanFileParams) er
 		arg.Parsed,
 	)
 	return err
+}
+
+const stillRestorableCopy = `-- name: StillRestorableCopy :one
+SELECT EXISTS(
+    SELECT 1 FROM catalog_copies c JOIN catalog_source_availability s ON s.id=c.source_id
+    WHERE c.file_key=?1 AND c.track_id=?2
+      AND c.digest=?3 AND s.status='ready'
+)
+`
+
+type StillRestorableCopyParams struct {
+	FileKey string
+	TrackID string
+	Digest  string
+}
+
+func (q *Queries) StillRestorableCopy(ctx context.Context, arg StillRestorableCopyParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, stillRestorableCopy, arg.FileKey, arg.TrackID, arg.Digest)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const updateScanProgress = `-- name: UpdateScanProgress :exec

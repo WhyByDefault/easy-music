@@ -26,6 +26,13 @@
 
 完整扫描校验来源后才结算缺失。坏音频报告 `audio_error`，该轮保留旧关联并可发布有效项。坏 LRC 报告 `lyrics_warning`，歌词回落到内嵌值。已登记的非空来源突变为空时报告 `empty_source` 并保留关联。
 
+## 正式曲库可用性
+
+- `GET /sources` 可报告 `degraded`（来源或遍历异常）与 `suspected_empty`（疑似空挂载）。省略 `status` 表示最近已裁决结果没有这两类异常。
+- `GET /scans/{scanId}` 的 `emptyImpact` 给出受影响副本数、曲目数、无其他关联副本的曲目数和 UTC 到期时间。核实后用空请求体调用 `POST /scans/{scanId}/confirm-empty`，成功返回 200 并结算该来源的关联。确认有效期为 15 分钟，仅适用于该来源最新的扫描。来源身份、探针、目录快照或影响数量变化时返回 409 `stale_empty_confirmation`，请重新扫描。
+- `GET /tracks/{trackId}/availability` 按稳定曲目 ID 返回最近扫描裁决和关联副本数。状态为 `active`（有副本且来源已核实）、`unavailable`（仍有关联，所有对应来源暂不可用）、`missing`（已确认无关联）或 `manual`（手工下架）。管理员可用原 ID 回读零副本的曲目。
+- `POST /tracks/{trackId}/delist` 与 `POST /tracks/{trackId}/restore` 使用空请求体，返回同一可用性对象及最近的 `delistedAt`、`restoredAt`（UTC）。重扫不解除手工下架。恢复前核对来源与文件摘要，无可用副本返回 409 `no_available_copy`，保留原状态。写请求沿用管理员角色和 Cookie 会话 CSRF 校验。
+
 ## P0 本机实验契约 v1
 
 仅监听 IPv4 回环地址。无生产账号或真实数据。GET `/v1/health` 每次检查数据目录能否创建并移除临时探针，禁止缓存，成功返回 200 和 `{"ready":true}`。失去可写性返回 503 和 `{"ready":false,"status":503,"code":"not_ready","detail":"数据目录不可写","requestId":"…"}`，恢复可写后自动恢复。响应头 `X-Request-Id` 标识本次请求。配置或初始探针失败时退出，不对外监听。

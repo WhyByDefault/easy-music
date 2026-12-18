@@ -298,6 +298,123 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual((empty["state"], empty["reason"]), ("failed", "empty_source"))
         self.assertEqual(self.tracks(), before)
 
+    def test_empty_confirmation_exposes_impact_and_rejects_stale_scan(self):
+        self.require_media()
+        source = self.allowed / "library"
+        source.mkdir()
+        original = source / "track.flac"
+        self.encode(original, "flac")
+        self.start()
+        first = self.wait(self.register(source))
+        sid = first["sourceId"]
+        before = self.tracks()[0]
+        copies = f"/tracks/{before['id']}/copies"
+        original.rename(self.root / original.name)
+
+        empty = self.wait(self.scan(sid, "full"))
+        self.assertEqual(empty["reason"], "empty_source")
+        self.assertEqual(empty["emptyImpact"]["copies"], 1)
+        self.assertEqual(empty["emptyImpact"]["tracks"], 1)
+        self.assertEqual(empty["emptyImpact"]["tracksWithoutOtherCopies"], 1)
+        self.assertEqual(len(self.catalog("GET", copies, 200)["items"]), 1)
+        status = self.catalog("GET", f"/tracks/{before['id']}/availability", 200)
+        self.assertEqual((status["status"], status["copies"]), ("unavailable", 1))
+        self.assertEqual(self.catalog("GET", "/sources", 200)["items"][0]["status"], "suspected_empty")
+        confirm = f"/scans/{empty['id']}/confirm-empty"
+        self.catalog("POST", confirm, 401, token="")
+        self.call("POST", "/v1/admin/members", 201, {
+            "username": "member", "password": "isolated-test-password!", "role": "member",
+        })
+        member = self.call("POST", "/v1/auth/login", 200, {
+            "username": "member", "password": "isolated-test-password!", "transport": "bearer",
+        })["accessToken"]
+        self.catalog("POST", confirm, 403, token=member)
+        (self.root / original.name).rename(original)
+        self.assertEqual(self.catalog("POST", confirm, 409)["code"], "stale_empty_confirmation")
+        self.assertEqual(len(self.catalog("GET", copies, 200)["items"]), 1)
+
+        original.rename(self.root / original.name)
+        fresh = self.wait(self.scan(sid, "full"))
+        self.catalog("POST", confirm, 409)
+        self.assertEqual(self.catalog("POST", f"/scans/{fresh['id']}/confirm-empty", 200)["state"], "completed")
+        self.assertEqual(self.catalog("GET", copies, 200)["items"], [])
+        (self.root / original.name).rename(original)
+        self.assertEqual(self.wait(self.scan(sid, "full"))["state"], "completed")
+        self.assertEqual(self.tracks(), [before])
+
+    def test_manual_and_missing_availability_survive_rescan_and_restart(self):
+        import shutil
+
+        self.require_media()
+        one, two = self.allowed / "one", self.allowed / "two"
+        one.mkdir()
+        two.mkdir()
+        original, duplicate = one / "track.flac", two / "duplicate.flac"
+        self.encode(original, "flac")
+        shutil.copyfile(original, duplicate)
+        self.encode(one / "sentinel.flac", "flac", 620)
+        self.encode(two / "sentinel.flac", "flac", 830)
+        service = self.start()
+        first, second = self.wait(self.register(one)), self.wait(self.register(two))
+        track = next(track for track in self.tracks() if track["copies"] == 2)
+        resource = f"/tracks/{track['id']}"
+
+        # 来源换成另一根目录时只降低可用性，保留该来源的副本关联。
+        parked = self.allowed / "parked"
+        one.rename(parked)
+        one.mkdir()
+        lost = self.wait(self.scan(first["sourceId"], "full"))
+        self.assertEqual(lost["reason"], "source_unavailable")
+        self.assertEqual(self.catalog("GET", resource + "/availability", 200)["status"], "active")
+        sources = {item["id"]: item for item in self.catalog("GET", "/sources", 200)["items"]}
+        self.assertEqual(sources[first["sourceId"]]["status"], "degraded")
+        one.rmdir()
+        parked.rename(one)
+        original.rename(self.root / original.name)
+        self.wait(self.scan(first["sourceId"], "full"))
+        available = self.catalog("GET", resource + "/availability", 200)
+        self.assertEqual((available["status"], available["copies"]), ("active", 1))
+
+        self.call("POST", "/v1/admin/members", 201, {
+            "username": "member", "password": "isolated-test-password!", "role": "member",
+        })
+        member = self.call("POST", "/v1/auth/login", 200, {
+            "username": "member", "password": "isolated-test-password!", "transport": "bearer",
+        })["accessToken"]
+        for action in ("delist", "restore"):
+            self.catalog("POST", resource + "/" + action, 403, token=member)
+            self.catalog("POST", resource + "/" + action, 401, token="")
+        delisted = self.catalog("POST", resource + "/delist", 200)
+        self.assertEqual(delisted["status"], "manual")
+        self.assertTrue(delisted["delistedAt"].endswith("Z"))
+        self.assertEqual(self.catalog("POST", resource + "/delist", 200), delisted)
+        self.assertEqual(self.wait(self.scan(second["sourceId"], "full"))["state"], "completed")
+        service.process.terminate()
+        self.assertEqual(service.process.wait(10), 0)
+        self.start()
+        self.assertEqual(self.catalog("GET", resource + "/availability", 200), delisted)
+
+        duplicate.unlink()
+        self.assertEqual(self.catalog("POST", resource + "/restore", 409)["code"], "no_available_copy")
+        self.wait(self.scan(second["sourceId"], "full"))
+        manual = self.catalog("GET", resource + "/availability", 200)
+        self.assertEqual((manual["status"], manual["copies"]), ("manual", 0))
+        self.catalog("POST", resource + "/restore", 409)
+        (self.root / original.name).rename(original)
+        self.wait(self.scan(first["sourceId"], "full"))
+        restored = self.catalog("POST", resource + "/restore", 200)
+        self.assertEqual((restored["id"], restored["status"]), (track["id"], "active"))
+        self.assertEqual(restored["delistedAt"], delisted["delistedAt"])
+        self.assertGreater(restored["restoredAt"], restored["delistedAt"])
+
+        original.rename(self.root / original.name)
+        self.wait(self.scan(first["sourceId"], "full"))
+        missing = self.catalog("GET", resource + "/availability", 200)
+        self.assertEqual((missing["status"], missing["copies"]), ("missing", 0))
+        (self.root / original.name).rename(original)
+        self.wait(self.scan(first["sourceId"], "full"))
+        self.assertEqual(self.catalog("GET", resource + "/availability", 200), restored)
+
     def test_cancel_concurrent_scan_and_recover_running_job(self):
         import sys
 
@@ -344,6 +461,15 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(self.wait(active)["state"], "canceled")
         self.assertEqual(self.tracks(), before)
 
+        # 遍历开始后修改根目录，扫描过程发现输入不再一致。
+        entered.unlink()
+        active = block()
+        (source / "arrived").mkdir()
+        gate.unlink()
+        incomplete = self.wait(active)
+        self.assertEqual((incomplete["state"], incomplete["reason"]), ("failed", "scan_incomplete"))
+        self.assertEqual(self.tracks(), before)
+
         entered.unlink()
         active = block()
         server.process.kill()
@@ -382,3 +508,19 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual((resumed["state"], resumed["files"], resumed["parsed"], resumed["duplicates"]),
                          ("completed", 17, 17, 16), resumed)
         self.assertEqual(self.tracks()[0]["copies"], 17)
+
+        # 在全扫发布之前提交手工下架，发布结束后仍须保留裁决。
+        resource = f"/tracks/{self.tracks()[0]['id']}"
+        entered.unlink()
+        gate.write_text(str(changed.stat().st_ino), encoding="utf-8")
+        active = self.scan(initial["sourceId"], "full")
+        for _ in range(250):
+            if entered.exists():
+                break
+            time.sleep(0.02)
+        else:
+            self.fail("全扫未进入等待")
+        delisted = self.catalog("POST", resource + "/delist", 200)
+        gate.unlink()
+        self.assertEqual(self.wait(active)["state"], "completed")
+        self.assertEqual(self.catalog("GET", resource + "/availability", 200), delisted)

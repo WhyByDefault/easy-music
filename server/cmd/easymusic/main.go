@@ -26,7 +26,7 @@ func main() {
 		Stdout:     os.Stdout,
 		Stderr:     os.Stderr,
 		Version:    version,
-		Migrations: append(auth.Migrations(), catalogscan.ScanMigration()),
+		Migrations: append(auth.Migrations(), catalogscan.ScanMigration(), catalogscan.AvailabilityMigration()),
 		Setup: func(ctx context.Context, cfg *platform.Config, store *platform.Store, logger *platform.Logger) (func(mux *http.ServeMux), func(), error) {
 			authSvc, err := auth.NewService(ctx, auth.ServiceOptions{
 				Store:              store,

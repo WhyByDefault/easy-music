@@ -30,6 +30,16 @@ func ScanMigration() platform.Migration {
 	return platform.Migration{Version: 3, Module: "catalog", Name: "003_catalog", UpSQL: catalogUp, DownSQL: catalogDown}
 }
 
+//go:embed sql/004_availability.up.sql
+var availabilityUp string
+
+//go:embed sql/004_availability.down.sql
+var availabilityDown string
+
+func AvailabilityMigration() platform.Migration {
+	return platform.Migration{Version: 4, Module: "catalog", Name: "004_availability", UpSQL: availabilityUp, DownSQL: availabilityDown}
+}
+
 var (
 	errSource = errors.New("扫描来源无法核实")
 	errBusy   = errors.New("来源或任务状态冲突")

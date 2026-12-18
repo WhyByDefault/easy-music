@@ -2,6 +2,7 @@ package catalogscan_test
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 
@@ -54,5 +55,57 @@ func TestScanMigrationPreservesSettingsAndV2Snapshot(t *testing.T) {
 	settings, err = rollback.Settings(ctx)
 	if err != nil || rollback.SchemaVersion() != 2 || settings[platform.SettingScanMaxConcurrency] != "4" {
 		t.Fatalf("v2 回退快照不可用，错误 = %v", err)
+	}
+}
+
+func TestAvailabilityMigrationPreservesV3TrackAndSnapshot(t *testing.T) {
+	ctx := context.Background()
+	v3 := platform.StoreOptions{
+		Path:       filepath.Join(t.TempDir(), "easymusic.db"),
+		Migrations: append(auth.Migrations(), catalogscan.ScanMigration()),
+	}
+	prior, err := platform.OpenStore(ctx, v3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = prior.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO catalog_tracks(id) VALUES (?)", "existing-track")
+		return err
+	})
+	closeErr := prior.Close(ctx)
+	if err != nil || closeErr != nil {
+		t.Fatalf("准备 v3 曲目失败，写入 = %v，关闭 = %v", err, closeErr)
+	}
+
+	v4 := v3
+	v4.Migrations = append(v3.Migrations, catalogscan.AvailabilityMigration())
+	current, err := platform.OpenStore(ctx, v4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = current.Close(ctx) })
+	if current.SchemaVersion() != 4 || current.LastPreUpgradeSnapshot() == "" {
+		t.Fatal("v4 正式库版本或升级前快照缺失")
+	}
+	v3.Path = current.LastPreUpgradeSnapshot()
+	rollback, err := platform.OpenStore(ctx, v3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rollback.Close(ctx) })
+	for _, store := range []*platform.Store{current, rollback} {
+		err := store.ReadTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var id string
+			if err := tx.QueryRowContext(ctx, "SELECT id FROM catalog_tracks").Scan(&id); err != nil {
+				return err
+			}
+			if id != "existing-track" {
+				t.Errorf("版本 %d 的原曲目 ID = %s", store.SchemaVersion(), id)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }

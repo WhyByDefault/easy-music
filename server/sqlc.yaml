@@ -51,6 +51,7 @@ sql:
   - engine: sqlite
     schema:
       - internal/catalogscan/sql/003_catalog.up.sql
+      - internal/catalogscan/sql/004_availability.up.sql
     queries: internal/catalogscan/sql/scan_queries.sql
     gen:
       go:
