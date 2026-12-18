@@ -20,7 +20,7 @@ EasyMusic is a self-hosted music project for households and small groups. Point 
 | Plan a new installation | [Storage and deployment](deploy/README.md) |
 | Bring music from the previous Java edition | [Migration plan](docs/guides/migration.md) |
 | Follow technical decisions | [Architecture](docs/architecture/overview.md) and [decision records](docs/adr/README.md) |
-| Review the core service plan | [P1 specification](docs/specs/p1.md) · [Local tasks](docs/tasks/p1/README.md) · [P0 archive](docs/tasks/p0/README.md) |
+| Review the core service plan | [P1 specification](docs/specs/p1.md) · [Tasks and issues](docs/tasks/p1/README.md) · [P0 archive](docs/tasks/p0/README.md) |
 | Report a security concern | [Private reporting](SECURITY.md) |
 
 Engineering specifications are currently in Simplified Chinese. The public guides are available in both languages.
