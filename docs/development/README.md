@@ -104,7 +104,7 @@ V06 的 30 秒 WAV 与三档 AAC 全部解码，时长偏差在 0.1 秒内。低
 
 以 [v1.json](../../api/openapi/v1.json) 为唯一生成输入。仓内 [Python 生成器](../../scripts/contract/generate.py)仅处理本接口的扁平对象和字符串、整数、布尔字段。[Go](../../server/cmd/p0/wire.go)、[TypeScript](../../admin/contract/wire.ts) 和 [Kotlin](../../android/contract/Wire.kt) 传输类型及客户端读取函数随代码提交，禁止手改。服务端的能力计算、客户端降级、错误提示和各端领域模型保持手写。
 
-从仓库根目录运行。仅修改契约后需要第一行。生成与检查均先核对 v1 历史字段和必填性。新增字段只能可选。破坏性改动应另立版本，不能重写旧版本基线来放行。
+从仓库根目录运行。仅修改契约后需要第一行。生成与检查均核对状态码集合、响应引用、v1 历史字段及必填性。响应模式只能直接引用对应对象，不能在引用旁添加约束。新增字段只能可选，名称须以小写英文字母开头，仅含英文字母和数字，避开 Kotlin 硬关键字和 JavaScript 对象原型成员。破坏性改动应另立版本，不能重写旧版本基线来放行。
 
 ```sh
 python3 scripts/contract/generate.py --write
@@ -125,4 +125,6 @@ PYTHONPATH=scripts/p0 python3 scripts/contract/smoke.py
 PYTHONPATH=scripts/p0 python3 scripts/contract/smoke.py --android emulator-5584
 ```
 
-实测 macOS arm64、Python 3.15.2、Go 1.26.12、OpenJDK 21.0.13.1、D8 8.6.2-dev、ADB 37.0.3 和 Android 15（API 35）模拟器。脚本编译临时 DEX，通过 dalvikvm 和 Android 自带的 org.json 从 10.0.2.2 访问宿主机回环端口，结束后清理设备上的样例。两端依次核对默认缺省值、增加未知字段的响应、503 not_ready、恢复、原音开启和导入开启。新增字段用真实成功结果扩展后经 HTTP 回放，其他响应直接来自同一个 Go 实例。输出顺序为 API 版本、程序版本、原音、转码、导入，失败时输出状态和业务码。未覆盖浏览器页面、真机或完整应用。
+实测 macOS arm64、Python 3.15.2、Go 1.26.12、OpenJDK 21.0.13.1、D8 8.6.2-dev、ADB 37.0.3 和 Android 15（API 35）模拟器。脚本编译临时 DEX，通过 dalvikvm 和 Android 自带的 org.json 从 10.0.2.2 访问宿主机回环端口，结束后清理设备上的样例。两端依次核对缺省能力、增加未知字段的响应、503 not_ready、恢复、原音开启和导入开启。新增字段用真实成功结果扩展后经 HTTP 回放，其他场景下两端直接请求该场景共用的 Go 实例。输出顺序为 API 版本、程序版本、原音、转码、导入，失败时输出状态和业务码。
+
+另用隔离的无界面 Chrome 159.0.8154.108 验证同源读取。使用上述 tsc 命令，将 `--allowImportingTsExtensions --noEmit` 换为 `--rewriteRelativeImportExtensions --outDir tmp/web`。在临时静态页中以模块方式导入 `sample.js` 的 `sample`，将同源 `/v1/info` 转发到 Go 回环端口并保留追踪头。临时移走隔离数据目录后再恢复，`await sample("/v1/info")` 的结果依次为 `v1 p0 false false false`、`503 not_ready`、`v1 p0 false false false`。这项手工验证未纳入 CI。未覆盖 Android 真机和完整应用。

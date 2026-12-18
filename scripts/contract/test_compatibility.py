@@ -35,6 +35,30 @@ class Compatibility(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("ServiceInfo.version", result.stderr)
 
+    def test_response_cannot_override_required(self):
+        responses = self.doc["paths"]["/v1/info"]["get"]["responses"]
+        responses["200"]["content"]["application/json"]["schema"]["required"] = ["transcode"]
+        result = self.generate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("响应契约", result.stderr)
+
+    def test_added_status(self):
+        responses = self.doc["paths"]["/v1/info"]["get"]["responses"]
+        responses["202"] = responses["200"]
+        result = self.generate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("状态码", result.stderr)
+
+    def test_unsupported_identifiers(self):
+        fields = self.schemas["ServiceInfo"]["properties"]
+        for key in ("toString", "when"):
+            with self.subTest(key=key):
+                fields[key] = {"type": "boolean"}
+                result = self.generate()
+                del fields[key]
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(key, result.stderr)
+
     def test_type_change(self):
         self.schemas["Problem"]["properties"]["status"]["type"] = "string"
         result = self.generate()
