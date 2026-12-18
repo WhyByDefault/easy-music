@@ -51,14 +51,15 @@ type HTTPOptions struct {
 
 // HTTPHandlers 提供认证与管理域权限路由、限流及跨站防护中间件。
 type HTTPHandlers struct {
-	svc              *Service
-	cookieSecure     string
-	now              func() time.Time
-	bootstrapLimiter *slidingWindowLimiter
-	loginIPLimiter   *slidingWindowLimiter
-	loginPairLimiter *cooldownLimiter
-	loginUserLimiter *slidingWindowLimiter
-	refreshIPLimiter *slidingWindowLimiter
+	svc                   *Service
+	cookieSecure          string
+	now                   func() time.Time
+	bootstrapLimiter      *slidingWindowLimiter
+	loginIPLimiter        *slidingWindowLimiter
+	loginPairLimiter      *cooldownLimiter
+	loginUserLimiter      *slidingWindowLimiter
+	refreshIPLimiter      *slidingWindowLimiter
+	passwordChangeLimiter *slidingWindowLimiter
 }
 
 // NewHTTPHandlers 创建正式认证 HTTP 处理器集合。
@@ -73,14 +74,15 @@ func NewHTTPHandlers(opts HTTPOptions) *HTTPHandlers {
 	}
 	const window15m = 15 * time.Minute
 	return &HTTPHandlers{
-		svc:              opts.Service,
-		cookieSecure:     policy,
-		now:              nowFn,
-		bootstrapLimiter: newSlidingWindowLimiter(5, window15m, defaultRateLimiterMaxKeys, nowFn),
-		loginIPLimiter:   newSlidingWindowLimiter(20, window15m, defaultRateLimiterMaxKeys, nowFn),
-		loginPairLimiter: newCooldownLimiter(5, window15m, defaultRateLimiterMaxKeys, nowFn),
-		loginUserLimiter: newSlidingWindowLimiter(15, window15m, defaultRateLimiterMaxKeys, nowFn),
-		refreshIPLimiter: newSlidingWindowLimiter(60, window15m, defaultRateLimiterMaxKeys, nowFn),
+		svc:                   opts.Service,
+		cookieSecure:          policy,
+		now:                   nowFn,
+		bootstrapLimiter:      newSlidingWindowLimiter(5, window15m, defaultRateLimiterMaxKeys, nowFn),
+		loginIPLimiter:        newSlidingWindowLimiter(20, window15m, defaultRateLimiterMaxKeys, nowFn),
+		loginPairLimiter:      newCooldownLimiter(5, window15m, defaultRateLimiterMaxKeys, nowFn),
+		loginUserLimiter:      newSlidingWindowLimiter(15, window15m, defaultRateLimiterMaxKeys, nowFn),
+		refreshIPLimiter:      newSlidingWindowLimiter(60, window15m, defaultRateLimiterMaxKeys, nowFn),
+		passwordChangeLimiter: newSlidingWindowLimiter(5, window15m, defaultRateLimiterMaxKeys, nowFn),
 	}
 }
 
@@ -92,6 +94,8 @@ func (h *HTTPHandlers) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/auth/refresh", h.handleRefresh)
 	mux.HandleFunc("POST /v1/auth/logout", h.RequireAuth(true, h.handleLogout))
 	mux.HandleFunc("GET /v1/auth/me", h.RequireAuth(false, h.handleMe))
+	h.registerMembers(mux)
+	mux.HandleFunc("POST /v1/auth/password", h.RequireAuth(true, h.handleChangePassword))
 
 	// /v1/admin/status 统一走管理守卫，已认证管理员发非 GET/HEAD 时返回标准 405 + Allow。
 	mux.HandleFunc("/v1/admin/status", func(w http.ResponseWriter, r *http.Request) {

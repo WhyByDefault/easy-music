@@ -95,6 +95,25 @@ EASYMUSIC_DATA_DIR="$DATA_DIR" EASYMUSIC_PORT=8080 server/bin/easymusic
 | 全仓只读安全与日志脱敏复核 | 同上，按 `security-audit` 清单与 Standards/Spec 双轴审查复核 | 检查鉴权默认拒绝、RBAC、CSRF、限流、Cookie 属性、SQL 事务一致性、时间字典序、脱敏日志与 `.gitignore` | 双轴复核发现的 12 项边界缺陷（时间字典序、事务错误处理、强同源与 `Content-Type`、`/v1/admin` 重定向、严格冷却、`0700` 权限、契约长度对齐等）均已修复并补齐回归测试，无遗留 Critical/High 风险 | 通过 |
 | 未覆盖边界 | 真实 HTTPS 反向代理与真实浏览器 Cookie 交互、Android 模拟器消费新增认证接口、远程 CI | 真实 TLS 终止与浏览器/原生客户端联调、GitHub Actions `ubuntu-latest` 实跑 | `cookieSecure=always/never` 与 Cookie 属性通过 Go HTTP 单元测试核验；真实浏览器端到端将在 P1-12 管理后台接通，原生端将在 P2 接入；远程 CI 未运行 | 未验证 |
 
+## P1-04 · 管理成员、密码和设备会话
+
+[成员治理接口与失效规则](../specs/p1/s2-identity.md#p1-04-成员治理接口)复用 v2 身份库。正式服务的 V05、V06 用合成账号与临时数据库验证。
+
+```sh
+./scripts/local.sh ./scripts/check.sh
+./scripts/local.sh --contract
+./scripts/local.sh sh -c 'cd server && CGO_ENABLED=1 go test -race ./internal/auth ./internal/platform ./internal/contract && CGO_ENABLED=1 go build -race -o bin/easymusic-member-race ./cmd/easymusic'
+GORACE=halt_on_error=1 EASYMUSIC_BINARY=server/bin/easymusic-member-race GOMAXPROCS=2 GOMEMLIMIT=512MiB ./scripts/local.sh python3 -m unittest discover -s scripts/p1 -p test_members.py -v
+```
+
+| 场景 | 基线和环境 | 操作与预期 | 实际与证据 | 判定 |
+| --- | --- | --- | --- | --- |
+| V05 · 成员治理 | #17，macOS arm64、Go 1.26.12、sqlc 1.31.1 | 管理员建号、分页、禁用、启用、重置，普通成员无权调用管理接口 | 正式服务回读核对重复名、最小成员资料和脱敏审计。并发停用只成功一次，另一请求返回 `409 last_active_admin`。重置后仅新密码可登录 | 通过 |
+| V06 · 会话与改密 | 同上，真实回环 HTTP 与可控时钟测试 | 多设备访问、续期、到期、退出、撤销，验证改密后凭据轮换和重启后失效 | 正式服务回读核对 Cookie 和 Bearer 改密、跨成员撤销拒绝、撤销与续期竞争、重启后旧凭据拒绝和诊断脱敏。Go HTTP 测试验证到期设备移出列表 | 通过 |
+| 三端契约 | 同上，Node.js 22.23.4、TypeScript 5.9.3、Kotlin 2.0.20、JDK 21.0.5 | 生成 Go、TypeScript、Kotlin 传输类型并编译，核对契约漂移和兼容性 | 全量检查和三端静态校验通过。常规检查中的两项 P0 Linux 资源采样在 macOS 依条件跳过 | 通过 |
+| 安全与诊断复核 | 仓库源码、部署示例及正式服务 HTTP 回归 | 核对路由鉴权、资源归属、写事务复核、CSRF、日志和管理投影 | 只读复核覆盖正式入口与 P0 隔离边界、生成的客户端传输层和部署配置。V05、V06 专项及 Go 竞态检查通过 | 通过 |
+| 部署与界面 | HTTPS 反向代理、浏览器管理界面、Android 应用 | 在实际部署和界面上验证会话管理 | 本票覆盖服务端 API 和三端类型，界面与完整服务分别归入 P1-12、P1-14 和 P2 | 未验证 |
+
 ## P0 历史记录 · 2026-12-18 本地复验
 
 以下为 [P0 技术验证](../specs/p0.md)的复验记录与复现步骤，场景编号仅在 P0 内有效。阶段结论见 [P0-12 结项复核](p0-decision.md)。

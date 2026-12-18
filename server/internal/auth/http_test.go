@@ -607,3 +607,62 @@ func TestHTTPCookieSecurePoliciesMaxAgeClampAndAllRateLimitDimensions(t *testing
 		t.Fatalf("第 61 次续期应触发 429，实际 %d", refRate.Code)
 	}
 }
+
+func TestDeviceListKeepsRenewableDevicesAndOmitsExpiredSessions(t *testing.T) {
+	const setupToken = "test-device-expiration-bootstrap"
+	const password = "DeviceExpiryTestPassword!"
+	env := newHTTPTestEnv(t, setupToken, "auto")
+
+	session := func(path string, body map[string]string, want int) contract.AuthSessionResponse {
+		t.Helper()
+		rec := doJSONReq(t, env.handler, http.MethodPost, path, body, nil, nil)
+		if rec.Code != want {
+			t.Fatalf("%s 返回 %d，期望 %d", path, rec.Code, want)
+		}
+		var result contract.AuthSessionResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	deviceList := func(actor contract.AuthSessionResponse) []contract.SessionMeta {
+		t.Helper()
+		rec := doJSONReq(t, env.handler, http.MethodGet, "/v1/auth/sessions", nil,
+			map[string]string{"Authorization": "Bearer " + *actor.AccessToken}, nil)
+		var page contract.SessionPage
+		if rec.Code != http.StatusOK {
+			t.Fatalf("查看设备返回 %d，期望 200", rec.Code)
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		return page.Items
+	}
+	login := func() contract.AuthSessionResponse {
+		t.Helper()
+		return session("/v1/auth/login", map[string]string{
+			"username": "owner", "password": password, "transport": "bearer", "deviceName": "平板",
+		}, http.StatusOK)
+	}
+	phone := session("/v1/bootstrap/admin", map[string]string{
+		"setupToken": setupToken, "username": "owner", "password": password,
+		"transport": "bearer", "deviceName": "手机",
+	}, http.StatusCreated)
+
+	env.clock.Advance(31 * time.Minute)
+	tablet := login()
+	if got := deviceList(tablet); len(got) != 2 {
+		t.Fatalf("访问令牌过期后仍可续期，应列出两台设备，实际 %d", len(got))
+	}
+
+	env.clock.Advance(auth.DefaultRefreshTTL - 31*time.Minute)
+	rec := doJSONReq(t, env.handler, http.MethodPost, "/v1/auth/refresh",
+		map[string]string{"refreshToken": *phone.RefreshToken}, nil, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("续期窗口到期后返回 %d，期望 401", rec.Code)
+	}
+	tablet = session("/v1/auth/refresh", map[string]string{"refreshToken": *tablet.RefreshToken}, http.StatusOK)
+	if got := deviceList(tablet); len(got) != 1 || got[0].ID != tablet.Session.ID {
+		t.Fatal("设备列表应只保留仍可续期的平板")
+	}
+}

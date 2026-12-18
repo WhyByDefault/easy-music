@@ -96,3 +96,46 @@ type HealthProblem struct {
 	RequestID string       `json:"requestId"`
 	Errors    []FieldError `json:"errors,omitempty"`
 }
+
+type CreateMemberRequest struct {
+	Username    string  `json:"username"`
+	Password    string  `json:"password"`
+	DisplayName *string `json:"displayName,omitempty"`
+	Role        string  `json:"role"`
+}
+
+type MemberStatusRequest struct {
+	Status string `json:"status"`
+}
+
+type ResetPasswordRequest struct {
+	Password string `json:"password"`
+}
+
+type ChangePasswordRequest struct {
+	CurrentPassword string `json:"currentPassword"`
+	NewPassword     string `json:"newPassword"`
+}
+
+type AuditSummary struct {
+	OccurredAt string `json:"occurredAt"`
+	Action     string `json:"action"`
+	Outcome    string `json:"outcome"`
+	Code       string `json:"code"`
+	RequestID  string `json:"requestId"`
+}
+
+type MemberPage struct {
+	Items      []AuthUser `json:"items"`
+	NextCursor *string    `json:"nextCursor,omitempty"`
+}
+
+type SessionPage struct {
+	Items      []SessionMeta `json:"items"`
+	NextCursor *string       `json:"nextCursor,omitempty"`
+}
+
+type AuditPage struct {
+	Items      []AuditSummary `json:"items"`
+	NextCursor *string        `json:"nextCursor,omitempty"`
+}

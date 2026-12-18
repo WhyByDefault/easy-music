@@ -158,9 +158,10 @@ type RefreshInput struct {
 
 // AuthenticatedSession 表示已通过有效访问令牌校验的会话与主体身份。
 type AuthenticatedSession struct {
-	User          User
-	Session       Session
-	csrfTokenHash string
+	User            User
+	Session         Session
+	csrfTokenHash   string
+	accessTokenHash string
 }
 
 // AdminSummary 表示管理域最小汇总状态（仅计数与初始化状态，无任何私人明细）。
@@ -546,7 +547,10 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*IssuedSession, err
 		q := queries.New(tx)
 		// 写事务内复核账号状态与 auth_version，防止密码校验与落库期间账号被禁用或改密。
 		latest, qErr := q.GetUserByID(ctx, userRow.ID)
-		if qErr != nil || latest.Status != StatusActive {
+		if qErr != nil {
+			return qErr
+		}
+		if latest.Status != StatusActive || latest.AuthVersion != userRow.AuthVersion {
 			userInactive = true
 			return nil
 		}
@@ -697,6 +701,7 @@ func (s *Service) AuthenticateAccess(ctx context.Context, rawAccessToken, expect
 			Detail:     "访问会话已过期，请续期或重新登录",
 		}
 	}
+	authed.accessTokenHash = tokHash
 	return authed, nil
 }
 
@@ -840,14 +845,8 @@ func (s *Service) Refresh(ctx context.Context, in RefreshInput) (*IssuedSession,
 		}
 
 		absExp := authed.Session.AbsoluteExpiresAt
-		nextAccessExp := now.Add(s.accessTTL)
-		if nextAccessExp.After(absExp) {
-			nextAccessExp = absExp
-		}
-		nextRefreshExp := now.Add(s.refreshTTL)
-		if nextRefreshExp.After(absExp) {
-			nextRefreshExp = absExp
-		}
+		nextAccessExp := minTime(now.Add(s.accessTTL), absExp)
+		nextRefreshExp := minTime(now.Add(s.refreshTTL), absExp)
 
 		csrfOut := ""
 		csrfHash := ""
@@ -1077,33 +1076,41 @@ func validateBootstrapInput(in BootstrapInput) (parsedBootstrapInput, []FieldVio
 		})
 	}
 
-	out.username = normalizeUsername(in.Username)
-	if !usernamePattern.MatchString(out.username) {
-		fields = append(fields, FieldViolation{
-			Field:  "username",
-			Code:   "invalid_format",
-			Detail: "用户名须为 3–32 位小写字母、数字及 ._-，且以字母或数字开头",
-		})
-	}
-	if errDetail := validatePasswordStrength(in.Password); errDetail != "" {
-		fields = append(fields, FieldViolation{Field: "password", Code: "invalid_password", Detail: errDetail})
-	}
-
-	displayName := strings.TrimSpace(in.DisplayName)
-	if in.DisplayNameSet && displayName == "" {
-		fields = append(fields, FieldViolation{Field: "displayName", Code: "invalid_length", Detail: "显示名称不能为空"})
-	} else if displayName == "" {
-		displayName = out.username
-	} else if utf8.RuneCountInString(displayName) > 64 {
-		fields = append(fields, FieldViolation{Field: "displayName", Code: "too_long", Detail: "显示名称不能超过 64 个字符"})
-	}
+	username, displayName, profileFields := validateNewAccount(in.Username, in.Password, in.DisplayName, in.DisplayNameSet)
+	out.username = username
 	out.displayName = displayName
+	fields = append(fields, profileFields...)
 
 	transport, deviceName, commonFields := validateTransportAndDevice(in.Transport, in.DeviceName, in.DeviceNameSet)
 	out.transport = transport
 	out.deviceName = deviceName
 	fields = append(fields, commonFields...)
 	return out, fields
+}
+
+func validateNewAccount(rawUsername, password, rawDisplayName string, displayNameSet bool) (string, string, []FieldViolation) {
+	var fields []FieldViolation
+	username := normalizeUsername(rawUsername)
+	if !usernamePattern.MatchString(username) {
+		fields = append(fields, FieldViolation{
+			Field:  "username",
+			Code:   "invalid_format",
+			Detail: "用户名须为 3–32 位小写字母、数字及 ._-，且以字母或数字开头",
+		})
+	}
+	if errDetail := validatePasswordStrength(password); errDetail != "" {
+		fields = append(fields, FieldViolation{Field: "password", Code: "invalid_password", Detail: errDetail})
+	}
+
+	displayName := strings.TrimSpace(rawDisplayName)
+	if displayNameSet && displayName == "" {
+		fields = append(fields, FieldViolation{Field: "displayName", Code: "invalid_length", Detail: "显示名称不能为空"})
+	} else if displayName == "" {
+		displayName = username
+	} else if utf8.RuneCountInString(displayName) > 64 {
+		fields = append(fields, FieldViolation{Field: "displayName", Code: "too_long", Detail: "显示名称不能超过 64 个字符"})
+	}
+	return username, displayName, fields
 }
 
 func validateLoginInput(in LoginInput) (parsedLoginInput, []FieldViolation) {

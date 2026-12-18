@@ -31,6 +31,22 @@ P1-03 交付登录、续期和当前会话退出，P1-04 负责账号状态变�
 - **改密与治理失效（供 P1-04 对齐）**：管理员禁用或重置密码吊销目标用户全部设备会话并递增 `auth_version`；成员本人主动改密撤销除当前设备外的全部其他设备会话，并立即轮换当前设备令牌。
 - **跨站保护与限流**：Cookie 写请求强制校 `Sec-Fetch-Site`、必带且协议+主机严格同源的 `Origin`/`Referer`、`Content-Type: application/json` 与会话绑定 `X-CSRF-Token`；统一输出 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`。初始化（5 次/15 分/IP）、登录（20 次/15 分/IP、5 次连续失败/IP+账号自末次失败起严格冷却 15 分、15 次/账号跨 IP）与续期（60 次/15 分/IP）使用有界内存限流并返回 `429` 与必需响应头 `Retry-After`，默认仅采信 `RemoteAddr`。
 
+## P1-04 成员治理接口
+
+| 操作 | 接口 |
+| --- | --- |
+| 管理员建号与分页查看 | `POST /v1/admin/members`、`GET /v1/admin/members` |
+| 管理员启停与重置密码 | `PATCH /v1/admin/members/{memberId}/status`、`POST /v1/admin/members/{memberId}/password` |
+| 管理员查看及撤销指定成员设备 | `GET /v1/admin/members/{memberId}/sessions`、`DELETE /v1/admin/members/{memberId}/sessions/{sessionId}` |
+| 本人查看及撤销设备 | `GET /v1/auth/sessions`、`DELETE /v1/auth/sessions/{sessionId}` |
+| 本人改密 | `POST /v1/auth/password` |
+| 管理员分页查看治理审计 | `GET /v1/admin/audit` |
+
+- 建号须提交 `username`、`password` 和 `role`，`displayName` 缺省时使用规范化后的用户名。重复名返回 `409 username_conflict`。停用最后一位启用的管理员返回 `409 last_active_admin`。启停提交目标 `status`，重置提交新 `password`。
+- 列表默认每页 20 条，最多 100 条。将上页的 `nextCursor` 原样作为下页的 `cursor`，保留原资源路径。设备列表只包含仍可续期的会话，越权设备标识和不存在的设备标识均返回 `404`。治理审计只返回动作、结果、业务码、时间和追踪号。
+- 本人提交 `currentPassword` 和 `newPassword`。改密复用带并发槽位的 Argon2id，每位成员在 15 分钟内最多提交 5 次改密请求。成功时当前设备获得新会话 ID 与新凭据，沿用原绝对到期时间。客户端须替换本地会话数据。原设备会话链的旧续期凭据均已失效。
+- Cookie 写操作沿用同源与 CSRF 校验，撤销设备的 `DELETE` 请求也须发送 `Content-Type: application/json`。撤销当前 Cookie 会话、管理员停用本人或重置本人密码时，响应会清除对应 Cookie。
+
 ## 验收入口
 
 - [P1-03 · 仅允许部署者初始化一次并登录](../../../.scratch/p1/issues/03-bootstrap-admin.md)

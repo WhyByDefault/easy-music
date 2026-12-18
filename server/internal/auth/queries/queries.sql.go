@@ -29,6 +29,38 @@ func (q *Queries) CountActiveUsersAndAdmins(ctx context.Context) (CountActiveUse
 	return i, err
 }
 
+const createMember = `-- name: CreateMember :execrows
+INSERT INTO users (id, username, display_name, role, status, password_hash, created_at, updated_at)
+VALUES (?, ?, ?, ?, 'active', ?, ?, ?)
+ON CONFLICT(username) DO NOTHING
+`
+
+type CreateMemberParams struct {
+	ID           string `json:"id"`
+	Username     string `json:"username"`
+	DisplayName  string `json:"display_name"`
+	Role         string `json:"role"`
+	PasswordHash string `json:"password_hash"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
+}
+
+func (q *Queries) CreateMember(ctx context.Context, arg CreateMemberParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, createMember,
+		arg.ID,
+		arg.Username,
+		arg.DisplayName,
+		arg.Role,
+		arg.PasswordHash,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const createSession = `-- name: CreateSession :exec
 INSERT INTO sessions (
     id, user_id, transport, device_name, access_token_hash, refresh_token_hash,
@@ -329,6 +361,39 @@ func (q *Queries) GetUserByUsername(ctx context.Context, username string) (User,
 	return i, err
 }
 
+const hasCurrentAccess = `-- name: HasCurrentAccess :one
+SELECT EXISTS (
+    SELECT 1 FROM sessions s
+    JOIN users u ON u.id = s.user_id
+    WHERE s.id = ?1 AND s.user_id = ?2
+      AND s.access_token_hash = ?3 AND s.revoked_at IS NULL
+      AND s.access_expires_at > ?4 AND s.absolute_expires_at > ?4
+      AND u.status = 'active' AND s.auth_version = u.auth_version
+      AND u.role = ?5
+)
+`
+
+type HasCurrentAccessParams struct {
+	SessionID    string `json:"session_id"`
+	UserID       string `json:"user_id"`
+	AccessHash   string `json:"access_hash"`
+	Now          string `json:"now"`
+	ExpectedRole string `json:"expected_role"`
+}
+
+func (q *Queries) HasCurrentAccess(ctx context.Context, arg HasCurrentAccessParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasCurrentAccess,
+		arg.SessionID,
+		arg.UserID,
+		arg.AccessHash,
+		arg.Now,
+		arg.ExpectedRole,
+	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertAuditLog = `-- name: InsertAuditLog :exec
 INSERT INTO audit_logs (
     occurred_at, actor_user_id, action, target_type, target_id, outcome, code, request_id
@@ -397,6 +462,201 @@ func (q *Queries) InsertSystemState(ctx context.Context, arg InsertSystemStatePa
 	return err
 }
 
+const listGovernanceAudit = `-- name: ListGovernanceAudit :many
+SELECT id, occurred_at, action, outcome, code, request_id
+FROM audit_logs
+WHERE (CAST(?1 AS INTEGER) = 0 OR id < ?1) AND action IN (
+    'member.create', 'member.enable', 'member.disable', 'member.reset_password', 'member.revoke_session'
+)
+ORDER BY id DESC
+LIMIT ?2
+`
+
+type ListGovernanceAuditParams struct {
+	BeforeID int64 `json:"before_id"`
+	PageSize int64 `json:"page_size"`
+}
+
+type ListGovernanceAuditRow struct {
+	ID         int64  `json:"id"`
+	OccurredAt string `json:"occurred_at"`
+	Action     string `json:"action"`
+	Outcome    string `json:"outcome"`
+	Code       string `json:"code"`
+	RequestID  string `json:"request_id"`
+}
+
+func (q *Queries) ListGovernanceAudit(ctx context.Context, arg ListGovernanceAuditParams) ([]ListGovernanceAuditRow, error) {
+	rows, err := q.db.QueryContext(ctx, listGovernanceAudit, arg.BeforeID, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListGovernanceAuditRow{}
+	for rows.Next() {
+		var i ListGovernanceAuditRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OccurredAt,
+			&i.Action,
+			&i.Outcome,
+			&i.Code,
+			&i.RequestID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMemberSessions = `-- name: ListMemberSessions :many
+SELECT s.id, s.transport, s.device_name, s.access_expires_at, s.refresh_expires_at, s.absolute_expires_at
+FROM sessions s
+JOIN users u ON u.id = s.user_id
+WHERE s.user_id = ?1 AND s.id > ?2 AND s.revoked_at IS NULL
+  AND s.refresh_expires_at > ?3 AND s.absolute_expires_at > ?3
+  AND u.status = 'active' AND s.auth_version = u.auth_version
+ORDER BY s.id
+LIMIT ?4
+`
+
+type ListMemberSessionsParams struct {
+	UserID   string `json:"user_id"`
+	AfterID  string `json:"after_id"`
+	Now      string `json:"now"`
+	PageSize int64  `json:"page_size"`
+}
+
+type ListMemberSessionsRow struct {
+	ID                string `json:"id"`
+	Transport         string `json:"transport"`
+	DeviceName        string `json:"device_name"`
+	AccessExpiresAt   string `json:"access_expires_at"`
+	RefreshExpiresAt  string `json:"refresh_expires_at"`
+	AbsoluteExpiresAt string `json:"absolute_expires_at"`
+}
+
+func (q *Queries) ListMemberSessions(ctx context.Context, arg ListMemberSessionsParams) ([]ListMemberSessionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listMemberSessions,
+		arg.UserID,
+		arg.AfterID,
+		arg.Now,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMemberSessionsRow{}
+	for rows.Next() {
+		var i ListMemberSessionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Transport,
+			&i.DeviceName,
+			&i.AccessExpiresAt,
+			&i.RefreshExpiresAt,
+			&i.AbsoluteExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMembers = `-- name: ListMembers :many
+SELECT id, username, display_name, role, status, last_login_at
+FROM users
+WHERE id > ?1
+ORDER BY id
+LIMIT ?2
+`
+
+type ListMembersParams struct {
+	AfterID  string `json:"after_id"`
+	PageSize int64  `json:"page_size"`
+}
+
+type ListMembersRow struct {
+	ID          string         `json:"id"`
+	Username    string         `json:"username"`
+	DisplayName string         `json:"display_name"`
+	Role        string         `json:"role"`
+	Status      string         `json:"status"`
+	LastLoginAt sql.NullString `json:"last_login_at"`
+}
+
+func (q *Queries) ListMembers(ctx context.Context, arg ListMembersParams) ([]ListMembersRow, error) {
+	rows, err := q.db.QueryContext(ctx, listMembers, arg.AfterID, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMembersRow{}
+	for rows.Next() {
+		var i ListMembersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Username,
+			&i.DisplayName,
+			&i.Role,
+			&i.Status,
+			&i.LastLoginAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const memberExists = `-- name: MemberExists :one
+SELECT EXISTS (SELECT 1 FROM users WHERE id = ?)
+`
+
+func (q *Queries) MemberExists(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, memberExists, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const memberOwnsSession = `-- name: MemberOwnsSession :one
+SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = ?)
+`
+
+type MemberOwnsSessionParams struct {
+	ID     string `json:"id"`
+	UserID string `json:"user_id"`
+}
+
+func (q *Queries) MemberOwnsSession(ctx context.Context, arg MemberOwnsSessionParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, memberOwnsSession, arg.ID, arg.UserID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const revokeExcessActiveSessionsForUser = `-- name: RevokeExcessActiveSessionsForUser :exec
 UPDATE sessions
 SET revoked_at = ?, revoked_reason = 'session_limit_exceeded'
@@ -425,6 +685,23 @@ func (q *Queries) RevokeExcessActiveSessionsForUser(ctx context.Context, arg Rev
 		arg.AbsoluteExpiresAt,
 		arg.Offset,
 	)
+	return err
+}
+
+const revokeMemberSessions = `-- name: RevokeMemberSessions :exec
+UPDATE sessions
+SET revoked_at = ?, revoked_reason = ?
+WHERE user_id = ? AND revoked_at IS NULL
+`
+
+type RevokeMemberSessionsParams struct {
+	RevokedAt     sql.NullString `json:"revoked_at"`
+	RevokedReason string         `json:"revoked_reason"`
+	UserID        string         `json:"user_id"`
+}
+
+func (q *Queries) RevokeMemberSessions(ctx context.Context, arg RevokeMemberSessionsParams) error {
+	_, err := q.db.ExecContext(ctx, revokeMemberSessions, arg.RevokedAt, arg.RevokedReason, arg.UserID)
 	return err
 }
 
@@ -486,6 +763,41 @@ func (q *Queries) RotateSessionTokens(ctx context.Context, arg RotateSessionToke
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const setMemberStatus = `-- name: SetMemberStatus :exec
+UPDATE users
+SET status = ?1, updated_at = ?2,
+    auth_version = auth_version + CASE WHEN ?1 = 'disabled' THEN 1 ELSE 0 END
+WHERE id = ?3
+`
+
+type SetMemberStatusParams struct {
+	NewStatus string `json:"new_status"`
+	Now       string `json:"now"`
+	UserID    string `json:"user_id"`
+}
+
+func (q *Queries) SetMemberStatus(ctx context.Context, arg SetMemberStatusParams) error {
+	_, err := q.db.ExecContext(ctx, setMemberStatus, arg.NewStatus, arg.Now, arg.UserID)
+	return err
+}
+
+const updateMemberPassword = `-- name: UpdateMemberPassword :exec
+UPDATE users
+SET password_hash = ?, updated_at = ?, auth_version = auth_version + 1
+WHERE id = ?
+`
+
+type UpdateMemberPasswordParams struct {
+	PasswordHash string `json:"password_hash"`
+	UpdatedAt    string `json:"updated_at"`
+	ID           string `json:"id"`
+}
+
+func (q *Queries) UpdateMemberPassword(ctx context.Context, arg UpdateMemberPasswordParams) error {
+	_, err := q.db.ExecContext(ctx, updateMemberPassword, arg.PasswordHash, arg.UpdatedAt, arg.ID)
+	return err
 }
 
 const updateUserLastLogin = `-- name: UpdateUserLastLogin :exec

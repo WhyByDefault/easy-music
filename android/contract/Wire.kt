@@ -220,3 +220,81 @@ fun readHealthProblem(o: JSONObject) = HealthProblem(
     o.get("requestId") as String,
     if (o.has("errors")) readList(o.get("errors"), null, null) { v0 -> readFieldError(v0 as JSONObject) } else null
 )
+
+data class CreateMemberRequest(
+    val username: String,
+    val password: String,
+    val displayName: String?,
+    val role: String,
+)
+fun readCreateMemberRequest(o: JSONObject) = CreateMemberRequest(
+    readString(o.get("username"), 3, 32, null, null, false),
+    readString(o.get("password"), 10, 128, null, null, false),
+    if (o.has("displayName")) readString(o.get("displayName"), 1, 64, null, null, false) else null,
+    readString(o.get("role"), null, null, setOf("admin", "member"), null, false)
+)
+
+data class MemberStatusRequest(
+    val status: String,
+)
+fun readMemberStatusRequest(o: JSONObject) = MemberStatusRequest(
+    readString(o.get("status"), null, null, setOf("active", "disabled"), null, false)
+)
+
+data class ResetPasswordRequest(
+    val password: String,
+)
+fun readResetPasswordRequest(o: JSONObject) = ResetPasswordRequest(
+    readString(o.get("password"), 10, 128, null, null, false)
+)
+
+data class ChangePasswordRequest(
+    val currentPassword: String,
+    val newPassword: String,
+)
+fun readChangePasswordRequest(o: JSONObject) = ChangePasswordRequest(
+    readString(o.get("currentPassword"), 1, 128, null, null, false),
+    readString(o.get("newPassword"), 10, 128, null, null, false)
+)
+
+data class AuditSummary(
+    val occurredAt: String,
+    val action: String,
+    val outcome: String,
+    val code: String,
+    val requestId: String,
+)
+fun readAuditSummary(o: JSONObject) = AuditSummary(
+    readString(o.get("occurredAt"), null, null, null, null, true),
+    readString(o.get("action"), 1, null, null, null, false),
+    readString(o.get("outcome"), null, null, setOf("success", "failure", "denied"), null, false),
+    o.get("code") as String,
+    o.get("requestId") as String
+)
+
+data class MemberPage(
+    val items: List<AuthUser>,
+    val nextCursor: String?,
+)
+fun readMemberPage(o: JSONObject) = MemberPage(
+    readList(o.get("items"), null, null) { v0 -> readAuthUser(v0 as JSONObject) },
+    if (o.has("nextCursor")) readString(o.get("nextCursor"), 22, 22, null, null, false) else null
+)
+
+data class SessionPage(
+    val items: List<SessionMeta>,
+    val nextCursor: String?,
+)
+fun readSessionPage(o: JSONObject) = SessionPage(
+    readList(o.get("items"), null, null) { v0 -> readSessionMeta(v0 as JSONObject) },
+    if (o.has("nextCursor")) readString(o.get("nextCursor"), 22, 22, null, null, false) else null
+)
+
+data class AuditPage(
+    val items: List<AuditSummary>,
+    val nextCursor: String?,
+)
+fun readAuditPage(o: JSONObject) = AuditPage(
+    readList(o.get("items"), null, null) { v0 -> readAuditSummary(v0 as JSONObject) },
+    if (o.has("nextCursor")) readString(o.get("nextCursor"), 1, 19, null, null, false) else null
+)

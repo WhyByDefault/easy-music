@@ -272,3 +272,129 @@ export function readHealthProblem(value: unknown): HealthProblem {
   if (!isHealthProblem(value)) throw Error("契约不匹配")
   return value
 }
+
+export interface CreateMemberRequest {
+  username: string
+  password: string
+  displayName?: string
+  role: "admin" | "member"
+}
+export function isCreateMemberRequest(value: unknown): value is CreateMemberRequest {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.username === "string" && o.username.length >= 3 && o.username.length <= 32) &&
+    (typeof o.password === "string" && o.password.length >= 10 && o.password.length <= 128) &&
+    (o.displayName === undefined || (typeof o.displayName === "string" && o.displayName.length >= 1 && o.displayName.length <= 64)) &&
+    (typeof o.role === "string" && (o.role === "admin" || o.role === "member"))
+}
+export function readCreateMemberRequest(value: unknown): CreateMemberRequest {
+  if (!isCreateMemberRequest(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface MemberStatusRequest {
+  status: "active" | "disabled"
+}
+export function isMemberStatusRequest(value: unknown): value is MemberStatusRequest {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.status === "string" && (o.status === "active" || o.status === "disabled"))
+}
+export function readMemberStatusRequest(value: unknown): MemberStatusRequest {
+  if (!isMemberStatusRequest(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface ResetPasswordRequest {
+  password: string
+}
+export function isResetPasswordRequest(value: unknown): value is ResetPasswordRequest {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.password === "string" && o.password.length >= 10 && o.password.length <= 128)
+}
+export function readResetPasswordRequest(value: unknown): ResetPasswordRequest {
+  if (!isResetPasswordRequest(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface ChangePasswordRequest {
+  currentPassword: string
+  newPassword: string
+}
+export function isChangePasswordRequest(value: unknown): value is ChangePasswordRequest {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.currentPassword === "string" && o.currentPassword.length >= 1 && o.currentPassword.length <= 128) &&
+    (typeof o.newPassword === "string" && o.newPassword.length >= 10 && o.newPassword.length <= 128)
+}
+export function readChangePasswordRequest(value: unknown): ChangePasswordRequest {
+  if (!isChangePasswordRequest(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface AuditSummary {
+  occurredAt: string
+  action: string
+  outcome: "success" | "failure" | "denied"
+  code: string
+  requestId: string
+}
+export function isAuditSummary(value: unknown): value is AuditSummary {
+  if (!isRecord(value)) return false
+  const o = value
+  return isIsoUtcDateTime(o.occurredAt) &&
+    (typeof o.action === "string" && o.action.length >= 1) &&
+    (typeof o.outcome === "string" && (o.outcome === "success" || o.outcome === "failure" || o.outcome === "denied")) &&
+    typeof o.code === "string" &&
+    typeof o.requestId === "string"
+}
+export function readAuditSummary(value: unknown): AuditSummary {
+  if (!isAuditSummary(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface MemberPage {
+  items: AuthUser[]
+  nextCursor?: string
+}
+export function isMemberPage(value: unknown): value is MemberPage {
+  if (!isRecord(value)) return false
+  const o = value
+  return (Array.isArray(o.items) && o.items.every((v0: unknown) => isAuthUser(v0))) &&
+    (o.nextCursor === undefined || (typeof o.nextCursor === "string" && o.nextCursor.length >= 22 && o.nextCursor.length <= 22))
+}
+export function readMemberPage(value: unknown): MemberPage {
+  if (!isMemberPage(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface SessionPage {
+  items: SessionMeta[]
+  nextCursor?: string
+}
+export function isSessionPage(value: unknown): value is SessionPage {
+  if (!isRecord(value)) return false
+  const o = value
+  return (Array.isArray(o.items) && o.items.every((v0: unknown) => isSessionMeta(v0))) &&
+    (o.nextCursor === undefined || (typeof o.nextCursor === "string" && o.nextCursor.length >= 22 && o.nextCursor.length <= 22))
+}
+export function readSessionPage(value: unknown): SessionPage {
+  if (!isSessionPage(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface AuditPage {
+  items: AuditSummary[]
+  nextCursor?: string
+}
+export function isAuditPage(value: unknown): value is AuditPage {
+  if (!isRecord(value)) return false
+  const o = value
+  return (Array.isArray(o.items) && o.items.every((v0: unknown) => isAuditSummary(v0))) &&
+    (o.nextCursor === undefined || (typeof o.nextCursor === "string" && o.nextCursor.length >= 1 && o.nextCursor.length <= 19))
+}
+export function readAuditPage(value: unknown): AuditPage {
+  if (!isAuditPage(value)) throw Error("契约不匹配")
+  return value
+}

@@ -104,3 +104,67 @@ WHERE expires_at <= ?;
 INSERT INTO audit_logs (
     occurred_at, actor_user_id, action, target_type, target_id, outcome, code, request_id
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: CreateMember :execrows
+INSERT INTO users (id, username, display_name, role, status, password_hash, created_at, updated_at)
+VALUES (?, ?, ?, ?, 'active', ?, ?, ?)
+ON CONFLICT(username) DO NOTHING;
+
+-- name: ListMembers :many
+SELECT id, username, display_name, role, status, last_login_at
+FROM users
+WHERE id > @after_id
+ORDER BY id
+LIMIT @page_size;
+
+-- name: HasCurrentAccess :one
+SELECT EXISTS (
+    SELECT 1 FROM sessions s
+    JOIN users u ON u.id = s.user_id
+    WHERE s.id = @session_id AND s.user_id = @user_id
+      AND s.access_token_hash = @access_hash AND s.revoked_at IS NULL
+      AND s.access_expires_at > @now AND s.absolute_expires_at > @now
+      AND u.status = 'active' AND s.auth_version = u.auth_version
+      AND u.role = @expected_role
+);
+
+-- name: SetMemberStatus :exec
+UPDATE users
+SET status = @new_status, updated_at = @now,
+    auth_version = auth_version + CASE WHEN @new_status = 'disabled' THEN 1 ELSE 0 END
+WHERE id = @user_id;
+
+-- name: UpdateMemberPassword :exec
+UPDATE users
+SET password_hash = ?, updated_at = ?, auth_version = auth_version + 1
+WHERE id = ?;
+
+-- name: RevokeMemberSessions :exec
+UPDATE sessions
+SET revoked_at = ?, revoked_reason = ?
+WHERE user_id = ? AND revoked_at IS NULL;
+
+-- name: MemberExists :one
+SELECT EXISTS (SELECT 1 FROM users WHERE id = ?);
+
+-- name: MemberOwnsSession :one
+SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ? AND user_id = ?);
+
+-- name: ListMemberSessions :many
+SELECT s.id, s.transport, s.device_name, s.access_expires_at, s.refresh_expires_at, s.absolute_expires_at
+FROM sessions s
+JOIN users u ON u.id = s.user_id
+WHERE s.user_id = @user_id AND s.id > @after_id AND s.revoked_at IS NULL
+  AND s.refresh_expires_at > @now AND s.absolute_expires_at > @now
+  AND u.status = 'active' AND s.auth_version = u.auth_version
+ORDER BY s.id
+LIMIT @page_size;
+
+-- name: ListGovernanceAudit :many
+SELECT id, occurred_at, action, outcome, code, request_id
+FROM audit_logs
+WHERE (CAST(@before_id AS INTEGER) = 0 OR id < @before_id) AND action IN (
+    'member.create', 'member.enable', 'member.disable', 'member.reset_password', 'member.revoke_session'
+)
+ORDER BY id DESC
+LIMIT @page_size;
