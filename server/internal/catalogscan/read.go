@@ -20,7 +20,7 @@ type readPage[T any] struct {
 	next  *string
 }
 
-type sourceSummary struct{ id, latest string }
+type sourceSummary struct{ id, latest, status string }
 
 type trackSummary struct {
 	id       string
@@ -45,7 +45,7 @@ func (c *Scanner) sources(ctx context.Context, cursor string, limit int64) (read
 				page.next = &page.items[index-1].id
 				break
 			}
-			page.items = append(page.items, sourceSummary{id: row.ID, latest: row.LatestScanID})
+			page.items = append(page.items, sourceSummary{id: row.ID, latest: row.LatestScanID, status: row.Status})
 		}
 		return nil
 	})

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/yongchangsong/easy-music/server/internal/catalogscan/queries"
 	"github.com/yongchangsong/easy-music/server/internal/contract"
 	"github.com/yongchangsong/easy-music/server/internal/platform"
 )
@@ -33,8 +34,12 @@ func (c *Scanner) Register(mux *http.ServeMux, admin func(bool, http.HandlerFunc
 	mux.HandleFunc("GET /v1/admin/catalog/scans/{scanId}", admin(false, serveCatalog(200, c.getScan)))
 	mux.HandleFunc("GET /v1/admin/catalog/scans/{scanId}/findings", admin(false, serveCatalog(200, c.listScanFindings)))
 	mux.HandleFunc("POST /v1/admin/catalog/scans/{scanId}/cancel", admin(true, serveCatalog(202, c.postCancel)))
+	mux.HandleFunc("POST /v1/admin/catalog/scans/{scanId}/confirm-empty", admin(true, serveCatalog(200, c.postConfirmEmpty)))
 	mux.HandleFunc("GET /v1/admin/catalog/tracks", admin(false, serveCatalog(200, c.listCatalogTracks)))
 	mux.HandleFunc("GET /v1/admin/catalog/tracks/{trackId}/copies", admin(false, serveCatalog(200, c.listCatalogCopies)))
+	mux.HandleFunc("GET /v1/admin/catalog/tracks/{trackId}/availability", admin(false, serveCatalog(200, c.getAvailability)))
+	mux.HandleFunc("POST /v1/admin/catalog/tracks/{trackId}/delist", admin(true, serveCatalog(200, changeAvailability(c.delist))))
+	mux.HandleFunc("POST /v1/admin/catalog/tracks/{trackId}/restore", admin(true, serveCatalog(200, changeAvailability(c.restore))))
 	mux.HandleFunc("GET /v1/admin/catalog/covers/{coverId}", admin(false, serveCatalog(200, c.getCover)))
 }
 
@@ -67,6 +72,10 @@ func serveCatalog(status int, handler catalogHandler) http.HandlerFunc {
 			problem.Status, problem.Code, problem.Detail = 404, "catalog_not_found", "曲库资源不存在"
 		case errors.Is(err, errBusy):
 			problem.Status, problem.Code, problem.Detail = 409, "catalog_conflict", "来源重复或任务状态冲突"
+		case errors.Is(err, errStaleEmpty):
+			problem.Status, problem.Code, problem.Detail = 409, "stale_empty_confirmation", "空来源确认已失效，请重新扫描"
+		case errors.Is(err, errNoAvailableCopy):
+			problem.Status, problem.Code, problem.Detail = 409, "no_available_copy", "曲目没有可用副本"
 		}
 		platform.SetDiagnosticErrorCode(w, problem.Code)
 		catalogJSON(w, r, int(problem.Status), problem)
@@ -124,8 +133,48 @@ func emptyCatalogRequest(r *http.Request) bool {
 	if r.URL.RawQuery != "" || r.ContentLength != 0 {
 		return false
 	}
-	_, err := io.Copy(io.Discard, io.LimitReader(r.Body, 1))
-	return err == nil
+	n, err := io.Copy(io.Discard, io.LimitReader(r.Body, 1))
+	return n == 0 && err == nil
+}
+
+func (c *Scanner) postConfirmEmpty(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id := r.PathValue("scanId")
+	if !scanToken.MatchString(id) || !emptyCatalogRequest(r) {
+		return nil, errScanRequest
+	}
+	job, err := c.confirmEmpty(r.Context(), id)
+	return scanResponse(job), err
+}
+
+func (c *Scanner) getAvailability(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id := r.PathValue("trackId")
+	if !mediaToken.MatchString(id) || r.URL.RawQuery != "" {
+		return nil, errScanRequest
+	}
+	track, err := c.availability(r.Context(), id)
+	return availabilityResponse(track), err
+}
+
+func changeAvailability(change func(context.Context, string) (queries.ReadTrackAvailabilityRow, error)) catalogHandler {
+	return func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		id := r.PathValue("trackId")
+		if !mediaToken.MatchString(id) || !emptyCatalogRequest(r) {
+			return nil, errScanRequest
+		}
+		track, err := change(r.Context(), id)
+		return availabilityResponse(track), err
+	}
+}
+
+func availabilityResponse(track queries.ReadTrackAvailabilityRow) contract.CatalogTrackAvailability {
+	out := contract.CatalogTrackAvailability{ID: track.ID, Copies: track.Copies, Status: track.Status}
+	if track.DelistedAt.Valid {
+		out.DelistedAt = &track.DelistedAt.String
+	}
+	if track.RestoredAt.Valid {
+		out.RestoredAt = &track.RestoredAt.String
+	}
+	return out
 }
 
 func (c *Scanner) postCancel(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -182,7 +231,11 @@ func (c *Scanner) listSources(_ http.ResponseWriter, r *http.Request) (any, erro
 	result, err := c.sources(r.Context(), cursor, int64(size))
 	page := contract.CatalogSourcePage{Items: []contract.CatalogSource{}}
 	for _, src := range result.items {
-		page.Items = append(page.Items, contract.CatalogSource{ID: src.id, LatestScanID: &src.latest})
+		out := contract.CatalogSource{ID: src.id, LatestScanID: &src.latest}
+		if src.status != "ready" {
+			out.Status = &src.status
+		}
+		page.Items = append(page.Items, out)
 	}
 	page.NextCursor = result.next
 	return page, err
@@ -257,6 +310,10 @@ func scanResponse(job scanJob) contract.CatalogScan {
 	}
 	for _, finding := range job.Findings {
 		out.Findings = append(out.Findings, contract.CatalogScanFinding(finding))
+	}
+	if job.Empty != nil {
+		impact := contract.CatalogEmptyImpact(job.Empty.Impact)
+		out.EmptyImpact = &impact
 	}
 	return out
 }

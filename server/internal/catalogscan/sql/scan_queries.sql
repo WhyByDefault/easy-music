@@ -25,14 +25,52 @@ SELECT EXISTS(SELECT 1 FROM catalog_scans WHERE id=?);
 
 -- name: ListScanSources :many
 SELECT s.id,(SELECT job.id FROM catalog_scans job
- WHERE job.source_id=s.id ORDER BY job.seq DESC LIMIT 1) AS latest_scan_id
-FROM catalog_sources s WHERE s.id>sqlc.arg(cursor) ORDER BY s.id LIMIT sqlc.arg(page_size);
+ WHERE job.source_id=s.id ORDER BY job.seq DESC LIMIT 1) AS latest_scan_id,
+ CAST(s.status AS TEXT) AS status
+FROM catalog_source_availability s WHERE s.id>sqlc.arg(cursor) ORDER BY s.id LIMIT sqlc.arg(page_size);
 
 -- name: ListSourceIdentities :many
 SELECT path,identity FROM catalog_sources;
 
 -- name: CatalogTrackExists :one
 SELECT EXISTS(SELECT 1 FROM catalog_tracks WHERE id=?);
+
+-- name: ReadTrackAvailability :one
+SELECT t.id, o.delisted_at, o.restored_at,
+    (SELECT count(*) FROM catalog_copies c WHERE c.track_id=t.id) AS copies,
+    CAST(CASE
+        WHEN o.delisted=1 THEN 'manual'
+        WHEN NOT EXISTS(SELECT 1 FROM catalog_copies c WHERE c.track_id=t.id) THEN 'missing'
+        WHEN EXISTS(SELECT 1 FROM catalog_copies c JOIN catalog_source_availability s ON s.id=c.source_id
+                    WHERE c.track_id=t.id AND s.status='ready') THEN 'active'
+        ELSE 'unavailable'
+    END AS TEXT) AS status
+FROM catalog_tracks t LEFT JOIN catalog_track_overrides o ON o.track_id=t.id
+WHERE t.id=?;
+
+-- name: DelistTrack :exec
+INSERT INTO catalog_track_overrides(track_id,delisted,delisted_at)
+VALUES(sqlc.arg(track_id),1,sqlc.arg(delisted_at))
+ON CONFLICT(track_id) DO UPDATE SET delisted=1,delisted_at=excluded.delisted_at
+WHERE catalog_track_overrides.delisted=0;
+
+-- name: RestoreTrack :exec
+UPDATE catalog_track_overrides SET delisted=0,restored_at=sqlc.arg(restored_at)
+WHERE track_id=sqlc.arg(track_id);
+
+-- name: ListRestorableCopies :many
+SELECT c.source_id,c.path,c.digest,c.file_key, src.path AS source_path,src.identity,src.probe,src.probe_digest
+FROM catalog_copies c JOIN catalog_source_availability s ON s.id=c.source_id
+JOIN catalog_sources src ON src.id=c.source_id
+WHERE c.track_id=sqlc.arg(track_id) AND c.file_key>sqlc.arg(cursor) AND s.status='ready'
+ORDER BY c.file_key LIMIT 32;
+
+-- name: StillRestorableCopy :one
+SELECT EXISTS(
+    SELECT 1 FROM catalog_copies c JOIN catalog_source_availability s ON s.id=c.source_id
+    WHERE c.file_key=sqlc.arg(file_key) AND c.track_id=sqlc.arg(track_id)
+      AND c.digest=sqlc.arg(digest) AND s.status='ready'
+);
 
 -- name: ListTrackCopies :many
 SELECT source_id,file_key,metadata FROM catalog_copies
@@ -44,6 +82,9 @@ SELECT mime,content FROM catalog_covers WHERE catalog_covers.id=sqlc.arg(cover_i
 
 -- name: CatalogSourceBusy :one
 SELECT EXISTS(SELECT 1 FROM catalog_scans WHERE source_id=? AND state IN ('queued','running','canceling'));
+
+-- name: LatestSourceScan :one
+SELECT id FROM catalog_scans WHERE source_id=? ORDER BY seq DESC LIMIT 1;
 
 -- name: UpdateScanState :exec
 UPDATE catalog_scans SET state=? WHERE id=?;
@@ -89,6 +130,13 @@ SELECT id,mime,content FROM catalog_scan_covers WHERE scan_id=?;
 -- name: PublishTracks :exec
 INSERT OR IGNORE INTO catalog_tracks
 SELECT DISTINCT track_id FROM catalog_scan_files WHERE scan_id=?;
+
+-- name: DropUnconfirmedReplacements :exec
+DELETE FROM catalog_scan_files
+WHERE scan_id=sqlc.arg(scan_id) AND EXISTS (
+    SELECT 1 FROM catalog_copies c WHERE c.source_id=sqlc.arg(source_id)
+    AND c.path=catalog_scan_files.path AND c.track_id<>catalog_scan_files.track_id
+);
 
 -- name: PublishCopies :exec
 INSERT INTO catalog_copies(source_id,path,file_key,digest,track_id,embedded,metadata)

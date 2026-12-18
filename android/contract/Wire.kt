@@ -322,10 +322,12 @@ fun readCreateCatalogSourceRequest(o: JSONObject) = CreateCatalogSourceRequest(
 data class CatalogSource(
     val id: String,
     val latestScanId: String?,
+    val status: String?,
 )
 fun readCatalogSource(o: JSONObject) = CatalogSource(
     readString(o.get("id"), null, 64, null, null, false),
-    if (o.has("latestScanId")) readString(o.get("latestScanId"), null, 64, null, null, false) else null
+    if (o.has("latestScanId")) readString(o.get("latestScanId"), null, 64, null, null, false) else null,
+    if (o.has("status")) readString(o.get("status"), null, null, setOf("degraded", "suspected_empty"), null, false) else null
 )
 
 data class CatalogSourcePage(
@@ -368,6 +370,7 @@ data class CatalogScan(
     val errors: Long,
     val lyricsWarnings: Long,
     val findings: List<CatalogScanFinding>,
+    val emptyImpact: CatalogEmptyImpact?,
 )
 fun readCatalogScan(o: JSONObject) = CatalogScan(
     readString(o.get("id"), null, 64, null, null, false),
@@ -383,7 +386,8 @@ fun readCatalogScan(o: JSONObject) = CatalogScan(
     readLong(o.get("unsupported"), 0L, null),
     readLong(o.get("errors"), 0L, null),
     readLong(o.get("lyricsWarnings"), 0L, null),
-    readList(o.get("findings"), null, 100) { v0 -> readCatalogScanFinding(v0 as JSONObject) }
+    readList(o.get("findings"), null, 100) { v0 -> readCatalogScanFinding(v0 as JSONObject) },
+    if (o.has("emptyImpact")) readCatalogEmptyImpact(o.get("emptyImpact") as JSONObject) else null
 )
 
 data class CatalogText(
@@ -514,4 +518,32 @@ data class CatalogFindingPage(
 fun readCatalogFindingPage(o: JSONObject) = CatalogFindingPage(
     readList(o.get("items"), null, 100) { v0 -> readCatalogScanFinding(v0 as JSONObject) },
     if (o.has("nextCursor")) readString(o.get("nextCursor"), null, 64, null, null, false) else null
+)
+
+data class CatalogEmptyImpact(
+    val copies: Long,
+    val tracks: Long,
+    val tracksWithoutOtherCopies: Long,
+    val expiresAt: String,
+)
+fun readCatalogEmptyImpact(o: JSONObject) = CatalogEmptyImpact(
+    readLong(o.get("copies"), 0L, null),
+    readLong(o.get("tracks"), 0L, null),
+    readLong(o.get("tracksWithoutOtherCopies"), 0L, null),
+    readString(o.get("expiresAt"), null, null, null, null, true)
+)
+
+data class CatalogTrackAvailability(
+    val id: String,
+    val status: String,
+    val copies: Long,
+    val delistedAt: String?,
+    val restoredAt: String?,
+)
+fun readCatalogTrackAvailability(o: JSONObject) = CatalogTrackAvailability(
+    readString(o.get("id"), null, 64, null, null, false),
+    readString(o.get("status"), null, null, setOf("active", "missing", "unavailable", "manual"), null, false),
+    readLong(o.get("copies"), 0L, null),
+    if (o.has("delistedAt")) readString(o.get("delistedAt"), null, null, null, null, true) else null,
+    if (o.has("restoredAt")) readString(o.get("restoredAt"), null, null, null, null, true) else null
 )
