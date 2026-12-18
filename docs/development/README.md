@@ -19,6 +19,8 @@ server/bin/p0 -data "$(mktemp -d)" -port 8080
 
 另开终端运行 `curl -i http://127.0.0.1:8080/v1/health`，预期见[健康契约](../../api/openapi/README.md)。用 Ctrl+C 或 SIGTERM 退出。必填 `-data` 指向现有可写目录，端口默认 8080，0 表示自动选取，标准输出首行给出实际回环地址。无效参数、不可写目录和端口占用会报错退出，不回显输入。
 
+[路由回归](../../scripts/p0/test_http.py)覆盖未注册路径、错误方法、Allow 与 HEAD。请求失败时按响应头 `X-Request-Id` 关联标准错误的 JSON 行，仅记录 `requestId`、`status` 和 `code`。参数错误、模拟交接失败和来源失联的脱敏检查见[导入测试](../../scripts/media/test_import.py)。
+
 启动时先校验参数和目录，再检查启用的样本与所需工具，随后才执行可写探针、打开或新建实验库、生成服务说明并监听。需值参数可用 `-参数 值` 或 `-参数=值`。缺值或空值会提示参数名，路径以短横线开头时用等号形式。即使未启用 `-sample`，也要求 `-jobs` 为 0–3、`-cache-bytes` 非负。
 
 显式指定的 `-source` 和 `-legacy` 必须存在，解析符号链接后分别与 `-data` 比较，拒绝同目录及双向嵌套。省略 `-source` 时仍从数据目录读取合成样本。`-store new` 要求空目录，与 `-sample` 合用时请把样本放在独立目录，例如在两个同级目录中准备空的 `data` 和含 `original.wav` 的 `samples`，运行 `server/bin/p0 -data data -store new -sample -source samples -port 0`。样本检查失败后可修正配置再用原空目录重试。

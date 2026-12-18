@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yongchangsong/easy-music/server/internal/catalog"
+	"github.com/yongchangsong/easy-music/server/internal/httpapi"
 	"github.com/yongchangsong/easy-music/server/internal/importer"
 	"github.com/yongchangsong/easy-music/server/internal/streaming"
 )
@@ -86,7 +86,7 @@ func run() error {
 	if err != nil {
 		return errors.New("监听失败，请检查 -port 是否已占用或无权限")
 	}
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second}
+	srv := &http.Server{Handler: routes(mux), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(listener) }()
 	fmt.Println(listener.Addr())
@@ -106,9 +106,7 @@ func run() error {
 // 两个公开端点共用就绪探针。健康检查额外保留原有的 ready 字段。
 func statusHandler(data string, result any, health bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id := rand.Text()
-		w.Header().Set("X-Request-Id", id)
-		w.Header().Set("Cache-Control", "no-store")
+		id := httpapi.Begin(w)
 		w.Header().Set("Content-Type", "application/json")
 		out := json.NewEncoder(w)
 		if writable(data) {
@@ -116,7 +114,7 @@ func statusHandler(data string, result any, health bool) http.HandlerFunc {
 			return
 		}
 		problem := Problem{Status: http.StatusServiceUnavailable, Code: "not_ready", Detail: "数据目录不可写", RequestID: id}
-		w.WriteHeader(problem.Status)
+		httpapi.WriteErrorHeader(w, problem.Status, problem.Code)
 		if health {
 			out.Encode(struct {
 				Problem

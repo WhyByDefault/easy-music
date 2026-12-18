@@ -21,6 +21,7 @@ class Info(unittest.TestCase):
                 offline = data.rename(data.with_name("offline"))
                 self.assertEqual(server.call("GET", "info", status=503)["code"], "not_ready")
                 offline.rename(data)
+                self.assertEqual(request(server.port, "GET", "info", member=None), info)
             sample(data / "original.wav")
             with Service(data, 0, "-sample") as server:
                 info = server.call("GET", "info")

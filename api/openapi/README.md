@@ -12,6 +12,8 @@
 
 仅监听 IPv4 回环地址。无生产账号或真实数据。GET `/v1/health` 每次检查数据目录能否创建并移除临时探针，禁止缓存，成功返回 200 和 `{"ready":true}`。失去可写性返回 503 和 `{"ready":false,"status":503,"code":"not_ready","detail":"数据目录不可写","requestId":"…"}`，恢复可写后自动恢复。响应头 `X-Request-Id` 标识本次请求。配置或初始探针失败时退出，不对外监听。
 
+未注册的接口返回 404 not_found，已注册路径不支持请求方法时返回 405 method_not_allowed 并保留 Allow。两者沿用统一 JSON 错误，附 X-Request-Id 和 Cache-Control: no-store。HEAD 可读取 GET 接口的响应头，成功和失败均无正文。追踪号由服务端生成，错误正文 requestId 与响应头一致。应用错误诊断按行输出 JSON 到标准错误，仅含 requestId、status 和 code。
+
 启动时即使未启用 `-sample`，也要求 `-jobs` 在 0–3 之间、`-cache-bytes` 非负。显式指定的 `-source` 和 `-legacy` 各自须与 `-data` 指向不同的现有目录，解析符号链接后也不得互相包含。参数、目录隔离或启用的样本检查失败时，`-store new` 不创建实验库，不发布服务能力。
 
 ### V06 原音样本

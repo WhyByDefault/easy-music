@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/yongchangsong/easy-music/server/internal/catalog/queries"
 	"github.com/yongchangsong/easy-music/server/internal/history"
+	"github.com/yongchangsong/easy-music/server/internal/httpapi"
 	"github.com/yongchangsong/easy-music/server/internal/importer"
 )
 
@@ -50,9 +50,7 @@ var (
 type endpoint func(*http.Request) (any, error)
 
 func (fn endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	id := rand.Text()
-	w.Header().Set("X-Request-Id", id)
-	w.Header().Set("Cache-Control", "no-store")
+	httpapi.Begin(w)
 	w.Header().Set("Content-Type", "application/json")
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
@@ -76,8 +74,8 @@ func (fn endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !errors.As(err, &p) {
 			p = unavailable
 		}
-		w.WriteHeader(p.status)
-		result = map[string]any{"status": p.status, "code": p.code, "detail": p.detail, "requestId": id}
+		httpapi.Failure(w, p.status, p.code, p.detail)
+		return
 	}
 	json.NewEncoder(w).Encode(result)
 }

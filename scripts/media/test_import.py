@@ -137,6 +137,26 @@ exec ffmpeg "$@"
                 self.assertTrue(response.read())
             self.assertEqual(len(calls.read_text().splitlines()), 3)
 
+    def test_diagnostics(self):
+        self.relay.require_key = self.relay.lose_receipt = True
+        with tempfile.TemporaryFile(mode="w+") as log, patch.dict(os.environ, AUDIORELAY_API_KEY="test-only"):
+            with Service(self.data, 0, "-store", "new", "-legacy", self.music,
+                         "-relay-port", str(self.relay.server_port), stderr=log) as app:
+                invalid = app.call("POST", "imports/add", {"key": "private-body"}, 400)
+                failed = self.add(app, "private-candidate", status=502)
+                self.assertEqual(self.relay.created, ["private-candidate"])
+                self.music.rename(self.root / "offline")
+                storage = app.call("POST", "legacy/preview", status=503)
+            log.seek(0)
+            diagnostics = log.read()
+            for value in ("private-body", "private-candidate", "test-only", str(self.root)):
+                self.assertNotIn(value, diagnostics + str([invalid, failed, storage]))
+            self.assertEqual([json.loads(line) for line in diagnostics.splitlines()], [
+                dict(requestId=invalid["requestId"], status=400, code="invalid"),
+                dict(requestId=failed["requestId"], status=502, code="transfer_failed"),
+                dict(requestId=storage["requestId"], status=503, code="storage"),
+            ])
+
     def test_preview_validation(self):
         with self.service() as app:
             for titles in ([], ["A"] * 51, [" "], ["x" * 201]):
