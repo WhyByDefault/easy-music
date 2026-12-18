@@ -1,0 +1,33 @@
+test_sharing (test_transcode.Transcode.test_sharing) ... {"code":"transcode_failed","requestId":"ZVMRDZX4ZVECJ3YRGTEGNXWBSE","status":503}
+{"code":"unauthorized","requestId":"YIOXST75MVFFE5HXLBW2MJEZVT","status":401}
+{"code":"delisted","requestId":"XT24E2OUM2OAX4VZVM3MP73RY3","status":410}
+{"code":"delisted","requestId":"YL4A4J3LGN4ZO5BOY2QCVTS6C6","status":410}
+ok
+
+----------------------------------------------------------------------
+Ran 1 test in 1.314s
+
+OK
+Go/FFmpeg/ffprobe KiB [10064, 53756, 50708] 首字节 ms [604.05, 604.21, 604.3, 604.62, 604.15]
+test_sharing (test_transcode.Transcode.test_sharing) ... {"code":"transcode_failed","requestId":"LQ5DY3T3JAM3CPLAH5PQFORP75","status":503}
+{"code":"unauthorized","requestId":"4GT4AHPX56DOJO7PFBNJORV77K","status":401}
+{"code":"delisted","requestId":"CYHAJ5RIKVTKIT3X5457UTA4C6","status":410}
+{"code":"delisted","requestId":"QOMEAJZUIQEM65E2EW5DAQMRST","status":410}
+ok
+
+Go/FFmpeg/ffprobe KiB [10832, 53740, 30296] 首字节 ms [612.28, 612.47, 612.51, 612.05, 612.71]
+----------------------------------------------------------------------
+Ran 1 test in 1.272s
+
+OK
+test_sharing (test_transcode.Transcode.test_sharing) ... {"code":"transcode_failed","requestId":"CYTQBQOZBGTQMPCYY32SHHRQQT","status":503}
+{"code":"unauthorized","requestId":"UUWPBE5F6AURNGGMFVNRM232ZI","status":401}
+{"code":"delisted","requestId":"6GS52VECBZ54ELZWQISK2A4ZSH","status":410}
+{"code":"delisted","requestId":"Z67SFPRAJKU2FPHH5JZRQEA3VK","status":410}
+ok
+
+----------------------------------------------------------------------
+Ran 1 test in 1.274s
+
+OK
+Go/FFmpeg/ffprobe KiB [10852, 53764, 32380] 首字节 ms [600.4, 600.71, 600.52, 600.98, 601.05]

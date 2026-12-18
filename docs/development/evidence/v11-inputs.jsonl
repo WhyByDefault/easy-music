@@ -1,0 +1,4 @@
+{"rows": 1000, "seed": 20261218, "generator": "v11-1", "physicalFiles": 0, "sha256": "e56d3b58f78438c5e65fbc5efaebc7c320365ac6432229755fc2cdb63c87619d"}
+{"rows": 10000, "seed": 20261218, "generator": "v11-1", "physicalFiles": 0, "sha256": "a4f9ccfffd919e459a632a2b363c4d454fca4b30e348131757826910c8bd99ef"}
+{"rows": 100000, "seed": 20261218, "generator": "v11-1", "physicalFiles": 0, "sha256": "5657547a7e8153f529fba35085309f9fc34e804038d25775b8e75f7fe0b50a71"}
+{"rows": 300000, "seed": 20261218, "generator": "v11-1", "physicalFiles": 0, "sha256": "b4c7206a1d8541ae36b7ac8901d6097bcdbf8a557dbdcf17646c04baf39bcd1c"}

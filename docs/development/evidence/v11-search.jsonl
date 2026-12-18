@@ -1,0 +1,57 @@
+{"sha256": "ca6941dd3c2281f04ce90f04f489b4d3fe33949ce4b1cfa3dd49c7781842f6eb", "rows": 100000, "seconds": 1.9117733070161194, "bytes": 55849624}
+{"offset": 0, "n": 100, "errors": 0, "p95": 97.354236}
+{"offset": 50000, "n": 100, "errors": 0, "p95": 115.658352}
+{"offset": 99980, "n": 100, "errors": 0, "p95": 150.633572}
+{"kind": "中文同名", "n": 100, "hits": 500, "expected": 500, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.251543}
+{"kind": "前缀", "n": 100, "hits": 500, "expected": 500, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.21396}
+{"kind": "混合", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.362669}
+{"kind": "多艺人", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.386836}
+{"kind": "专辑", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.245209}
+{"kind": "歌词", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.232293}
+{"kind": "拼音", "n": 100, "hits": 300, "expected": 300, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.355419}
+{"kind": "首字母", "n": 100, "hits": 300, "expected": 300, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.215668}
+{"kind": "多词", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.346627}
+{"kind": "近似", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.202668}
+{"kind": "空结果", "n": 100, "hits": 0, "expected": 0, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.088542}
+{"fuzzy": "moonligt", "candidates": 1, "total": 1, "ordered": 100, "n": 100, "errors": 0, "p95": 0.213168}
+{"fuzzy": "冬夜不存在", "candidates": 99991, "total": 0, "ordered": 100, "n": 100, "errors": 0, "p95": 148.42185}
+{"fuzzy": "song", "candidates": 99994, "total": 99991, "ordered": 100, "n": 100, "errors": 0, "p95": 166.724672}
+{"updateMs": 10.877443, "delta": 0}
+{"sha256": "ca6941dd3c2281f04ce90f04f489b4d3fe33949ce4b1cfa3dd49c7781842f6eb", "rows": 100000, "seconds": 1.8542587379924953, "bytes": 55849624}
+{"offset": 0, "n": 100, "errors": 0, "p95": 90.082636}
+{"offset": 50000, "n": 100, "errors": 0, "p95": 115.114428}
+{"offset": 99980, "n": 100, "errors": 0, "p95": 143.844274}
+{"kind": "中文同名", "n": 100, "hits": 500, "expected": 500, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.235417}
+{"kind": "前缀", "n": 100, "hits": 500, "expected": 500, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.206126}
+{"kind": "混合", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.341085}
+{"kind": "多艺人", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.370043}
+{"kind": "专辑", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.267043}
+{"kind": "歌词", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.217418}
+{"kind": "拼音", "n": 100, "hits": 300, "expected": 300, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.349668}
+{"kind": "首字母", "n": 100, "hits": 300, "expected": 300, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.247335}
+{"kind": "多词", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.358585}
+{"kind": "近似", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.21671}
+{"kind": "空结果", "n": 100, "hits": 0, "expected": 0, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.093375}
+{"fuzzy": "moonligt", "candidates": 1, "total": 1, "ordered": 100, "n": 100, "errors": 0, "p95": 0.211209}
+{"fuzzy": "冬夜不存在", "candidates": 99991, "total": 0, "ordered": 100, "n": 100, "errors": 0, "p95": 149.102795}
+{"fuzzy": "song", "candidates": 99994, "total": 99991, "ordered": 100, "n": 100, "errors": 0, "p95": 162.407976}
+{"updateMs": 13.513765, "delta": 0}
+{"sha256": "ca6941dd3c2281f04ce90f04f489b4d3fe33949ce4b1cfa3dd49c7781842f6eb", "rows": 100000, "seconds": 1.8163389880210161, "bytes": 55849624}
+{"offset": 0, "n": 100, "errors": 0, "p95": 98.273622}
+{"offset": 50000, "n": 100, "errors": 0, "p95": 114.344273}
+{"offset": 99980, "n": 100, "errors": 0, "p95": 145.965115}
+{"kind": "中文同名", "n": 100, "hits": 500, "expected": 500, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.243251}
+{"kind": "前缀", "n": 100, "hits": 500, "expected": 500, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.209626}
+{"kind": "混合", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.34821}
+{"kind": "多艺人", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.358918}
+{"kind": "专辑", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.249584}
+{"kind": "歌词", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.23496}
+{"kind": "拼音", "n": 100, "hits": 300, "expected": 300, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.470085}
+{"kind": "首字母", "n": 100, "hits": 300, "expected": 300, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.233251}
+{"kind": "多词", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.37721}
+{"kind": "近似", "n": 100, "hits": 100, "expected": 100, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.207668}
+{"kind": "空结果", "n": 100, "hits": 0, "expected": 0, "extra": 0, "ordered": 100, "errors": 0, "p95": 0.092251}
+{"fuzzy": "moonligt", "candidates": 1, "total": 1, "ordered": 100, "n": 100, "errors": 0, "p95": 0.217959}
+{"fuzzy": "冬夜不存在", "candidates": 99991, "total": 0, "ordered": 100, "n": 100, "errors": 0, "p95": 153.84044}
+{"fuzzy": "song", "candidates": 99994, "total": 99991, "ordered": 100, "n": 100, "errors": 0, "p95": 161.731599}
+{"updateMs": 4.64977, "delta": 0}
