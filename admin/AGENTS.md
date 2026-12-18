@@ -1,6 +1,6 @@
 # 管理后台
 
-先看[管理端设计](DESIGN.md)与[角色矩阵](../docs/product/requirements.md)。工程拟用 React、TypeScript、Vite、Tailwind CSS，当前没有前端依赖或构建产物。P0 只验契约与最小页面嵌入。
+先看[管理端设计](DESIGN.md)与[角色矩阵](../docs/product/requirements.md)。按 [P1 契约与管理后台规格](../docs/specs/p1/s6-admin.md)先接入契约校验，再实施账号管理、曲库治理与试听。工程拟用 React、TypeScript、Vite、Tailwind CSS，当前没有前端依赖或构建产物。P0 样例仅供复验。
 
 - 现有管理端流程测试、歌词解析、封面显示可评估复用。网络层按新契约重做，禁用外部服务时不发相关请求。
 - 浏览器中验证链接直达、会话失效和权限拒绝。管理端试听走受保护的共享曲库接口。

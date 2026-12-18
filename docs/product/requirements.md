@@ -125,4 +125,4 @@
 
 ## Further Notes · 说明
 
-本需求覆盖产品全周期。技术验证以 [P0 规格](../specs/p0.md) 为准，逐项验收看[功能矩阵](feature-matrix.md)与[阶段计划](roadmap.md)。
+本需求覆盖产品全周期。核心服务开发以 [P1 规格](../specs/p1.md) 为准，逐项验收看[功能矩阵](feature-matrix.md)与[阶段计划](roadmap.md)。技术验证依据见 [P0 规格](../specs/p0.md)与[结项复核](../development/p0-decision.md)。

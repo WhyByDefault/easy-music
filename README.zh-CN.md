@@ -4,7 +4,7 @@
 
 EasyMusic 是给个人、家庭和小型朋友圈使用的自托管音乐项目。一台服务器管理一份共享曲库，每位用户都有自己的收藏、歌单和听歌记录。
 
-> **[P0 技术验证](docs/specs/p0.md)已完成复核（有条件进入 P1）。** 核心可行性已验证，正式选定纯 Go SQLite 驱动（[ADR 0008](docs/adr/0008-sqlite-driver.md)），性能与多档环境缺口记入 [P0-12 结项复核](docs/development/p0-decision.md)。本机原型只用于合成数据实验，Android 安装包和公开容器镜像仍在规划中。
+> **[P1 核心服务](docs/specs/p1.md)开发中，尚未完成阶段验收。** 当前正在推进[服务启动与存储恢复](https://github.com/yongchangsong/easy-music/issues/14)。[P0 结项复核](docs/development/p0-decision.md)批准有条件进入 P1，记录了性能与环境补验要求。Android 安装包和公开容器镜像尚未发布。
 
 ## 产品规划
 
@@ -24,6 +24,17 @@ EasyMusic 是给个人、家庭和小型朋友圈使用的自托管音乐项目�
 | 查看核心服务计划 | [P1 规格](docs/specs/p1.md) · [任务与 Issue](docs/tasks/p1/README.md) · [P0 归档](docs/tasks/p0/README.md) |
 | 私下报告安全问题 | [安全反馈](SECURITY.md) |
 
-工程规格使用简体中文，面向用户的说明提供中英文版本。在仓库根目录运行 `./scripts/check.sh`，需要 Git、Python 3.9+、sqlc v1.31.1、Go 1.26.12 和用于 SQLite 对照的 C 编译器。检查包含文档校验、原型构建和真实 HTTP 测试。用 `server/bin/p0 -data "$(mktemp -d)"` 启动，另开终端执行 `curl http://127.0.0.1:8080/v1/health`，按 Ctrl+C 停止服务。
+工程规格使用简体中文，面向用户的说明提供中英文版本。
+
+## 本地试运行 P1 服务
+
+准备 Git、Python 3.9+、sqlc v1.31.1、Go 1.26.12 和 P0 驱动对照所需的 C 编译器。在仓库根目录运行[工程检查](docs/development/README.md)，通过后用独立的临时目录启动服务。
+
+```sh
+./scripts/check.sh
+EASYMUSIC_DATA_DIR="$(mktemp -d)" server/bin/easymusic
+```
+
+另开终端执行 `curl http://127.0.0.1:8080/v1/health`，就绪时返回 `{"ready":true}`。在服务终端按 Ctrl+C 停止。P0 原型仅用于合成数据实验，请勿与 P1 共用数据目录。
 
 [Apache License 2.0](LICENSE) · [第三方材料](THIRD_PARTY.md)

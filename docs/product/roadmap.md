@@ -1,6 +1,10 @@
 # 路线图与验收
 
-以能独立验证的成果划分阶段。当前 P0 已完成结项复核并选定纯 Go SQLite 驱动（见 [P0-12 决策报告](../development/p0-decision.md) 与 [ADR 0008](../adr/0008-sqlite-driver.md)），裁决**有条件进入 P1**（高频深分页与多档环境缺口带入 P1/P3 补验）；P1–P6 尚未实施验收。每一阶段都保留[工程检查](../agents/testing.md)和中英文文档同步。
+**当前活跃阶段** `P1` · [核心服务](../specs/p1.md)开发中，尚未完成阶段验收。执行进度见 [P1 里程碑](https://github.com/yongchangsong/easy-music/milestone/2)。
+
+[P0 技术验证](../tasks/p0/README.md)已结项，选定[纯 Go SQLite 驱动](../adr/0008-sqlite-driver.md)。[P0-12 决策报告](../development/p0-decision.md)批准有条件进入 P1，列明了分页预算、初期验收基线和后续环境补验要求。P2–P6 仍在规划中。
+
+阶段切换以结项裁决为依据。切换时更新本页的当前活跃阶段和对应里程碑，同步[项目手册](../README.md)、阶段规格、任务索引及中英文入口。各阶段均遵循[验收规则](../agents/testing.md)。
 
 | 阶段 | 交付目标 | 最小演示与退出条件 |
 | --- | --- | --- |

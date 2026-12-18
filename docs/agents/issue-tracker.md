@@ -1,6 +1,6 @@
 # 任务跟踪与依赖
 
-执行任务以 [GitHub Issues](https://github.com/yongchangsong/easy-music/issues) 为准。规格留在仓库。保留 [P0 任务索引](../tasks/p0/README.md) 和本地任务卡作为立项基线，P0 编号与实际 Issue 编号分别记录。
+执行进度和依赖以 [GitHub Issues](https://github.com/yongchangsong/easy-music/issues) 为准。规格与任务卡留在仓库，按阶段维护任务索引，分别记录阶段内编号和实际 Issue 编号。见 [P1 任务索引](../tasks/p1/README.md)与 [P0 历史归档](../tasks/p0/README.md)。
 
 ## 仓库和权限
 
@@ -8,7 +8,7 @@
 
 ## 读写与依赖
 
-- 新建前用 `gh issue list --state all` 查重，用 `gh issue view <编号> --json title,body,labels,comments,blockedBy` 读取任务。P0 任务统一归入 `P0` 里程碑。分诊遵循[标签表](triage-labels.md)。
+- 新建前用 `gh issue list --state all` 查重，用 `gh issue view <编号> --json title,body,labels,comments,blockedBy` 读取任务。任务归入与所属阶段编号同名的里程碑。分诊遵循[标签表](triage-labels.md)。
 - 用 `gh issue create --title "…" --body-file <文件>` 按前置顺序发布，正文链接对应版本的规格。需要父子关系时用 `--parent`。创建时使用 `--blocked-by` 关联直接前置，已有票用 `gh issue edit <编号> --add-blocked-by <前置编号>`。仅原生依赖不可用时在正文列出阻塞编号。
 - 原生依赖以 GitHub 回读为准。只有全部前置已关闭才可开始。依赖结果截断时先补齐。标签不代表完成。
 
@@ -20,7 +20,12 @@
 
 - **单票**。用户指定一张 Issue 或要求只做一张时，只处理该票。已指定编号就直接读取该票及其前置依赖。未指定编号时按下方选票规则选一次。遇到阻塞时保留进度并说明原因。完成后停止，不查询或启动下一张。
 - **批量**。仅在用户明确要求连续处理多张时启用。每完成一张，若仍有剩余名额，重新选票。遇到需额外授权的票，记录原因，在授权范围内继续可独立执行的任务。
-- **自动选票**。读取 P0 全部开放票，筛选带 ready-for-agent 且所有原生前置已关闭的票，取编号最小的一张。没有符合条件的票时停止。
+
+## 自动选票
+
+1. 每次选票先读[路线图](../product/roadmap.md)的「当前活跃阶段」，用该阶段编号匹配 GitHub 同名里程碑。多个里程碑可同时开放。若阶段不明确、对应里程碑缺失或已关闭，停止并说明原因。
+2. 用 `gh issue list --milestone "<阶段编号>" --state open --limit 100 --json number,labels,blockedBy` 读取该里程碑的开放票。核对开放票总数及每张候选票的原生前置数量，结果截断时补齐后再判断。
+3. 先筛选带 `ready-for-agent` 的票，再排除仍有开放前置的票。无前置或所有前置均已关闭的票中，取 GitHub Issue 编号最小的一张。没有符合条件的票时停止，不跨阶段选票。
 
 ## 执行、恢复与关票
 

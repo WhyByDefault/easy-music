@@ -4,7 +4,7 @@
 
 EasyMusic is a self-hosted music project for households and small groups. Point a server at your music, share one catalog, and let each listener keep their own favorites, playlists and listening history.
 
-> **[P0 validation](docs/specs/p0.md) reviewed (conditional Go to P1).** Core feasibility passed, pure-Go SQLite was selected ([ADR 0008](docs/adr/0008-sqlite-driver.md)), and remaining performance/environment gaps are tracked in [P0-12](docs/development/p0-decision.md). The loopback prototype is for synthetic data only; Android builds and a published container are still planned.
+> **The [P1 core service](docs/specs/p1.md) is in development. Phase acceptance is pending.** Work is underway on [server startup and storage recovery](https://github.com/yongchangsong/easy-music/issues/14). The [P0 review](docs/development/p0-decision.md) approved the move to P1 with additional performance and environment testing required. Android builds and public container images are still planned.
 
 ## What we are building
 
@@ -25,6 +25,15 @@ EasyMusic is a self-hosted music project for households and small groups. Point 
 
 Engineering specifications are currently in Simplified Chinese. The public guides are available in both languages.
 
-Run `./scripts/check.sh` from the repository root with Git, Python 3.9+, sqlc v1.31.1, Go 1.26.12 and a C compiler for the SQLite comparison. It checks documents, builds the prototype and tests real HTTP requests. Start it with `server/bin/p0 -data "$(mktemp -d)"` and check `curl http://127.0.0.1:8080/v1/health`. Stop with Ctrl+C.
+## Try the P1 service locally
+
+You need Git, Python 3.9+, sqlc v1.31.1, Go 1.26.12 and a C compiler for the P0 driver comparison. Run the [project checks](docs/development/README.md) from the repository root. Once they pass, start the service with a fresh temporary directory.
+
+```sh
+./scripts/check.sh
+EASYMUSIC_DATA_DIR="$(mktemp -d)" server/bin/easymusic
+```
+
+Run `curl http://127.0.0.1:8080/v1/health` in another terminal. Expect `{"ready":true}` when the service is ready. Press Ctrl+C in the server terminal to stop it. Use the P0 prototype only with synthetic data and keep its data directory separate from P1.
 
 [Apache License 2.0](LICENSE) · [Third-party materials](THIRD_PARTY.md)

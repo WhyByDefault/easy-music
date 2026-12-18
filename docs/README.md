@@ -1,6 +1,8 @@
 # EasyMusic 项目手册
 
-**当前进度** [P0 技术验证](specs/p0.md)已完成复核，[ADR 0008](adr/0008-sqlite-driver.md) 选定纯 Go SQLite 驱动。[P0-12 结论](development/p0-decision.md)批准有条件进入 P1。核心服务已有 6 份专题规格和 [16 张任务卡](tasks/p1/README.md)，已在 [P1 里程碑](https://github.com/yongchangsong/easy-music/milestone/2)建票，尚未实施或验收。
+**[P1 核心服务](specs/p1.md)开发中，尚未完成阶段验收。** 正在推进 [P1-01 启动与存储恢复](https://github.com/yongchangsong/easy-music/issues/14)，已有[本地实测记录](development/README.md)。6 份专题规格对应 [16 张任务卡](tasks/p1/README.md)和 24 个验收场景。最新进度见 [P1 里程碑](https://github.com/yongchangsong/easy-music/milestone/2)。
+
+[P0 技术验证](specs/p0.md)已结项。[P0-12 结论](development/p0-decision.md)批准有条件进入 P1，[ADR 0008](adr/0008-sqlite-driver.md) 选定纯 Go SQLite 驱动。历史任务与实验依据见 [P0 归档](tasks/p0/README.md)。
 
 | 想解决的问题 | 先读 | 接下来 |
 | --- | --- | --- |

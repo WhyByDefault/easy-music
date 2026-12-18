@@ -6,9 +6,40 @@
 ./scripts/check.sh
 ```
 
-脚本检查文档、任务依赖，运行 Go 静态检查、测试和构建，再在临时目录启动真实服务。CI 使用同一入口。新增文件也参与检查，交付前另查 `git status --short --untracked-files=all`。性能实验只使用隔离合成数据。
+脚本检查文档链接、P0 任务依赖与生成文件，运行 Go 静态检查、测试和构建，分别对 P1 服务和 P0 原型执行回环测试。CI 使用同一入口。[P1 任务依赖](../tasks/p1/README.md)按[任务跟踪规则](../agents/issue-tracker.md)在 GitHub 核对。新增文件也参与检查，交付前另查 `git status --short --untracked-files=all`。性能实验只使用隔离合成数据。
 
-## 2026-12-18 本地复验
+## P1-01 · 正式服务启动与存储恢复
+
+正式服务端入口位于 `server/cmd/easymusic`，由 `server/internal/platform` 承载两阶段配置解析（`EASYMUSIC_*` > JSON 配置文件 > 数据库持久化设置 > 默认值）、纯 Go SQLite 连接池与有界可取消单写者队列（[ADR 0008](../adr/0008-sqlite-driver.md)，独立应用标识 `1162691650`）、版本化迁移与升级前原子快照，以及结构化 JSON 脱敏诊断日志。完整配置表、目录隔离规则与双语示例见[部署说明](../../deploy/README.zh-CN.md)与 [Deployment Guide](../../deploy/README.md)。
+
+```sh
+# 纯 Go 构建（不含 CGO 与 P0 实验入口）
+(cd server && CGO_ENABLED=0 go build -trimpath -o bin/easymusic ./cmd/easymusic)
+
+# 首次从空目录启动并检查就绪与能力响应
+DATA_DIR="$(mktemp -d)"
+EASYMUSIC_DATA_DIR="$DATA_DIR" EASYMUSIC_PORT=8080 server/bin/easymusic
+# 另开终端核对：curl -i http://127.0.0.1:8080/v1/health && curl -i http://127.0.0.1:8080/v1/info
+
+# Ctrl+C / SIGTERM 优雅退出后，复用同一 DATA_DIR 重启
+EASYMUSIC_DATA_DIR="$DATA_DIR" EASYMUSIC_PORT=8080 server/bin/easymusic
+
+# 专项单测、竞态与端到端回归（均已接入 ./scripts/check.sh 与 scripts/checks/race.sh）
+./scripts/local.sh sh -c 'cd server && CGO_ENABLED=1 go test -v -race ./internal/platform'
+./scripts/local.sh sh -c 'EASYMUSIC_BINARY=server/bin/easymusic GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p1 -v'
+```
+
+### P1-01 实测记录（V01、V02）
+
+| 场景 | 基线和环境 | 操作与预期 | 实际与证据 | 判定 |
+| --- | --- | --- | --- | --- |
+| V01 · 空目录启动、200→503→200、配置优先级与脱敏 | `codex/p1-specs`（`#14`），macOS arm64、Go 1.26.12、sqlc v1.31.1、Python 3.15.2，`GOMAXPROCS=2 GOMEMLIMIT=512MiB` | 纯 Go 构建 `server/bin/easymusic`；从空目录就绪，验证 `/v1/health` 与 `/v1/info` 的 200→503→200、追踪号、禁止缓存、HEAD 无正文、无 P0 实验路由、冲突配置优先级与安全失败、示例配置启动、优雅退出与同端口重启、stderr 全量脱敏 | `test_bootstrap.py` 5 项全部通过（含 `deploy/config.example.json` 直启）；首次就绪 6.7 ms、重启 5.6 ms（`-race` 下 32.3 / 27.8 ms）；虚构路径、凭据、请求头与查询参数在日志及响应中均为 0 泄漏 | 通过 |
+| V02 · 纯 Go 库、连接参数、并发队列与故障恢复 | 同上（另验 `GOOS=linux GOARCH=amd64/arm64 CGO_ENABLED=0` 交叉构建） | `go list -deps` 不含 `mattn/go-sqlite3` 与 `cmd/p0`；逐连接核验 WAL/FULL/外键/5000 ms；核验回退脚本；P0 与高版本库（含未 checkpoint WAL）字节不变；并发读与短写交错记录等待/回压/取消，回滚无部分写；模拟升级失败与 `SIGKILL` 恢复 | `go test -v -race ./internal/platform` 全部通过；并发实测 `committed=5 failed=1 cancelled=1 backpressured=28 totalWaitMs=9.419 maxWaitMs=7.391`；升级失败前生成 `0600` 原子快照且可由 v1 回读，`SIGKILL` 重启精确回读 200 条已提交记录且 `integrity_check=ok` | 通过 |
+| 未覆盖边界 | 物理掉电、真实 SMB/NFS 挂载、原生 Linux `amd64`/`arm64` 裸机与远程 CI | 隔离本地验证之外的生产环境与底层硬件故障 | 本机以可注入文件系统检查覆盖网络文件系统拒绝分支，未做物理掉电、真实 NAS 挂载与远程 CI 实跑；后续在对应阶段与主干 CI 补验 | 未验证 |
+
+## P0 历史记录 · 2026-12-18 本地复验
+
+以下为 [P0 技术验证](../specs/p0.md)的复验记录与复现步骤，场景编号仅在 P0 内有效。阶段结论见 [P0-12 结项复核](p0-decision.md)。
 
 本次以 `6ce0898` 加未提交的 AAC、HTTP 和工程检查整改为准。V05、V08 的首轮本仓执行 SHA 未核实，历史实现分别见 `4cf8d7a`、`59de741` 和 `3a6f113`、`a295fc2`。V09 的历史记录对应 `be13b7e`、`5a68da4`，跨端入口在 `a094e1b` 纳入仓库。下表均为本轮实测，旧版数据保留在相应章节。
 
@@ -188,35 +219,6 @@ python3 scripts/contract/generate.py
 PATH 同时有 ffmpeg 和 ffprobe 时，样例启动 `-sample -jobs 1` 的 Go 服务验证转码开关。CI 在跨端检查前准备这两个工具。本轮本地用离线容器提供音频工具，两端直接读到 `transcode=true`，实际编码另由媒体套件验证。缺少工具时脚本明确提示该场景只做 HTTP 回放。
 
 历史 V09 另用隔离的无界面 Chrome 159.0.8154.108 验证同源读取。使用上述 tsc 命令，将 `--allowImportingTsExtensions --noEmit` 换为 `--rewriteRelativeImportExtensions --outDir tmp/web`。在临时静态页中以模块方式导入 `sample.js` 的 `sample`，将同源 `/v1/info` 转发到 Go 回环端口并保留追踪头。临时移走隔离数据目录后再恢复，`await sample("/v1/info")` 的结果依次为 `v1 p0 false false false`、`503 not_ready`、`v1 p0 false false false`。这项手工验证未纳入 CI。未覆盖 Android 真机和完整应用。
-
-## P1-01 · 正式服务启动与存储恢复
-
-正式服务端入口位于 `server/cmd/easymusic`，由 `server/internal/platform` 承载两阶段配置解析（`EASYMUSIC_*` > JSON 配置文件 > 数据库持久化设置 > 默认值）、纯 Go SQLite 连接池与有界可取消单写者队列（[ADR 0008](../adr/0008-sqlite-driver.md)，独立应用标识 `1162691650`）、版本化迁移与升级前原子快照，以及结构化 JSON 脱敏诊断日志。完整配置表、目录隔离规则与双语示例见[部署说明](../../deploy/README.zh-CN.md)与 [Deployment Guide](../../deploy/README.md)。
-
-```sh
-# 纯 Go 构建（不含 CGO 与 P0 实验入口）
-(cd server && CGO_ENABLED=0 go build -trimpath -o bin/easymusic ./cmd/easymusic)
-
-# 首次从空目录启动并检查就绪与能力响应
-DATA_DIR="$(mktemp -d)"
-EASYMUSIC_DATA_DIR="$DATA_DIR" EASYMUSIC_PORT=8080 server/bin/easymusic
-# 另开终端核对：curl -i http://127.0.0.1:8080/v1/health && curl -i http://127.0.0.1:8080/v1/info
-
-# Ctrl+C / SIGTERM 优雅退出后，复用同一 DATA_DIR 重启
-EASYMUSIC_DATA_DIR="$DATA_DIR" EASYMUSIC_PORT=8080 server/bin/easymusic
-
-# 专项单测、竞态与端到端回归（均已接入 ./scripts/check.sh 与 scripts/checks/race.sh）
-./scripts/local.sh sh -c 'cd server && CGO_ENABLED=1 go test -v -race ./internal/platform'
-./scripts/local.sh sh -c 'EASYMUSIC_BINARY=server/bin/easymusic GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p1 -v'
-```
-
-### P1-01 实测记录（V01、V02）
-
-| 场景 | 基线和环境 | 操作与预期 | 实际与证据 | 判定 |
-| --- | --- | --- | --- | --- |
-| V01 · 空目录启动、200→503→200、配置优先级与脱敏 | `codex/p1-specs`（`#14`），macOS arm64、Go 1.26.12、sqlc v1.31.1、Python 3.15.2，`GOMAXPROCS=2 GOMEMLIMIT=512MiB` | 纯 Go 构建 `server/bin/easymusic`；从空目录就绪，验证 `/v1/health` 与 `/v1/info` 的 200→503→200、追踪号、禁止缓存、HEAD 无正文、无 P0 实验路由、冲突配置优先级与安全失败、示例配置启动、优雅退出与同端口重启、stderr 全量脱敏 | `test_bootstrap.py` 5 项全部通过（含 `deploy/config.example.json` 直启）；首次就绪 6.7 ms、重启 5.6 ms（`-race` 下 32.3 / 27.8 ms）；虚构路径、凭据、请求头与查询参数在日志及响应中均为 0 泄漏 | 通过 |
-| V02 · 纯 Go 库、连接参数、并发队列与故障恢复 | 同上（另验 `GOOS=linux GOARCH=amd64/arm64 CGO_ENABLED=0` 交叉构建） | `go list -deps` 不含 `mattn/go-sqlite3` 与 `cmd/p0`；逐连接核验 WAL/FULL/外键/5000 ms；核验回退脚本；P0 与高版本库（含未 checkpoint WAL）字节不变；并发读与短写交错记录等待/回压/取消，回滚无部分写；模拟升级失败与 `SIGKILL` 恢复 | `go test -v -race ./internal/platform` 全部通过；并发实测 `committed=5 failed=1 cancelled=1 backpressured=28 totalWaitMs=9.419 maxWaitMs=7.391`；升级失败前生成 `0600` 原子快照且可由 v1 回读，`SIGKILL` 重启精确回读 200 条已提交记录且 `integrity_check=ok` | 通过 |
-| 未覆盖边界 | 物理掉电、真实 SMB/NFS 挂载、原生 Linux `amd64`/`arm64` 裸机与远程 CI | 隔离本地验证之外的生产环境与底层硬件故障 | 本机以可注入文件系统检查覆盖网络文件系统拒绝分支，未做物理掉电、真实 NAS 挂载与远程 CI 实跑；后续在对应阶段与主干 CI 补验 | 未验证 |
 
 ## 本地检查环境
 
