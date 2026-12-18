@@ -898,3 +898,84 @@ export function readMemberSearchRebuild(value: unknown): MemberSearchRebuild {
   if (!isMemberSearchRebuild(value)) throw Error("契约不匹配")
   return value
 }
+
+export interface PlayEventInput {
+  eventId: string
+  trackId: string
+  playedAt: string
+}
+export function isPlayEventInput(value: unknown): value is PlayEventInput {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.eventId === "string" && o.eventId.length >= 1 && o.eventId.length <= 64) &&
+    (typeof o.trackId === "string" && o.trackId.length >= 64 && o.trackId.length <= 64) &&
+    isIsoUtcDateTime(o.playedAt)
+}
+export function readPlayEventInput(value: unknown): PlayEventInput {
+  if (!isPlayEventInput(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface PlayEventBatchRequest {
+  events: PlayEventInput[]
+}
+export function isPlayEventBatchRequest(value: unknown): value is PlayEventBatchRequest {
+  if (!isRecord(value)) return false
+  const o = value
+  return (Array.isArray(o.events) && o.events.length >= 1 && o.events.length <= 100 && o.events.every((v0: unknown) => isPlayEventInput(v0)))
+}
+export function readPlayEventBatchRequest(value: unknown): PlayEventBatchRequest {
+  if (!isPlayEventBatchRequest(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface PlayEventBatchResult {
+  accepted: number
+  deduplicated: number
+}
+export function isPlayEventBatchResult(value: unknown): value is PlayEventBatchResult {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.accepted === "number" && Number.isInteger(o.accepted) && o.accepted >= -2147483648 && o.accepted <= 2147483647 && o.accepted >= 0) &&
+    (typeof o.deduplicated === "number" && Number.isInteger(o.deduplicated) && o.deduplicated >= -2147483648 && o.deduplicated <= 2147483647 && o.deduplicated >= 0)
+}
+export function readPlayEventBatchResult(value: unknown): PlayEventBatchResult {
+  if (!isPlayEventBatchResult(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface PlayEventRecord {
+  eventId: string
+  trackId: string
+  playedAt: string
+  receivedAt: string
+}
+export function isPlayEventRecord(value: unknown): value is PlayEventRecord {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.eventId === "string" && o.eventId.length >= 1 && o.eventId.length <= 64) &&
+    (typeof o.trackId === "string" && o.trackId.length >= 64 && o.trackId.length <= 64) &&
+    isIsoUtcDateTime(o.playedAt) &&
+    isIsoUtcDateTime(o.receivedAt)
+}
+export function readPlayEventRecord(value: unknown): PlayEventRecord {
+  if (!isPlayEventRecord(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface PlayEventPage {
+  items: PlayEventRecord[]
+  nextCursor?: string
+  total: number
+}
+export function isPlayEventPage(value: unknown): value is PlayEventPage {
+  if (!isRecord(value)) return false
+  const o = value
+  return (Array.isArray(o.items) && o.items.length <= 100 && o.items.every((v0: unknown) => isPlayEventRecord(v0))) &&
+    (o.nextCursor === undefined || (typeof o.nextCursor === "string" && o.nextCursor.length >= 1 && o.nextCursor.length <= 128)) &&
+    (typeof o.total === "number" && Number.isSafeInteger(o.total) && o.total >= 0)
+}
+export function readPlayEventPage(value: unknown): PlayEventPage {
+  if (!isPlayEventPage(value)) throw Error("契约不匹配")
+  return value
+}

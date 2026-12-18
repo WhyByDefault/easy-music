@@ -11,6 +11,7 @@ import (
 	"github.com/yongchangsong/easy-music/server/internal/auth"
 	"github.com/yongchangsong/easy-music/server/internal/catalogscan"
 	"github.com/yongchangsong/easy-music/server/internal/platform"
+	"github.com/yongchangsong/easy-music/server/internal/playhistory"
 	"github.com/yongchangsong/easy-music/server/internal/streaming/original"
 )
 
@@ -30,7 +31,8 @@ func main() {
 		Audio:   true,
 		Migrations: append(auth.Migrations(),
 			catalogscan.ScanMigration(), catalogscan.AvailabilityMigration(),
-			catalogscan.UploadMigration(), catalogscan.MemberCatalogMigration()),
+			catalogscan.UploadMigration(), catalogscan.MemberCatalogMigration(),
+			playhistory.Migration()),
 		Setup: func(ctx context.Context, cfg *platform.Config, store *platform.Store, logger *platform.Logger) (func(mux *http.ServeMux), func(), error) {
 			authSvc, err := auth.NewService(ctx, auth.ServiceOptions{
 				Store:              store,
@@ -62,12 +64,14 @@ func main() {
 			}
 			uploads := catalogscan.StartUploads(ctx, scanner)
 			memberCatalog := catalogscan.NewMemberCatalog(store)
+			playHistory := playhistory.NewService(playhistory.ServiceOptions{Store: store})
 			return func(mux *http.ServeMux) {
 				authHTTP.Register(mux)
 				scanner.Register(mux, authHTTP.RequireAdmin)
 				uploads.Register(mux, authHTTP)
 				memberCatalog.Register(mux, authHTTP.RequireAuth, authHTTP.RequireAdmin)
 				original.Register(mux, scanner, authHTTP.RequireAuth)
+				playHistory.Register(mux, authHTTP.RequireAuth)
 			}, stopScan, nil
 		},
 	})
