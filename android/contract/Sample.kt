@@ -9,6 +9,23 @@ private fun assertStandardHeaders(connection: HttpURLConnection): String {
     return requestId
 }
 
+private fun assertProblemConsistent(
+    status: Int,
+    code: String,
+    detail: String,
+    requestId: String,
+    httpStatus: Int,
+    headerRequestId: String,
+) {
+    check(
+        status == httpStatus &&
+            code.isNotEmpty() &&
+            detail.isNotEmpty() &&
+            requestId.isNotEmpty() &&
+            requestId == headerRequestId
+    )
+}
+
 fun main(args: Array<String>) {
     check(args.size in 1..2) { "用法: SampleKt <url> [method]" }
     val targetUrl = URL(args[0])
@@ -34,13 +51,8 @@ fun main(args: Array<String>) {
                 println("ready=${health.ready}")
             } else {
                 val problem = readHealthProblem(body)
-                check(
-                    !problem.ready &&
-                        problem.status == status &&
-                        problem.detail.isNotEmpty() &&
-                        problem.requestId.isNotEmpty() &&
-                        problem.requestId == requestId
-                )
+                check(!problem.ready)
+                assertProblemConsistent(problem.status, problem.code, problem.detail, problem.requestId, status, requestId)
                 println("${problem.status} ${problem.code} ready=${problem.ready}")
             }
             return
@@ -51,12 +63,7 @@ fun main(args: Array<String>) {
             println("${info.apiVersion} ${info.version} ${info.audio} ${info.transcode ?: false} ${info.relay ?: false}")
         } else {
             val problem = readProblem(body)
-            check(
-                problem.status == status &&
-                    problem.detail.isNotEmpty() &&
-                    problem.requestId.isNotEmpty() &&
-                    problem.requestId == requestId
-            )
+            assertProblemConsistent(problem.status, problem.code, problem.detail, problem.requestId, status, requestId)
             if (status == 405) {
                 check(!connection.getHeaderField("Allow").isNullOrEmpty())
             }

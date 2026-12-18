@@ -17,6 +17,7 @@ function readCheckedProblem(body: unknown, status: number, requestId: string): s
   const problem = readProblem(body)
   if (
     problem.status !== status ||
+    !problem.code ||
     !problem.detail ||
     !problem.requestId ||
     problem.requestId !== requestId
@@ -27,16 +28,26 @@ function readCheckedProblem(body: unknown, status: number, requestId: string): s
   return `${problem.status} ${problem.code}${extra}`
 }
 
+async function fetchJson(
+  url: string,
+  init: RequestInit,
+): Promise<{ status: number; requestId: string; body: unknown }> {
+  const response = await fetch(url, {
+    ...init,
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+  })
+  const requestId = assertStandardHeaders(response.headers)
+  const body: unknown = await response.json()
+  return { status: response.status, requestId, body }
+}
+
 export async function runFixture(mode: string, url: string, option = ""): Promise<string> {
   if (mode === "tracks") {
-    const response = await fetch(url, {
+    const { status, requestId, body } = await fetchJson(url, {
       headers: { Authorization: "Bearer fixture-token" },
-      redirect: "error",
-      signal: AbortSignal.timeout(5000),
     })
-    const requestId = assertStandardHeaders(response.headers)
-    const body: unknown = await response.json()
-    if (response.status !== 200) return readCheckedProblem(body, response.status, requestId)
+    if (status !== 200) return readCheckedProblem(body, status, requestId)
     const page = readTrackPage(body)
     const first = page.items[0]
     const tags = first ? first.tagGroups.map((g) => g.join("+")).join("/") : "none"
@@ -45,15 +56,15 @@ export async function runFixture(mode: string, url: string, option = ""): Promis
   }
 
   if (mode === "upload") {
-    const response = await fetch(url, {
+    const form = new FormData()
+    form.set("batchId", "bat_01")
+    form.append("files", new Blob([new Uint8Array([0x00, 0x01, 0x02, 0x03])], { type: "audio/mp4" }), "sample.m4a")
+    const { status, requestId, body } = await fetchJson(url, {
       method: "POST",
       headers: { Cookie: "em_session=fixture-cookie" },
-      redirect: "error",
-      signal: AbortSignal.timeout(5000),
+      body: form,
     })
-    const requestId = assertStandardHeaders(response.headers)
-    const body: unknown = await response.json()
-    if (response.status !== 200) return readCheckedProblem(body, response.status, requestId)
+    if (status !== 200) return readCheckedProblem(body, status, requestId)
     const batch = readUploadBatchResult(body)
     const summary = batch.items.map((it) => `${it.itemId}:${it.status}${it.error ? ":" + it.error.code : ""}`).join(",")
     return `${batch.batchId} ${summary}`
@@ -70,19 +81,15 @@ export async function runFixture(mode: string, url: string, option = ""): Promis
         },
       ],
     }
-    const response = await fetch(url, {
+    const { status, requestId, body } = await fetchJson(url, {
       method: "POST",
       headers: {
         Authorization: "Bearer fixture-token",
         "Content-Type": "application/json",
       },
       body: JSON.stringify(payload),
-      redirect: "error",
-      signal: AbortSignal.timeout(5000),
     })
-    const requestId = assertStandardHeaders(response.headers)
-    const body: unknown = await response.json()
-    if (response.status !== 200) return readCheckedProblem(body, response.status, requestId)
+    if (status !== 200) return readCheckedProblem(body, status, requestId)
     const res = readPlayEventBatchResult(body)
     return `accepted=${res.accepted} deduplicated=${res.deduplicated}`
   }

@@ -1,8 +1,11 @@
 """OpenAPI 3.1.0 契约校验、兼容性检查与 Go/TypeScript/Kotlin 传输类型生成器。
 
-遇到不支持的 OpenAPI 结构、保留标识符、循环值引用或破坏性变更时直接失败。
+遇到不支持的 OpenAPI 结构、保留标识符、Go 字段名冲突、循环值引用或破坏性变更时直接失败。
 """
+from __future__ import annotations
+
 import argparse
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
@@ -13,8 +16,7 @@ SPEC = Path("api/openapi/v1.json")
 BASELINE = Path("api/openapi/v1.baseline.json")
 
 HTTP_METHODS = {"get", "head", "post", "put", "patch", "delete"}
-PRIMITIVE_TYPES = {"string", "integer", "number", "boolean"}
-STRING_FORMATS = {"date-time", "uuid"}
+STRING_FORMATS = {"date-time"}
 INTEGER_FORMATS = {"int32", "int64"}
 ACRONYMS = {"id": "ID", "api": "API", "url": "URL", "uri": "URI", "http": "HTTP"}
 
@@ -37,6 +39,24 @@ STATUS_CODE_RE = re.compile(r"^[1-5][0-9]{2}$")
 TOKEN_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\d|$)|[A-Z]?[a-z]+|\d+")
 
 
+@dataclass(frozen=True)
+class OutputOptions:
+    out_dir: Path | None = None
+    go_package: str = "contract"
+    fixture_layout: bool = False
+    targets: frozenset[str] = frozenset({"go", "ts", "kt"})
+
+
+@dataclass
+class SchemaFeatures:
+    uses_array: bool = False
+    uses_datetime: bool = False
+    uses_int64: bool = False
+    uses_number: bool = False
+    uses_int_bounds: bool = False
+    uses_string_helper: bool = False
+
+
 def go_ident(name: str) -> str:
     tokens = TOKEN_RE.findall(name)
     if not tokens:
@@ -44,10 +64,7 @@ def go_ident(name: str) -> str:
     parts = []
     for token in tokens:
         low = token.lower()
-        if low in ACRONYMS:
-            parts.append(ACRONYMS[low])
-        else:
-            parts.append(token[0].upper() + token[1:])
+        parts.append(ACRONYMS[low] if low in ACRONYMS else token[0].upper() + token[1:])
     return "".join(parts)
 
 
@@ -55,7 +72,7 @@ def extract_ref(obj: dict, prefix: str, context: str) -> str:
     if not isinstance(obj, dict) or "$ref" not in obj:
         raise ValueError(f"{context} 必须使用 $ref")
     if set(obj.keys()) != {"$ref"}:
-        raise ValueError(f"{context} 响应契约不能在 $ref 同级添加额外约束")
+        raise ValueError(f"{context} 不能在 $ref 同级添加额外约束")
     ref = obj["$ref"]
     if not isinstance(ref, str) or not ref.startswith(prefix):
         raise ValueError(f"{context} 引用前缀无效: {ref}")
@@ -63,6 +80,47 @@ def extract_ref(obj: dict, prefix: str, context: str) -> str:
     if not target or "/" in target:
         raise ValueError(f"{context} 引用目标无效: {ref}")
     return target
+
+
+def schema_ref_name(spec: dict) -> str:
+    return spec["$ref"].removeprefix("#/components/schemas/")
+
+
+def validate_bounds(
+    context: str,
+    spec: dict,
+    min_key: str,
+    max_key: str,
+    *,
+    allow_float: bool = False,
+    non_negative: bool = False,
+) -> None:
+    num_types = (int, float) if allow_float else (int,)
+    for key in (min_key, max_key):
+        if key in spec:
+            val = spec[key]
+            if not isinstance(val, num_types) or isinstance(val, bool):
+                raise ValueError(f"无效的 {key} 约束 {context}")
+            if non_negative and val < 0:
+                raise ValueError(f"{key} 不能为负数 {context}")
+    if min_key in spec and max_key in spec and spec[min_key] > spec[max_key]:
+        raise ValueError(f"{min_key} 大于 {max_key} {context}")
+
+
+def is_binary_schema(spec: dict) -> bool:
+    return (
+        isinstance(spec, dict)
+        and set(spec.keys()) <= {"type", "format", "description"}
+        and spec.get("type") == "string"
+        and spec.get("format") == "binary"
+    )
+
+
+def is_binary_media(media_type: str) -> bool:
+    return (
+        media_type in {"application/octet-stream", "multipart/byteranges"}
+        or media_type.startswith("audio/")
+    )
 
 
 def resolve_header(doc: dict, name: str, entry: dict, context: str) -> dict:
@@ -84,6 +142,8 @@ def validate_header_object(context: str, header: dict) -> None:
     extra = set(header.keys()) - {"required", "description", "schema"}
     if extra:
         raise ValueError(f"{context} 包含不支持的键: {sorted(extra)}")
+    if "required" in header and not isinstance(header["required"], bool):
+        raise ValueError(f"{context} required 必须是布尔值")
     if "schema" not in header:
         raise ValueError(f"{context} 缺少 schema")
     validate_primitive_schema(context, header["schema"])
@@ -133,11 +193,9 @@ def validate_primitive_schema(context: str, spec: dict) -> None:
                 raise ValueError(f"无效的字符串枚举 {context}")
             if len(set(vals)) != len(vals):
                 raise ValueError(f"枚举值重复 {context}")
-        for key in ("minLength", "maxLength"):
-            if key in spec and (not isinstance(spec[key], int) or isinstance(spec[key], bool) or spec[key] < 0):
-                raise ValueError(f"无效的 {key} 约束 {context}")
-        if "minLength" in spec and "maxLength" in spec and spec["minLength"] > spec["maxLength"]:
-            raise ValueError(f"minLength 大于 maxLength {context}")
+        if "const" in spec and not isinstance(spec["const"], str):
+            raise ValueError(f"无效的字符串 const 约束 {context}")
+        validate_bounds(context, spec, "minLength", "maxLength", non_negative=True)
     elif kind == "integer":
         allowed = {"type", "description", "format", "minimum", "maximum"}
         extra = set(spec.keys()) - allowed
@@ -146,23 +204,15 @@ def validate_primitive_schema(context: str, spec: dict) -> None:
         fmt = spec.get("format")
         if fmt is not None and fmt not in INTEGER_FORMATS:
             raise ValueError(f"不支持的整数格式 {context}: {fmt}")
-        for key in ("minimum", "maximum"):
-            if key in spec and (not isinstance(spec[key], int) or isinstance(spec[key], bool)):
-                raise ValueError(f"无效的 {key} 约束 {context}")
-        if "minimum" in spec and "maximum" in spec and spec["minimum"] > spec["maximum"]:
-            raise ValueError(f"minimum 大于 maximum {context}")
+        validate_bounds(context, spec, "minimum", "maximum")
     elif kind == "number":
         allowed = {"type", "description", "minimum", "maximum"}
         extra = set(spec.keys()) - allowed
         if extra:
             raise ValueError(f"不支持的字段约束 {context}: {sorted(extra)}")
-        for key in ("minimum", "maximum"):
-            if key in spec and (not isinstance(spec[key], (int, float)) or isinstance(spec[key], bool)):
-                raise ValueError(f"无效的 {key} 约束 {context}")
-        if "minimum" in spec and "maximum" in spec and spec["minimum"] > spec["maximum"]:
-            raise ValueError(f"minimum 大于 maximum {context}")
+        validate_bounds(context, spec, "minimum", "maximum", allow_float=True)
     elif kind == "boolean":
-        allowed = {"type", "description", "const"}
+        allowed = {"type", "description"}
         extra = set(spec.keys()) - allowed
         if extra:
             raise ValueError(f"不支持的字段约束 {context}: {sorted(extra)}")
@@ -178,18 +228,13 @@ def validate_field_schema(context: str, spec: dict, schemas: dict) -> None:
         if target not in schemas:
             raise ValueError(f"{context} 引用了未定义模式 {target}")
         return
-    kind = spec.get("type")
-    if kind == "array":
+    if spec.get("type") == "array":
         extra = set(spec.keys()) - {"type", "description", "items", "minItems", "maxItems"}
         if extra:
             raise ValueError(f"不支持的数组约束 {context}: {sorted(extra)}")
         if "items" not in spec:
             raise ValueError(f"数组缺少 items 定义 {context}")
-        for key in ("minItems", "maxItems"):
-            if key in spec and (not isinstance(spec[key], int) or isinstance(spec[key], bool) or spec[key] < 0):
-                raise ValueError(f"无效的 {key} 约束 {context}")
-        if "minItems" in spec and "maxItems" in spec and spec["minItems"] > spec["maxItems"]:
-            raise ValueError(f"minItems 大于 maxItems {context}")
+        validate_bounds(context, spec, "minItems", "maxItems", non_negative=True)
         validate_field_schema(f"{context}[]", spec["items"], schemas)
         return
     validate_primitive_schema(context, spec)
@@ -205,25 +250,20 @@ def validate_multipart_schema(context: str, spec: dict) -> None:
     if not isinstance(props, dict) or not props:
         raise ValueError(f"{context} multipart 缺少 properties")
     required = spec.get("required", [])
-    if not isinstance(required, list) or not set(required) <= set(props.keys()):
+    if not isinstance(required, list) or len(set(required)) != len(required) or not set(required) <= set(props.keys()):
         raise ValueError(f"{context} multipart required 无效")
     for key, prop in props.items():
-        if prop == {"type": "string", "format": "binary"}:
+        if not isinstance(prop, dict):
+            raise ValueError(f"{context}.{key} 必须是对象")
+        if is_binary_schema(prop):
             continue
-        if prop.get("type") == "array" and prop.get("items") == {"type": "string", "format": "binary"}:
+        if prop.get("type") == "array" and is_binary_schema(prop.get("items")):
             arr_extra = set(prop.keys()) - {"type", "items", "description", "minItems", "maxItems"}
             if arr_extra:
                 raise ValueError(f"{context}.{key} 不支持的数组约束: {sorted(arr_extra)}")
+            validate_bounds(f"{context}.{key}", prop, "minItems", "maxItems", non_negative=True)
             continue
         validate_primitive_schema(f"{context}.{key}", prop)
-
-
-def is_binary_media(media_type: str) -> bool:
-    return (
-        media_type in {"application/octet-stream", "multipart/byteranges"}
-        or media_type.startswith("audio/")
-        or media_type.startswith("image/")
-    )
 
 
 def validate_security_schemes(doc: dict) -> set[str]:
@@ -285,13 +325,27 @@ def check_value_cycles(schemas: dict) -> None:
         req = set(schema.get("required", []))
         for field_name, spec in schema.get("properties", {}).items():
             if field_name in req and "$ref" in spec:
-                target = spec["$ref"].removeprefix("#/components/schemas/")
-                dfs(target)
+                dfs(schema_ref_name(spec))
         visiting.remove(name)
         visited.add(name)
 
     for schema_name in schemas:
         dfs(schema_name)
+
+
+def validate_standard_response_headers(resp_ctx: str, doc: dict, headers: dict) -> None:
+    for required_header in ("X-Request-Id", "Cache-Control"):
+        if required_header not in headers:
+            raise ValueError(f"{resp_ctx} 缺少必需响应头 {required_header}")
+    resolved = {h_name: resolve_header(doc, h_name, h_obj, resp_ctx) for h_name, h_obj in headers.items()}
+
+    req_id = resolved["X-Request-Id"]
+    if req_id.get("required") is not True or req_id["schema"].get("type") != "string" or req_id["schema"].get("minLength", 0) < 1:
+        raise ValueError(f"{resp_ctx} 响应头 X-Request-Id 必须为 required 非空字符串")
+
+    no_store = resolved["Cache-Control"]
+    if no_store.get("required") is not True or no_store["schema"].get("type") != "string" or no_store["schema"].get("const") != "no-store":
+        raise ValueError(f"{resp_ctx} 响应头 Cache-Control 必须为 required 且 const 为 no-store")
 
 
 def validate_document(doc: dict) -> None:
@@ -317,7 +371,6 @@ def validate_document(doc: dict) -> None:
     for param_name, param_obj in components.get("parameters", {}).items():
         resolve_parameter(doc, param_obj, f"components.parameters.{param_name}")
 
-    # 校验所有对象模式定义
     for name, schema in schemas.items():
         if not SCHEMA_NAME_RE.fullmatch(name) or name in RESERVED:
             raise ValueError(f"不支持的模式名 {name}")
@@ -332,9 +385,14 @@ def validate_document(doc: dict) -> None:
         required = schema.get("required", [])
         if not isinstance(required, list) or len(set(required)) != len(required) or not set(required) <= set(props.keys()):
             raise ValueError(f"{name} 必填字段无效")
+        seen_go_idents: dict[str, str] = {}
         for key, spec in props.items():
             if key in RESERVED or not FIELD_NAME_RE.fullmatch(key):
                 raise ValueError(f"不支持的字段名 {name}.{key}")
+            exported = go_ident(key)
+            if exported in seen_go_idents:
+                raise ValueError(f"Go 字段名冲突 {name}.{key} 与 {name}.{seen_go_idents[exported]} 均映射到 {exported}")
+            seen_go_idents[exported] = key
             validate_field_schema(f"{name}.{key}", spec, schemas)
 
     check_value_cycles(schemas)
@@ -393,7 +451,7 @@ def validate_document(doc: dict) -> None:
                     elif media_type == "multipart/form-data":
                         validate_multipart_schema(f"{op_ctx} 请求体", media_obj["schema"])
                     elif is_binary_media(media_type):
-                        if media_obj["schema"] != {"type": "string", "format": "binary"}:
+                        if not is_binary_schema(media_obj["schema"]):
                             raise ValueError(f"{op_ctx} 二进制请求体 {media_type} 必须使用 binary schema")
                     else:
                         raise ValueError(f"{op_ctx} 不支持的请求体媒体类型 {media_type}")
@@ -410,11 +468,7 @@ def validate_document(doc: dict) -> None:
                 headers = resp.get("headers")
                 if not isinstance(headers, dict):
                     raise ValueError(f"{resp_ctx} 缺少响应头定义")
-                for required_header in ("X-Request-Id", "Cache-Control"):
-                    if required_header not in headers:
-                        raise ValueError(f"{resp_ctx} 缺少必需响应头 {required_header}")
-                for h_name, h_obj in headers.items():
-                    resolve_header(doc, h_name, h_obj, resp_ctx)
+                validate_standard_response_headers(resp_ctx, doc, headers)
 
                 content = resp.get("content")
                 if status_code == "204" or method == "head":
@@ -438,16 +492,18 @@ def validate_document(doc: dict) -> None:
                                     f"{resp_ctx} 错误响应 {target}.{bad_field} 不符合 Problem 必填字段约束"
                                 )
                     elif is_binary_media(media_type):
-                        if media_obj["schema"] != {"type": "string", "format": "binary"}:
+                        if not is_binary_schema(media_obj["schema"]):
                             raise ValueError(f"{resp_ctx} 二进制响应 {media_type} 必须使用 binary schema")
                     else:
                         raise ValueError(f"{resp_ctx} 不支持的响应媒体类型 {media_type}")
 
 
 def canonical_field_type(spec: dict) -> tuple:
-    """提取决定线格式兼容性的规范类型签名。"""
+    """提取决定线格式兼容性的规范类型签名（枚举按集合比较，不受元素顺序影响）。"""
     if "$ref" in spec:
         return ("ref", spec["$ref"])
+    if is_binary_schema(spec):
+        return ("binary",)
     kind = spec["type"]
     if kind == "array":
         return ("array", canonical_field_type(spec["items"]))
@@ -455,25 +511,69 @@ def canonical_field_type(spec: dict) -> tuple:
         return (
             "string",
             spec.get("format"),
-            tuple(spec["enum"]) if "enum" in spec else None,
+            frozenset(spec["enum"]) if "enum" in spec else None,
             spec.get("const"),
         )
     if kind == "integer":
         return ("integer", spec.get("format", "int32"))
-    if kind == "boolean":
-        return ("boolean", spec.get("const"))
     return (kind,)
 
 
-def check_bounds_not_narrowed(context: str, base_spec: dict, cand_spec: dict) -> None:
+def check_bounds_compatible(context: str, base_spec: dict, cand_spec: dict, *, strict_for_readers: bool) -> None:
+    """递归校验顶层及数组元素边界兼容性。
+
+    - strict_for_readers=True（响应/共享模式）：客户端已把边界编译进读取校验器，收紧或放宽均破坏兼容。
+    - strict_for_readers=False（纯请求参数/请求体）：仅禁止收紧边界，放宽边界兼容旧客户端写入。
+    """
     for lower_key in ("minimum", "minLength", "minItems"):
-        if lower_key in cand_spec:
-            if lower_key not in base_spec or cand_spec[lower_key] > base_spec[lower_key]:
-                raise ValueError(f"与 v1 不兼容 {context}: {lower_key} 约束收紧")
+        b_has, c_has = lower_key in base_spec, lower_key in cand_spec
+        if strict_for_readers:
+            if b_has != c_has or (b_has and base_spec[lower_key] != cand_spec[lower_key]):
+                raise ValueError(f"与 v1 不兼容 {context}: 响应边界 {lower_key} 变更会破坏旧读者")
+        elif c_has and (not b_has or cand_spec[lower_key] > base_spec[lower_key]):
+            raise ValueError(f"与 v1 不兼容 {context}: {lower_key} 约束收紧")
+
     for upper_key in ("maximum", "maxLength", "maxItems"):
-        if upper_key in cand_spec:
-            if upper_key not in base_spec or cand_spec[upper_key] < base_spec[upper_key]:
-                raise ValueError(f"与 v1 不兼容 {context}: {upper_key} 约束收紧")
+        b_has, c_has = upper_key in base_spec, upper_key in cand_spec
+        if strict_for_readers:
+            if b_has != c_has or (b_has and base_spec[upper_key] != cand_spec[upper_key]):
+                raise ValueError(f"与 v1 不兼容 {context}: 响应边界 {upper_key} 变更会破坏旧读者")
+        elif c_has and (not b_has or cand_spec[upper_key] < base_spec[upper_key]):
+            raise ValueError(f"与 v1 不兼容 {context}: {upper_key} 约束收紧")
+
+    if base_spec.get("type") == "array" and cand_spec.get("type") == "array":
+        check_bounds_compatible(f"{context}[]", base_spec["items"], cand_spec["items"], strict_for_readers=strict_for_readers)
+
+
+def collect_response_schemas(doc: dict) -> set[str]:
+    """收集所有从响应体可达的组件模式名（含递归引用的子对象）。"""
+    schemas = doc["components"]["schemas"]
+    roots: set[str] = set()
+    for path_item in doc["paths"].values():
+        for op in path_item.values():
+            for resp in op["responses"].values():
+                for media_type, media_obj in resp.get("content", {}).items():
+                    if media_type == "application/json":
+                        roots.add(schema_ref_name(media_obj["schema"]))
+
+    visited: set[str] = set()
+
+    def walk_spec(spec: dict) -> None:
+        if "$ref" in spec:
+            visit(schema_ref_name(spec))
+        elif spec.get("type") == "array":
+            walk_spec(spec["items"])
+
+    def visit(name: str) -> None:
+        if name in visited:
+            return
+        visited.add(name)
+        for prop in schemas[name]["properties"].values():
+            walk_spec(prop)
+
+    for root in roots:
+        visit(root)
+    return visited
 
 
 def normalized_security(doc: dict, op: dict) -> list[dict]:
@@ -484,21 +584,57 @@ def normalized_security(doc: dict, op: dict) -> list[dict]:
     return []
 
 
-def check_security_compatible(context: str, base_doc: dict, base_op: dict, cand_doc: dict, cand_op: dict) -> None:
+def check_security_schemes_compatible(baseline: dict, candidate: dict, used_schemes: set[str]) -> None:
+    base_schemes = baseline.get("components", {}).get("securitySchemes", {})
+    cand_schemes = candidate.get("components", {}).get("securitySchemes", {})
+    for name in sorted(used_schemes):
+        if name not in cand_schemes:
+            raise ValueError(f"与 v1 不兼容: 删除了已使用的鉴权方案 {name}")
+        b, c = base_schemes[name], cand_schemes[name]
+        for key in ("type", "scheme", "in", "name"):
+            if b.get(key) != c.get(key):
+                raise ValueError(f"与 v1 不兼容: 鉴权方案 {name}.{key} 变更 ({b.get(key)} -> {c.get(key)})")
+
+
+def check_security_compatible(context: str, base_doc: dict, base_op: dict, cand_doc: dict, cand_op: dict) -> set[str]:
     base_sec = normalized_security(base_doc, base_op)
     cand_sec = normalized_security(cand_doc, cand_op)
+    used = {scheme_name for req in base_sec for scheme_name in req}
     base_public = not base_sec or {} in base_sec
     cand_public = not cand_sec or {} in cand_sec
     if cand_public:
-        return
+        return used
     if base_public:
         raise ValueError(f"与 v1 不兼容 {context}: 鉴权收紧，原公开接口不可改为受保护")
     for req in base_sec:
         if req not in cand_sec:
             raise ValueError(f"与 v1 不兼容 {context}: 鉴权收紧，移除了原有认证方式 {sorted(req.keys())}")
+    return used
+
+
+def check_multipart_compatible(context: str, base_spec: dict, cand_spec: dict) -> None:
+    base_props = base_spec["properties"]
+    cand_props = cand_spec["properties"]
+    base_req = set(base_spec.get("required", []))
+    cand_req = set(cand_spec.get("required", []))
+
+    for field_name, base_field in base_props.items():
+        if field_name not in cand_props:
+            raise ValueError(f"与 v1 不兼容 {context}.{field_name}: 删除 multipart 字段")
+        cand_field = cand_props[field_name]
+        if canonical_field_type(base_field) != canonical_field_type(cand_field):
+            raise ValueError(f"与 v1 不兼容 {context}.{field_name}: multipart 字段类型变化")
+        if field_name not in base_req and field_name in cand_req:
+            raise ValueError(f"与 v1 不兼容 {context}.{field_name}: multipart 字段变为必填")
+        check_bounds_compatible(f"{context}.{field_name}", base_field, cand_field, strict_for_readers=False)
+
+    new_required = cand_req - set(base_props.keys())
+    if new_required:
+        raise ValueError(f"与 v1 不兼容 {context}: 新增必填 multipart 字段 {sorted(new_required)}")
 
 
 def check_compatibility(baseline: dict, candidate: dict) -> None:
+    response_schemas = collect_response_schemas(baseline)
     base_schemas = baseline["components"]["schemas"]
     cand_schemas = candidate["components"]["schemas"]
     for name, base_schema in base_schemas.items():
@@ -509,6 +645,7 @@ def check_compatibility(baseline: dict, candidate: dict) -> None:
         cand_props = cand_schema["properties"]
         base_req = set(base_schema.get("required", []))
         cand_req = set(cand_schema.get("required", []))
+        strict_bounds = name in response_schemas
 
         for field_name, base_field in base_props.items():
             if field_name not in cand_props:
@@ -518,12 +655,13 @@ def check_compatibility(baseline: dict, candidate: dict) -> None:
                 raise ValueError(f"与 v1 不兼容 {name}.{field_name}: 字段类型或格式变化")
             if (field_name in base_req) != (field_name in cand_req):
                 raise ValueError(f"与 v1 不兼容 {name}.{field_name}: 必填性变化")
-            check_bounds_not_narrowed(f"{name}.{field_name}", base_field, cand_field)
+            check_bounds_compatible(f"{name}.{field_name}", base_field, cand_field, strict_for_readers=strict_bounds)
 
         new_required = cand_req - set(base_props.keys())
         if new_required:
             raise ValueError(f"与 v1 不兼容 {name}: 新字段必须可选 {sorted(new_required)}")
 
+    used_security_schemes: set[str] = set()
     base_paths = baseline["paths"]
     cand_paths = candidate["paths"]
     for path, base_item in base_paths.items():
@@ -536,7 +674,7 @@ def check_compatibility(baseline: dict, candidate: dict) -> None:
             cand_op = cand_item[method]
             op_ctx = f"{method.upper()} {path}"
 
-            check_security_compatible(op_ctx, baseline, base_op, candidate, cand_op)
+            used_security_schemes |= check_security_compatible(op_ctx, baseline, base_op, candidate, cand_op)
 
             base_params = {
                 (p["in"], p["name"]): p
@@ -554,7 +692,7 @@ def check_compatibility(baseline: dict, candidate: dict) -> None:
                     raise ValueError(f"与 v1 不兼容 {op_ctx}: 参数类型变化 {key[1]}")
                 if not base_p.get("required", False) and cand_p.get("required", False):
                     raise ValueError(f"与 v1 不兼容 {op_ctx}: 参数 {key[1]} 变为必填")
-                check_bounds_not_narrowed(f"{op_ctx} 参数 {key[1]}", base_p["schema"], cand_p["schema"])
+                check_bounds_compatible(f"{op_ctx} 参数 {key[1]}", base_p["schema"], cand_p["schema"], strict_for_readers=False)
             for key, cand_p in cand_params.items():
                 if key not in base_params and cand_p.get("required", False):
                     raise ValueError(f"与 v1 不兼容 {op_ctx}: 新增必填参数 {key[1]}")
@@ -578,6 +716,11 @@ def check_compatibility(baseline: dict, candidate: dict) -> None:
                             raise ValueError(
                                 f"与 v1 不兼容 {op_ctx}: 请求体契约变化 {base_media['schema']} -> {cand_media['schema']}"
                             )
+                    elif media_type == "multipart/form-data":
+                        check_multipart_compatible(f"{op_ctx} 请求体", base_media["schema"], cand_media["schema"])
+                    elif is_binary_media(media_type):
+                        if not is_binary_schema(cand_media["schema"]):
+                            raise ValueError(f"与 v1 不兼容 {op_ctx}: 二进制请求体契约变化 {media_type}")
 
             base_resps = base_op["responses"]
             cand_resps = cand_op["responses"]
@@ -596,45 +739,82 @@ def check_compatibility(baseline: dict, candidate: dict) -> None:
                     cand_h = resolve_header(candidate, h_name, cand_headers[h_name], op_ctx)
                     if base_h.get("required", False) and not cand_h.get("required", False):
                         raise ValueError(f"与 v1 不兼容 {op_ctx} {status_code}: 响应头 {h_name} 不再必需")
+                    if canonical_field_type(base_h["schema"]) != canonical_field_type(cand_h["schema"]):
+                        raise ValueError(f"与 v1 不兼容 {op_ctx} {status_code}: 响应头 {h_name} 模式变化")
+                    check_bounds_compatible(
+                        f"{op_ctx} {status_code} 响应头 {h_name}",
+                        base_h["schema"],
+                        cand_h["schema"],
+                        strict_for_readers=True,
+                    )
 
                 base_content = base_resp.get("content", {})
                 cand_content = cand_resp.get("content", {})
                 for media_type, base_media in base_content.items():
                     if media_type not in cand_content:
                         raise ValueError(f"与 v1 不兼容 {op_ctx} {status_code}: 移除响应媒体类型 {media_type}")
-                    if base_media["schema"] != cand_content[media_type]["schema"]:
+                    if canonical_field_type(base_media["schema"]) != canonical_field_type(cand_content[media_type]["schema"]):
                         raise ValueError(f"与 v1 不兼容 {op_ctx} {status_code}: 响应契约变化 {media_type}")
+
+    check_security_schemes_compatible(baseline, candidate, used_security_schemes)
+
+
+def collect_schema_features(schemas: dict) -> SchemaFeatures:
+    """通过结构遍历收集代码生成所需的辅助函数，不依赖 JSON 字符串启发式匹配。"""
+    features = SchemaFeatures()
+
+    def walk(spec: dict) -> None:
+        if "$ref" in spec:
+            return
+        kind = spec["type"]
+        if kind == "array":
+            features.uses_array = True
+            walk(spec["items"])
+        elif kind == "string":
+            if spec.get("format") == "date-time":
+                features.uses_datetime = True
+                features.uses_string_helper = True
+            if any(k in spec for k in ("enum", "const", "minLength", "maxLength")):
+                features.uses_string_helper = True
+        elif kind == "integer":
+            if spec.get("format") == "int64":
+                features.uses_int64 = True
+            elif "minimum" in spec or "maximum" in spec:
+                features.uses_int_bounds = True
+        elif kind == "number":
+            features.uses_number = True
+
+    for schema in schemas.values():
+        for spec in schema["properties"].values():
+            walk(spec)
+    return features
 
 
 def go_field_type(spec: dict, optional: bool) -> str:
     if "$ref" in spec:
-        target = spec["$ref"].removeprefix("#/components/schemas/")
+        target = schema_ref_name(spec)
         return f"*{target}" if optional else target
     kind = spec["type"]
     if kind == "array":
-        elem = go_field_type(spec["items"], False)
-        return f"[]{elem}"
-    if kind == "string":
-        base = "string"
-    elif kind == "integer":
-        base = "int64" if spec.get("format") == "int64" else "int"
-    elif kind == "number":
-        base = "float64"
-    elif kind == "boolean":
-        base = "bool"
-    else:
-        raise ValueError(f"不支持的 Go 类型 {kind}")
+        return f"[]{go_field_type(spec['items'], False)}"
+    base = {
+        "string": "string",
+        "integer": "int64" if spec.get("format") == "int64" else "int",
+        "number": "float64",
+        "boolean": "bool",
+    }[kind]
     return f"*{base}" if optional else base
 
 
 def ts_type(spec: dict, wrap_union: bool = False) -> str:
     if "$ref" in spec:
-        return spec["$ref"].removeprefix("#/components/schemas/")
+        return schema_ref_name(spec)
     kind = spec["type"]
     if kind == "array":
-        elem = ts_type(spec["items"], wrap_union=True)
-        return f"{elem}[]"
+        return f"{ts_type(spec['items'], wrap_union=True)}[]"
     if kind == "string":
+        if "const" in spec:
+            return json.dumps(spec["const"])
         if "enum" in spec:
             union = " | ".join(json.dumps(v) for v in spec["enum"])
             return f"({union})" if wrap_union else union
@@ -648,8 +828,7 @@ def ts_type(spec: dict, wrap_union: bool = False) -> str:
 
 def ts_check_expr(expr: str, spec: dict, depth: int = 0) -> str:
     if "$ref" in spec:
-        target = spec["$ref"].removeprefix("#/components/schemas/")
-        return f"is{target}({expr})"
+        return f"is{schema_ref_name(spec)}({expr})"
     kind = spec["type"]
     if kind == "array":
         item_var = f"v{depth}"
@@ -662,9 +841,7 @@ def ts_check_expr(expr: str, spec: dict, depth: int = 0) -> str:
         checks.append(f"{expr}.every(({item_var}: unknown) => {inner})")
         return "(" + " && ".join(checks) + ")"
     if kind == "string":
-        checks = [f'typeof {expr} === "string"']
-        if spec.get("format") == "date-time":
-            checks = [f"isIsoUtcDateTime({expr})"]
+        checks = [f"isIsoUtcDateTime({expr})" if spec.get("format") == "date-time" else f'typeof {expr} === "string"']
         if "minLength" in spec:
             checks.append(f"{expr}.length >= {spec['minLength']}")
         if "maxLength" in spec:
@@ -676,8 +853,15 @@ def ts_check_expr(expr: str, spec: dict, depth: int = 0) -> str:
             checks.append(f"{expr} === {json.dumps(spec['const'])}")
         return checks[0] if len(checks) == 1 else "(" + " && ".join(checks) + ")"
     if kind == "integer":
-        fn = "Number.isSafeInteger" if spec.get("format") == "int64" else "Number.isInteger"
-        checks = [f'typeof {expr} === "number"', f"{fn}({expr})"]
+        if spec.get("format") == "int64":
+            checks = [f'typeof {expr} === "number"', f"Number.isSafeInteger({expr})"]
+        else:
+            checks = [
+                f'typeof {expr} === "number"',
+                f"Number.isInteger({expr})",
+                f"{expr} >= -2147483648",
+                f"{expr} <= 2147483647",
+            ]
         if "minimum" in spec:
             checks.append(f"{expr} >= {spec['minimum']}")
         if "maximum" in spec:
@@ -691,33 +875,27 @@ def ts_check_expr(expr: str, spec: dict, depth: int = 0) -> str:
             checks.append(f"{expr} <= {spec['maximum']}")
         return "(" + " && ".join(checks) + ")"
     if kind == "boolean":
-        if "const" in spec:
-            return f"{expr} === {json.dumps(spec['const'])}"
         return f'typeof {expr} === "boolean"'
     raise ValueError(f"不支持的 TypeScript 校验 {kind}")
 
 
 def kt_type(spec: dict) -> str:
     if "$ref" in spec:
-        return spec["$ref"].removeprefix("#/components/schemas/")
+        return schema_ref_name(spec)
     kind = spec["type"]
     if kind == "array":
         return f"List<{kt_type(spec['items'])}>"
-    if kind == "string":
-        return "String"
-    if kind == "integer":
-        return "Long" if spec.get("format") == "int64" else "Int"
-    if kind == "number":
-        return "Double"
-    if kind == "boolean":
-        return "Boolean"
-    raise ValueError(f"不支持的 Kotlin 类型 {kind}")
+    return {
+        "string": "String",
+        "integer": "Long" if spec.get("format") == "int64" else "Int",
+        "number": "Double",
+        "boolean": "Boolean",
+    }[kind]
 
 
 def kt_read_expr(expr: str, spec: dict, depth: int = 0) -> str:
     if "$ref" in spec:
-        target = spec["$ref"].removeprefix("#/components/schemas/")
-        return f"read{target}({expr} as JSONObject)"
+        return f"read{schema_ref_name(spec)}({expr} as JSONObject)"
     kind = spec["type"]
     if kind == "array":
         item_var = f"v{depth}"
@@ -726,16 +904,19 @@ def kt_read_expr(expr: str, spec: dict, depth: int = 0) -> str:
         max_items = spec.get("maxItems", "null")
         return f"readList({expr}, {min_items}, {max_items}) {{ {item_var} -> {inner} }}"
     if kind == "string":
-        if spec.get("format") == "date-time":
-            return f"readIsoUtc({expr})"
-        if "enum" in spec:
-            allowed = ", ".join(json.dumps(v) for v in spec["enum"])
-            return f"readStringEnum({expr}, setOf({allowed}))"
-        if "minLength" in spec or "maxLength" in spec:
-            min_len = spec.get("minLength", "null")
-            max_len = spec.get("maxLength", "null")
-            return f"readBoundedString({expr}, {min_len}, {max_len})"
-        return f"{expr} as String"
+        has_constraints = any(k in spec for k in ("format", "enum", "const", "minLength", "maxLength"))
+        if not has_constraints:
+            return f"{expr} as String"
+        min_len = spec.get("minLength", "null")
+        max_len = spec.get("maxLength", "null")
+        allowed = (
+            "setOf(" + ", ".join(json.dumps(v) for v in spec["enum"]) + ")"
+            if "enum" in spec
+            else "null"
+        )
+        const_val = json.dumps(spec["const"]) if "const" in spec else "null"
+        iso_utc = "true" if spec.get("format") == "date-time" else "false"
+        return f"readString({expr}, {min_len}, {max_len}, {allowed}, {const_val}, {iso_utc})"
     if kind == "integer":
         if spec.get("format") == "int64":
             min_v = f"{spec['minimum']}L" if "minimum" in spec else "null"
@@ -782,18 +963,21 @@ def render_go(doc: dict, package: str) -> str:
 
 def render_ts(doc: dict) -> str:
     header = "// 由 scripts/contract/generate.py 生成，请勿手改。\n"
-    uses_datetime = "date-time" in json.dumps(doc["components"]["schemas"])
+    features = collect_schema_features(doc["components"]["schemas"])
     lines = [
         header,
         "function isRecord(value: unknown): value is Record<string, unknown> {\n"
         '  return typeof value === "object" && value !== null && !Array.isArray(value)\n'
         "}\n",
     ]
-    if uses_datetime:
+    if features.uses_datetime:
         lines.append(
             "\nconst ISO_UTC_RE = /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$/\n"
             "function isIsoUtcDateTime(value: unknown): value is string {\n"
-            '  return typeof value === "string" && ISO_UTC_RE.test(value) && !Number.isNaN(Date.parse(value))\n'
+            '  if (typeof value !== "string" || !ISO_UTC_RE.test(value)) return false\n'
+            "  const ms = Date.parse(value)\n"
+            "  if (Number.isNaN(ms)) return false\n"
+            "  return new Date(ms).toISOString().startsWith(value.slice(0, 19))\n"
             "}\n"
         )
     for name, schema in doc["components"]["schemas"].items():
@@ -820,58 +1004,50 @@ def render_ts(doc: dict) -> str:
 
 def render_kt(doc: dict) -> str:
     header = "// 由 scripts/contract/generate.py 生成，请勿手改。\n"
-    schema_dump = json.dumps(doc["components"]["schemas"])
-    uses_array = '"array"' in schema_dump
-    uses_datetime = '"date-time"' in schema_dump
-    uses_int64 = '"int64"' in schema_dump
-    uses_number = '"number"' in schema_dump
-    uses_enum = '"enum"' in schema_dump
-    uses_int_bounds = False
-    uses_str_bounds = False
-    for schema in doc["components"]["schemas"].values():
-        for spec in schema["properties"].values():
-            cur = spec
-            while cur.get("type") == "array":
-                cur = cur["items"]
-            if cur.get("type") == "integer" and cur.get("format") != "int64" and ("minimum" in cur or "maximum" in cur):
-                uses_int_bounds = True
-            if cur.get("type") == "string" and "enum" not in cur and cur.get("format") != "date-time" and (
-                "minLength" in cur or "maxLength" in cur
-            ):
-                uses_str_bounds = True
+    features = collect_schema_features(doc["components"]["schemas"])
 
     lines = [header]
-    if uses_array:
+    if features.uses_datetime:
+        lines.append("import java.time.Instant\n")
+    if features.uses_array:
         lines.append("import org.json.JSONArray\n")
     lines.append("import org.json.JSONObject\n")
 
-    if uses_datetime:
-        lines.append(
-            '\nprivate val ISO_UTC = Regex("""^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$""")\n'
-            "private fun readIsoUtc(v: Any?): String {\n"
-            "    val s = v as String\n"
-            '    if (!ISO_UTC.matches(s)) throw IllegalArgumentException("非法 UTC 时间: $s")\n'
-            "    return s\n"
-            "}\n"
+    if features.uses_datetime:
+        lines.append('\nprivate val ISO_UTC = Regex("""^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$""")\n')
+
+    if features.uses_string_helper:
+        iso_check = (
+            '    if (isoUtc) {\n'
+            '        if (!ISO_UTC.matches(s)) throw IllegalArgumentException("非法 UTC 时间: $s")\n'
+            '        try {\n'
+            '            Instant.parse(s)\n'
+            '        } catch (e: Exception) {\n'
+            '            throw IllegalArgumentException("非法 UTC 日期时间: $s", e)\n'
+            '        }\n'
+            '    }\n'
+            if features.uses_datetime
+            else ""
         )
-    if uses_enum:
         lines.append(
-            "\nprivate fun readStringEnum(v: Any?, allowed: Set<String>): String {\n"
-            "    val s = v as String\n"
-            '    if (s !in allowed) throw IllegalArgumentException("非法枚举值: $s")\n'
-            "    return s\n"
-            "}\n"
-        )
-    if uses_str_bounds:
-        lines.append(
-            "\nprivate fun readBoundedString(v: Any?, minLen: Int?, maxLen: Int?): String {\n"
+            "\nprivate fun readString(\n"
+            "    v: Any?,\n"
+            "    minLen: Int?,\n"
+            "    maxLen: Int?,\n"
+            "    allowed: Set<String>?,\n"
+            "    constVal: String?,\n"
+            "    isoUtc: Boolean,\n"
+            "): String {\n"
             "    val s = v as String\n"
             '    if (minLen != null && s.length < minLen) throw IllegalArgumentException("字符串过短")\n'
             '    if (maxLen != null && s.length > maxLen) throw IllegalArgumentException("字符串过长")\n'
+            '    if (allowed != null && s !in allowed) throw IllegalArgumentException("非法枚举值: $s")\n'
+            '    if (constVal != null && s != constVal) throw IllegalArgumentException("常量值不匹配: $s")\n'
+            f"{iso_check}"
             "    return s\n"
             "}\n"
         )
-    if uses_int_bounds:
+    if features.uses_int_bounds:
         lines.append(
             "\nprivate fun readInt(v: Any?, minVal: Int?, maxVal: Int?): Int {\n"
             "    val n = v as Int\n"
@@ -880,7 +1056,7 @@ def render_kt(doc: dict) -> str:
             "    return n\n"
             "}\n"
         )
-    if uses_int64:
+    if features.uses_int64:
         lines.append(
             "\nprivate fun readLong(v: Any?, minVal: Long?, maxVal: Long?): Long {\n"
             "    val n = when (v) {\n"
@@ -893,7 +1069,7 @@ def render_kt(doc: dict) -> str:
             "    return n\n"
             "}\n"
         )
-    if uses_number:
+    if features.uses_number:
         lines.append(
             "\nprivate fun readDouble(v: Any?, minVal: Double?, maxVal: Double?): Double {\n"
             "    val n = when (v) {\n"
@@ -908,7 +1084,7 @@ def render_kt(doc: dict) -> str:
             "    return n\n"
             "}\n"
         )
-    if uses_array:
+    if features.uses_array:
         lines.append(
             "\nprivate inline fun <T> readList(v: Any?, minItems: Int?, maxItems: Int?, parse: (Any?) -> T): List<T> {\n"
             "    val arr = v as JSONArray\n"
@@ -933,42 +1109,35 @@ def render_kt(doc: dict) -> str:
     return "".join(lines)
 
 
-def generate(
-    doc: dict,
-    baseline: dict | None = None,
-    out_dir: Path | None = None,
-    go_package: str = "contract",
-    fixture_layout: bool = False,
-    targets: set[str] | None = None,
-) -> dict[Path, str]:
+def generate(doc: dict, baseline: dict | None = None, options: OutputOptions | None = None) -> dict[Path, str]:
+    opts = options if options is not None else OutputOptions()
     validate_document(doc)
     if baseline is not None:
         validate_document(baseline)
         check_compatibility(baseline, doc)
 
-    selected = targets if targets is not None else {"go", "ts", "kt"}
-    unknown = selected - {"go", "ts", "kt"}
+    unknown = opts.targets - {"go", "ts", "kt"}
     if unknown:
         raise ValueError(f"不支持的目标语言: {sorted(unknown)}")
 
-    base = out_dir if out_dir is not None else Path(".")
+    base = opts.out_dir if opts.out_dir is not None else Path(".")
     outputs: dict[Path, str] = {}
 
-    if fixture_layout:
-        if "go" in selected:
-            outputs[base / "wire.go"] = render_go(doc, go_package)
-        if "ts" in selected:
+    if opts.fixture_layout:
+        if "go" in opts.targets:
+            outputs[base / "wire.go"] = render_go(doc, opts.go_package)
+        if "ts" in opts.targets:
             outputs[base / "wire.ts"] = render_ts(doc)
-        if "kt" in selected:
+        if "kt" in opts.targets:
             outputs[base / "Wire.kt"] = render_kt(doc)
         return outputs
 
-    if "go" in selected:
+    if "go" in opts.targets:
         outputs[base / "server/internal/contract/wire.go"] = render_go(doc, "contract")
         outputs[base / "server/cmd/p0/wire.go"] = render_go(doc, "main")
-    if "ts" in selected:
+    if "ts" in opts.targets:
         outputs[base / "admin/contract/wire.ts"] = render_ts(doc)
-    if "kt" in selected:
+    if "kt" in opts.targets:
         outputs[base / "android/contract/Wire.kt"] = render_kt(doc)
     return outputs
 
@@ -977,21 +1146,11 @@ def check(
     spec: Path,
     write: bool = False,
     baseline: Path | None = BASELINE,
-    out_dir: Path | None = None,
-    go_package: str = "contract",
-    fixture_layout: bool = False,
-    targets: set[str] | None = None,
+    options: OutputOptions | None = None,
 ) -> None:
     doc = json.loads(spec.read_text(encoding="utf-8"))
     base_doc = json.loads(baseline.read_text(encoding="utf-8")) if baseline is not None else None
-    outputs = generate(
-        doc,
-        baseline=base_doc,
-        out_dir=out_dir,
-        go_package=go_package,
-        fixture_layout=fixture_layout,
-        targets=targets,
-    )
+    outputs = generate(doc, baseline=base_doc, options=options)
     for path, text in outputs.items():
         if write:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1011,15 +1170,12 @@ if __name__ == "__main__":
     parser.add_argument("--targets", default="go,ts,kt")
     args = parser.parse_args()
     try:
-        selected_targets = {item.strip() for item in args.targets.split(",") if item.strip()}
-        check(
-            args.spec,
-            write=args.write,
-            baseline=args.baseline,
+        opts = OutputOptions(
             out_dir=args.out_dir,
             go_package=args.go_package,
             fixture_layout=args.fixture_layout,
-            targets=selected_targets,
+            targets=frozenset(item.strip() for item in args.targets.split(",") if item.strip()),
         )
+        check(args.spec, write=args.write, baseline=args.baseline, options=opts)
     except (KeyError, TypeError, ValueError) as exc:
         parser.error(str(exc))

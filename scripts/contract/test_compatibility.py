@@ -1,4 +1,6 @@
 """在隔离副本中验证 v1 正式契约与复杂夹具的生成、结构校验与兼容性规则，绝不覆盖仓库生成物。"""
+from __future__ import annotations
+
 import copy
 import json
 from pathlib import Path
@@ -128,11 +130,17 @@ class Compatibility(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Problem.status", result.stderr)
 
-    def test_missing_required_response_headers_rejected(self):
+    def test_missing_or_weakened_standard_response_headers_rejected(self):
         del self.doc["paths"]["/v1/info"]["get"]["responses"]["200"]["headers"]["X-Request-Id"]
         result = self.run_generate()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("X-Request-Id", result.stderr)
+
+        weakened = copy.deepcopy(json.loads(SPEC.read_text(encoding="utf-8")))
+        weakened["components"]["headers"]["NoStore"]["schema"]["const"] = "public"
+        result = self.run_generate(doc=weakened)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Cache-Control", result.stderr)
 
     def test_optional_addition_allowed(self):
         self.schemas["ServiceInfo"]["properties"]["future"] = {"type": "boolean"}
@@ -182,16 +190,17 @@ class ComplexFixtureCompatibility(unittest.TestCase):
         ts_code = (self.out / "wire.ts").read_text(encoding="utf-8")
         kt_code = (self.out / "Wire.kt").read_text(encoding="utf-8")
 
-        # 确认嵌套对象、二维嵌套数组、int64、enum、可选项均准确生成
         self.assertRegex(go_code, r"TagGroups\s+\[\]\[\]string")
         self.assertRegex(go_code, r"DurationMs\s+int64")
         self.assertRegex(go_code, r"Album\s+\*AlbumRef")
         self.assertRegex(go_code, r"NextCursor\s+\*string")
         self.assertIn("tagGroups: string[][]", ts_code)
         self.assertIn('"active" | "missing" | "manual"', ts_code)
+        self.assertIn("2147483647", ts_code)
         self.assertIn("val tagGroups: List<List<String>>", kt_code)
         self.assertIn("val durationMs: Long", kt_code)
         self.assertIn("val album: AlbumRef?", kt_code)
+        self.assertIn("Instant.parse", kt_code)
 
         # 再次只读校验无漂移
         self.assertEqual(self.run_fixture(write=False).returncode, 0)
@@ -235,22 +244,40 @@ class ComplexFixtureCompatibility(unittest.TestCase):
         d["paths"]["/v1/fixture/tracks"]["get"]["security"] = [{"sessionCookie": []}]
         cases.append(("移除已接受认证方式", d, "鉴权"))
 
-        # 4. 修改嵌套数组维度
+        # 4. 修改 components.securitySchemes Cookie 名或传递位置
+        d = copy.deepcopy(self.fixture)
+        d["components"]["securitySchemes"]["sessionCookie"]["name"] = "other_session"
+        cases.append(("修改鉴权方案 Cookie 名", d, "sessionCookie.name"))
+
+        d = copy.deepcopy(self.fixture)
+        d["components"]["securitySchemes"]["sessionCookie"]["in"] = "header"
+        cases.append(("修改鉴权方案位置", d, "sessionCookie.in"))
+
+        # 5. 修改嵌套数组维度与内层边界
         d = copy.deepcopy(self.fixture)
         d["components"]["schemas"]["TrackSummary"]["properties"]["tagGroups"]["items"] = {"type": "string"}
         cases.append(("改变嵌套数组维度", d, "TrackSummary.tagGroups"))
 
-        # 5. 修改字段格式（int64 -> 无格式 int32）
+        d = copy.deepcopy(self.fixture)
+        d["components"]["schemas"]["TrackSummary"]["properties"]["tagGroups"]["items"]["maxItems"] = 3
+        cases.append(("改变嵌套数组内层边界", d, "TrackSummary.tagGroups[]"))
+
+        # 6. 放宽响应模式边界会破坏旧读者
+        d = copy.deepcopy(self.fixture)
+        d["components"]["schemas"]["TrackPage"]["properties"]["limit"]["maximum"] = 200
+        cases.append(("放宽响应边界破坏旧读者", d, "TrackPage.limit"))
+
+        # 7. 修改字段格式（int64 -> 无格式 int32）
         d = copy.deepcopy(self.fixture)
         del d["components"]["schemas"]["TrackSummary"]["properties"]["durationMs"]["format"]
         cases.append(("改变整数字段格式", d, "TrackSummary.durationMs"))
 
-        # 6. 收紧枚举值
+        # 8. 删除枚举值
         d = copy.deepcopy(self.fixture)
         d["components"]["schemas"]["TrackSummary"]["properties"]["status"]["enum"] = ["active", "missing"]
         cases.append(("删除枚举值", d, "TrackSummary.status"))
 
-        # 7. 新增必填查询参数
+        # 9. 新增必填查询参数
         d = copy.deepcopy(self.fixture)
         d["paths"]["/v1/fixture/tracks"]["get"]["parameters"].append({
             "name": "tenant",
@@ -260,17 +287,30 @@ class ComplexFixtureCompatibility(unittest.TestCase):
         })
         cases.append(("新增必填参数", d, "tenant"))
 
-        # 8. 删除二进制媒体响应头
+        # 10. 删除二进制媒体响应头 & 改变响应头 schema
         d = copy.deepcopy(self.fixture)
         del d["paths"]["/v1/fixture/audio/{id}"]["get"]["responses"]["206"]["headers"]["Content-Range"]
         cases.append(("删除响应头", d, "Content-Range"))
 
-        # 9. 修改请求体引用的 schema
+        d = copy.deepcopy(self.fixture)
+        d["components"]["headers"]["ActualQuality"]["schema"]["enum"] = ["original", "128"]
+        cases.append(("收紧响应头枚举", d, "X-Quality"))
+
+        # 11. 修改 JSON 与 multipart/form-data 请求体
         d = copy.deepcopy(self.fixture)
         d["paths"]["/v1/fixture/events"]["post"]["requestBody"]["content"]["application/json"]["schema"] = {
             "$ref": "#/components/schemas/TrackPage"
         }
-        cases.append(("更改请求体契约", d, "PlayEventBatchRequest"))
+        cases.append(("更改 JSON 请求体契约", d, "PlayEventBatchRequest"))
+
+        d = copy.deepcopy(self.fixture)
+        del d["paths"]["/v1/fixture/uploads"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]["properties"]["batchId"]
+        d["paths"]["/v1/fixture/uploads"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]["required"].remove("batchId")
+        cases.append(("删除 multipart 字段", d, "batchId"))
+
+        d = copy.deepcopy(self.fixture)
+        d["paths"]["/v1/fixture/uploads"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]["properties"]["files"]["maxItems"] = 5
+        cases.append(("收紧 multipart 文件数量上限", d, "files"))
 
         for label, mutated, expected_err in cases:
             with self.subTest(case=label):
@@ -319,12 +359,27 @@ class ComplexFixtureCompatibility(unittest.TestCase):
         }
         cases.append(("错误响应缺少Problem字段", d, "Problem"))
 
-        # 7. 不支持的二进制以外媒体类型
+        # 7. 不支持的媒体类型（含未开放的 image/*）
         d = copy.deepcopy(self.fixture)
         d["paths"]["/v1/fixture/audio/{id}"]["get"]["responses"]["200"]["content"] = {
             "text/xml": {"schema": {"type": "string"}}
         }
         cases.append(("不支持的媒体类型", d, "text/xml"))
+
+        # 8. Go 结构体字段名冲突（userId 与 userID）
+        d = copy.deepcopy(self.fixture)
+        d["components"]["schemas"]["ArtistRef"]["properties"]["userId"] = {"type": "string"}
+        d["components"]["schemas"]["ArtistRef"]["properties"]["userID"] = {"type": "string"}
+        cases.append(("Go字段名冲突", d, "冲突"))
+
+        # 9. 非法 string const 值类型与非法 multipart 边界
+        d = copy.deepcopy(self.fixture)
+        d["components"]["schemas"]["ArtistRef"]["properties"]["tag"] = {"type": "string", "const": 123}
+        cases.append(("非法const值类型", d, "const"))
+
+        d = copy.deepcopy(self.fixture)
+        d["paths"]["/v1/fixture/uploads"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]["properties"]["files"]["minItems"] = 30
+        cases.append(("multipart边界倒置", d, "minItems"))
 
         for label, invalid, expected_err in cases:
             with self.subTest(case=label):
@@ -332,18 +387,24 @@ class ComplexFixtureCompatibility(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, f"{label} 应被结构校验拒绝")
                 self.assertIn(expected_err, result.stderr)
 
-    def test_complex_additive_changes_allowed(self):
+    def test_complex_additive_changes_and_enum_reorder_allowed(self):
         d = copy.deepcopy(self.fixture)
         d["components"]["schemas"]["TrackSummary"]["properties"]["lyrics"] = {
             "type": "array",
             "items": {"type": "string"},
         }
+        # 枚举仅调整顺序不破坏兼容性
+        d["components"]["schemas"]["TrackSummary"]["properties"]["status"]["enum"] = ["manual", "missing", "active"]
+        # 二进制 schema 允许附带 description
+        d["paths"]["/v1/fixture/audio/{id}"]["get"]["responses"]["200"]["content"]["audio/mp4"]["schema"]["description"] = "音频字节流"
         d["paths"]["/v1/fixture/tracks"]["get"]["parameters"].append({
             "name": "genre",
             "in": "query",
             "required": False,
             "schema": {"type": "string"},
         })
+        # 纯请求体（PlayEventBatchRequest）放宽上限兼容旧客户端
+        d["components"]["schemas"]["PlayEventBatchRequest"]["properties"]["events"]["maxItems"] = 200
         result = self.run_fixture(doc=d, baseline=self.fixture, write=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.run_fixture(doc=d, baseline=self.fixture, write=False).returncode, 0)

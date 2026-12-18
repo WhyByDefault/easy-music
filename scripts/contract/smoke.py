@@ -1,4 +1,6 @@
 """用正式服务（easymusic）与复杂契约夹具验证跨端客户端，并保留 P0 能力开关兼容回归。"""
+from __future__ import annotations
+
 import argparse
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -34,7 +36,7 @@ def load_p1_bootstrap():
 EasyMusicProcess = load_p1_bootstrap()
 
 
-def output(*args):
+def output(*args: str) -> str:
     return subprocess.check_output(args, text=True, timeout=30).strip()
 
 
@@ -76,7 +78,13 @@ def android_client(serial: str, root: Path, src_dir: Path | None = None):
 
 
 @contextmanager
-def replay(body, status: int = 200, headers: dict[str, str] | None = None, raw_bytes: bytes | None = None):
+def replay(
+    body,
+    status: int = 200,
+    headers: dict[str, str] | None = None,
+    raw_bytes: bytes | None = None,
+    expect_multipart: bool = False,
+):
     extra_headers = headers if headers is not None else {
         "X-Request-Id": "server-id",
         "Cache-Control": "no-store",
@@ -84,19 +92,22 @@ def replay(body, status: int = 200, headers: dict[str, str] | None = None, raw_b
     }
 
     class Handler(BaseHTTPRequestHandler):
-        def _send(self, send_body: bool = True):
-            self.send_response(status)
+        def _send(self, send_body: bool = True, override_status: int | None = None, override_body=None):
+            code = override_status if override_status is not None else status
+            self.send_response(code)
             for k, v in extra_headers.items():
                 self.send_header(k, v)
             payload = b""
-            if raw_bytes is not None:
+            if override_body is not None:
+                payload = json.dumps(override_body).encode("utf-8")
+            elif raw_bytes is not None:
                 payload = raw_bytes
             elif body is not None:
                 payload = json.dumps(body).encode("utf-8")
-            if status != 204 and send_body:
+            if code != 204 and send_body:
                 self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
-            if status != 204 and send_body and payload:
+            if code != 204 and send_body and payload:
                 self.wfile.write(payload)
 
         def do_GET(self):
@@ -107,8 +118,21 @@ def replay(body, status: int = 200, headers: dict[str, str] | None = None, raw_b
 
         def do_POST(self):
             length = int(self.headers.get("Content-Length", "0") or "0")
-            if length > 0:
-                self.rfile.read(length)
+            req_body = self.rfile.read(length) if length > 0 else b""
+            if expect_multipart:
+                ct = self.headers.get("Content-Type", "")
+                if not ct.startswith("multipart/form-data") or b"batchId" not in req_body or b"files" not in req_body:
+                    self._send(
+                        True,
+                        override_status=400,
+                        override_body={
+                            "status": 400,
+                            "code": "invalid_multipart",
+                            "detail": "缺少合法的 multipart/form-data 请求体",
+                            "requestId": "server-id",
+                        },
+                    )
+                    return
             self._send(True)
 
         def do_DELETE(self):
@@ -127,34 +151,61 @@ def replay(body, status: int = 200, headers: dict[str, str] | None = None, raw_b
             thread.join()
 
 
-def verify_formal_service(root: Path, android=None):
-    def expect(port: int, path: str, expected: str, method: str = "GET", rejected=None):
-        clients = {
-            "127.0.0.1": [
-                "node",
-                "--input-type=module",
-                "-e",
-                'import { sample } from "./admin/contract/sample.ts"; '
-                'console.log(await sample(process.argv[1], process.argv[2]))',
-            ]
-        }
-        if android:
-            clients["10.0.2.2"] = android
-        for host, command in clients.items():
+class ClientRunner:
+    """统一驱动 Node.js（127.0.0.1）与可选 Android 模拟器（10.0.2.2）客户端。"""
+
+    def __init__(self, tag: str, node_cmd: list[str], android_cmd: list[str] | None = None):
+        self.tag = tag
+        self.clients: dict[str, list[str]] = {"127.0.0.1": node_cmd}
+        if android_cmd:
+            self.clients["10.0.2.2"] = android_cmd
+
+    def _build_cmd(self, host: str, base_cmd: list[str], raw_args: list[str]) -> list[str]:
+        encoded = [shlex.quote(a) for a in raw_args] if host == "10.0.2.2" else raw_args
+        return [*base_cmd, *encoded]
+
+    def expect_ok(self, port: int, path: str, expected: str, *, prefix_args: list[str] | None = None, suffix_args: list[str] | None = None) -> None:
+        for host, base_cmd in self.clients.items():
             url = f"http://{host}:{port}{path}"
-            call_args = [shlex.quote(a) for a in (url, method)] if host == "10.0.2.2" else [url, method]
-            full_cmd = [*command, *call_args]
-            if rejected:
-                result = subprocess.run(full_cmd, text=True, capture_output=True, timeout=30)
-                marker = rejected[1] if host == "10.0.2.2" else rejected[0]
-                if not result.returncode or result.stdout.strip() or marker not in result.stderr:
-                    raise AssertionError((host, expected, result.returncode, result.stdout, result.stderr))
-                print("formal", host, "已拒绝", expected, flush=True)
-                continue
-            actual = output(*full_cmd)
+            raw_args = [*(prefix_args or []), url, *(suffix_args or [])]
+            actual = output(*self._build_cmd(host, base_cmd, raw_args))
             if actual != expected:
-                raise AssertionError((host, path, actual, expected))
-            print("formal", host, path, actual, flush=True)
+                raise AssertionError((self.tag, host, path, actual, expected))
+            print(self.tag, host, path, actual, flush=True)
+
+    def expect_rejected(
+        self,
+        port: int,
+        path: str,
+        label: str,
+        ts_marker: str,
+        kt_marker: str,
+        *,
+        prefix_args: list[str] | None = None,
+        suffix_args: list[str] | None = None,
+    ) -> None:
+        for host, base_cmd in self.clients.items():
+            url = f"http://{host}:{port}{path}"
+            raw_args = [*(prefix_args or []), url, *(suffix_args or [])]
+            result = subprocess.run(self._build_cmd(host, base_cmd, raw_args), text=True, capture_output=True, timeout=30)
+            marker = kt_marker if host == "10.0.2.2" else ts_marker
+            if not result.returncode or result.stdout.strip() or marker not in result.stderr:
+                raise AssertionError((self.tag, host, label, result.returncode, result.stdout, result.stderr))
+            print(self.tag, host, "已拒绝", label, flush=True)
+
+
+def verify_formal_service(root: Path, android: list[str] | None = None) -> None:
+    runner = ClientRunner(
+        "formal",
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            'import { sample } from "./admin/contract/sample.ts"; '
+            'console.log(await sample(process.argv[1], process.argv[2]))',
+        ],
+        android,
+    )
 
     data = root / "formal-data"
     data.mkdir()
@@ -164,22 +215,27 @@ def verify_formal_service(root: Path, android=None):
         "EASYMUSIC_PORT": "0",
     }
     with EasyMusicProcess(env) as server:
-        expect(server.port, "/v1/health", "ready=true")
-        expect(server.port, "/v1/info", "v1 0.1.0-dev false false false")
+        runner.expect_ok(server.port, "/v1/health", "ready=true", suffix_args=["GET"])
+        runner.expect_ok(server.port, "/v1/info", "v1 0.1.0-dev false false false", suffix_args=["GET"])
 
         # 真实服务的 404 与 405 错误契约核对
-        expect(server.port, "/v1/not-registered", "404 not_found")
-        expect(server.port, "/v1/info", "405 method_not_allowed", method="POST")
+        runner.expect_ok(server.port, "/v1/not-registered", "404 not_found", suffix_args=["GET"])
+        runner.expect_ok(server.port, "/v1/info", "405 method_not_allowed", suffix_args=["POST"])
+
+        # 缺失可选能力字段时按关闭处理
+        info = http_json(server.port, "/v1/info", 200)
+        minimal_info = {"apiVersion": info["apiVersion"], "version": info["version"], "audio": info["audio"]}
+        with replay(minimal_info) as port:
+            runner.expect_ok(port, "/v1/info", "v1 0.1.0-dev false false false", suffix_args=["GET"])
 
         # 旧读者忽略新增未知可选字段（标量、嵌套对象、数组）
-        info = http_json(server.port, "/v1/info", 200)
         with replay({**info, "futureFlag": True, "futureObj": {"nested": [1, 2]}}) as port:
-            expect(port, "/v1/info", "v1 0.1.0-dev false false false")
+            runner.expect_ok(port, "/v1/info", "v1 0.1.0-dev false false false", suffix_args=["GET"])
 
         # 缺失必填字段、错误类型、非法可选字段、非对象根节点
         missing = info.copy()
         del missing["audio"]
-        for label, body, reason in [
+        for label, body, kt_err in [
             ("缺少必填字段", missing, "JSONException"),
             ("必填类型错误", {**info, "audio": 1}, "ClassCastException"),
             ("非法可选字段", {**info, "transcode": None}, "ClassCastException"),
@@ -187,12 +243,12 @@ def verify_formal_service(root: Path, android=None):
             ("非法数组根节点", ["not-object"], "JSONException"),
         ]:
             with replay(body) as port:
-                expect(port, "/v1/info", label, rejected=("契约不匹配", reason))
+                runner.expect_rejected(port, "/v1/info", label, "契约不匹配", kt_err, suffix_args=["GET"])
 
         # 正式服务数据目录失联 -> 503 -> 恢复 -> 200
         offline = data.rename(root / "formal-offline")
-        expect(server.port, "/v1/health", "503 not_ready ready=false")
-        expect(server.port, "/v1/info", "503 not_ready")
+        runner.expect_ok(server.port, "/v1/health", "503 not_ready ready=false", suffix_args=["GET"])
+        runner.expect_ok(server.port, "/v1/info", "503 not_ready", suffix_args=["GET"])
         problem = http_json(server.port, "/v1/info", 503)
 
         # 带字段级 errors 的合法 Problem 被接受，非法 FieldError 项被拒绝
@@ -206,7 +262,7 @@ def verify_formal_service(root: Path, android=None):
             },
             status=400,
         ) as port:
-            expect(port, "/v1/info", "400 invalid_argument errors=1")
+            runner.expect_ok(port, "/v1/info", "400 invalid_argument errors=1", suffix_args=["GET"])
 
         with replay(
             {
@@ -218,32 +274,25 @@ def verify_formal_service(root: Path, android=None):
             },
             status=400,
         ) as port:
-            expect(port, "/v1/info", "字段错误缺少必填属性", rejected=("契约不匹配", "JSONException"))
+            runner.expect_rejected(port, "/v1/info", "字段错误缺少必填属性", "契约不匹配", "JSONException", suffix_args=["GET"])
 
-        # 错误状态码、追踪号、响应头不一致负例
-        with replay({**problem, "requestId": "different-id"}, status=503) as port:
-            expect(port, "/v1/info", "追踪号不一致", rejected=("错误响应不一致", "IllegalStateException"))
-        with replay({**problem, "requestId": "server-id", "status": 500}, status=503) as port:
-            expect(port, "/v1/info", "状态码不一致", rejected=("错误响应不一致", "IllegalStateException"))
-        with replay(
-            {**problem, "requestId": "server-id"},
-            status=503,
-            headers={"Cache-Control": "no-store", "Content-Type": "application/json"},
-        ) as port:
-            expect(port, "/v1/info", "缺少追踪响应头", rejected=("错误响应不一致", "IllegalStateException"))
-        with replay(
-            {**problem, "requestId": "server-id"},
-            status=503,
-            headers={"X-Request-Id": "server-id", "Content-Type": "application/json"},
-        ) as port:
-            expect(port, "/v1/info", "缺少防缓存响应头", rejected=("错误响应不一致", "IllegalStateException"))
+        # 错误状态码、空业务码、追踪号、响应头不一致负例
+        for label, body, headers in [
+            ("追踪号不一致", {**problem, "requestId": "different-id"}, None),
+            ("状态码不一致", {**problem, "requestId": "server-id", "status": 500}, None),
+            ("空业务错误码", {**problem, "requestId": "server-id", "code": ""}, None),
+            ("缺少追踪响应头", {**problem, "requestId": "server-id"}, {"Cache-Control": "no-store", "Content-Type": "application/json"}),
+            ("缺少防缓存响应头", {**problem, "requestId": "server-id"}, {"X-Request-Id": "server-id", "Content-Type": "application/json"}),
+        ]:
+            with replay(body, status=503, headers=headers) as port:
+                runner.expect_rejected(port, "/v1/info", label, "错误响应不一致", "IllegalStateException", suffix_args=["GET"])
 
         offline.rename(data)
-        expect(server.port, "/v1/health", "ready=true")
-        expect(server.port, "/v1/info", "v1 0.1.0-dev false false false")
+        runner.expect_ok(server.port, "/v1/health", "ready=true", suffix_args=["GET"])
+        runner.expect_ok(server.port, "/v1/info", "v1 0.1.0-dev false false false", suffix_args=["GET"])
 
 
-def verify_complex_fixture(root: Path, android_serial: str | None = None):
+def verify_complex_fixture(root: Path, android_serial: str | None = None) -> None:
     fixture_out = root / "fixture-gen"
     fixture_out.mkdir()
     targets = "ts,kt" if android_serial else "ts"
@@ -279,35 +328,17 @@ def verify_complex_fixture(root: Path, android_serial: str | None = None):
 
     with maybe_android() as android_cmd:
         sample_ts = (fixture_out / "sample.ts").resolve().as_uri()
-
-        def expect(port: int, mode: str, path: str, expected: str, option: str = "", rejected=None):
-            clients = {
-                "127.0.0.1": [
-                    "node",
-                    "--input-type=module",
-                    "-e",
-                    f'import {{ runFixture }} from "{sample_ts}"; '
-                    'console.log(await runFixture(process.argv[1], process.argv[2], process.argv[3] ?? ""))',
-                ]
-            }
-            if android_cmd:
-                clients["10.0.2.2"] = android_cmd
-            for host, command in clients.items():
-                url = f"http://{host}:{port}{path}"
-                raw_args = [mode, url, *([option] if option else [])]
-                call_args = [shlex.quote(a) for a in raw_args] if host == "10.0.2.2" else raw_args
-                full_cmd = [*command, *call_args]
-                if rejected:
-                    result = subprocess.run(full_cmd, text=True, capture_output=True, timeout=30)
-                    marker = rejected[1] if host == "10.0.2.2" else rejected[0]
-                    if not result.returncode or result.stdout.strip() or marker not in result.stderr:
-                        raise AssertionError((host, mode, expected, result.returncode, result.stdout, result.stderr))
-                    print("fixture", host, mode, "已拒绝", expected, flush=True)
-                    continue
-                actual = output(*full_cmd)
-                if actual != expected:
-                    raise AssertionError((host, mode, actual, expected))
-                print("fixture", host, mode, actual, flush=True)
+        runner = ClientRunner(
+            "fixture",
+            [
+                "node",
+                "--input-type=module",
+                "-e",
+                f'import {{ runFixture }} from "{sample_ts}"; '
+                'console.log(await runFixture(process.argv[1], process.argv[2], process.argv[3] ?? ""))',
+            ],
+            android_cmd,
+        )
 
         # 1. 游标分页、嵌套对象、二维嵌套数组、ISO UTC 时间、旧读者忽略未知可选字段
         page1 = {
@@ -332,11 +363,11 @@ def verify_complex_fixture(root: Path, android_serial: str | None = None):
             "futurePageExt": {"v": 1},
         }
         with replay(page1) as port:
-            expect(
+            runner.expect_ok(
                 port,
-                "tracks",
                 "/v1/fixture/tracks?limit=20",
                 "count=1 first=trk_001 album=alb_001:2 tags=民谣+夜色/国语 next=cur_page2",
+                prefix_args=["tracks"],
             )
 
         page2 = {
@@ -355,30 +386,26 @@ def verify_complex_fixture(root: Path, android_serial: str | None = None):
             "hasMore": False,
         }
         with replay(page2) as port:
-            expect(
+            runner.expect_ok(
                 port,
-                "tracks",
                 "/v1/fixture/tracks?cursor=cur_page2&limit=20",
                 "count=1 first=trk_002 album=none tags=器乐 next=end",
+                prefix_args=["tracks"],
             )
 
-        # 夹具负例：非法枚举、非法二维嵌套数组元素、非 UTC 时间
-        bad_enum = json.loads(json.dumps(page1))
-        bad_enum["items"][0]["status"] = "deleted"
-        with replay(bad_enum) as port:
-            expect(port, "tracks", "/v1/fixture/tracks", "非法枚举", rejected=("契约不匹配", "IllegalArgumentException"))
+        # 夹具负例：非法枚举、非法二维嵌套数组元素、非 UTC 时间、非法日历日期
+        for label, mutate, kt_err in [
+            ("非法枚举", lambda p: p["items"][0].__setitem__("status", "deleted"), "IllegalArgumentException"),
+            ("二维数组元素类型错误", lambda p: p["items"][0].__setitem__("tagGroups", [["民谣", 42]]), "ClassCastException"),
+            ("非UTC时间格式", lambda p: p["items"][0].__setitem__("updatedAt", "2026-12-18 12:00:00+08:00"), "IllegalArgumentException"),
+            ("非法日历日期", lambda p: p["items"][0].__setitem__("updatedAt", "2026-02-30T00:00:00Z"), "IllegalArgumentException"),
+        ]:
+            mutated = json.loads(json.dumps(page1))
+            mutate(mutated)
+            with replay(mutated) as port:
+                runner.expect_rejected(port, "/v1/fixture/tracks", label, "契约不匹配", kt_err, prefix_args=["tracks"])
 
-        bad_nested = json.loads(json.dumps(page1))
-        bad_nested["items"][0]["tagGroups"] = [["民谣", 42]]
-        with replay(bad_nested) as port:
-            expect(port, "tracks", "/v1/fixture/tracks", "二维数组元素类型错误", rejected=("契约不匹配", "ClassCastException"))
-
-        bad_time = json.loads(json.dumps(page1))
-        bad_time["items"][0]["updatedAt"] = "2026-12-18 12:00:00+08:00"
-        with replay(bad_time) as port:
-            expect(port, "tracks", "/v1/fixture/tracks", "非UTC时间格式", rejected=("契约不匹配", "IllegalArgumentException"))
-
-        # 2. 逐项批量上传反馈（混合成功与单项 Problem）
+        # 2. 逐项批量上传反馈（验证真实 multipart/form-data 请求与混合单项 Problem）
         upload_resp = {
             "batchId": "bat_01",
             "items": [
@@ -397,12 +424,17 @@ def verify_complex_fixture(root: Path, android_serial: str | None = None):
                 },
             ],
         }
-        with replay(upload_resp) as port:
-            expect(port, "upload", "/v1/fixture/uploads", "bat_01 i1:accepted,i2:deduplicated,i3:failed:invalid_audio")
+        with replay(upload_resp, expect_multipart=True) as port:
+            runner.expect_ok(
+                port,
+                "/v1/fixture/uploads",
+                "bat_01 i1:accepted,i2:deduplicated,i3:failed:invalid_audio",
+                prefix_args=["upload"],
+            )
 
         # 3. 整批原子事件提交（200 成功、409 冲突与追踪号不一致负例）
         with replay({"accepted": 2, "deduplicated": 1}) as port:
-            expect(port, "events", "/v1/fixture/events", "accepted=2 deduplicated=1")
+            runner.expect_ok(port, "/v1/fixture/events", "accepted=2 deduplicated=1", prefix_args=["events"])
 
         conflict_body = {
             "status": 409,
@@ -412,10 +444,17 @@ def verify_complex_fixture(root: Path, android_serial: str | None = None):
             "errors": [{"field": "events[0].eventId", "code": "conflict", "detail": "请重新拉取确认"}],
         }
         with replay(conflict_body, status=409) as port:
-            expect(port, "events", "/v1/fixture/events", "409 event_conflict errors=1")
+            runner.expect_ok(port, "/v1/fixture/events", "409 event_conflict errors=1", prefix_args=["events"])
 
         with replay({**conflict_body, "requestId": "mismatch"}, status=409) as port:
-            expect(port, "events", "/v1/fixture/events", "冲突响应追踪号不一致", rejected=("错误响应不一致", "IllegalStateException"))
+            runner.expect_rejected(
+                port,
+                "/v1/fixture/events",
+                "冲突响应追踪号不一致",
+                "错误响应不一致",
+                "IllegalStateException",
+                prefix_args=["events"],
+            )
 
         # 4. 二进制音频响应与 HEAD/206/416/204 响应头
         audio_bytes = b"\x00\x01\x02\x03\x04\x05\x06\x07"
@@ -428,17 +467,28 @@ def verify_complex_fixture(root: Path, android_serial: str | None = None):
             "X-Quality": "128",
         }
         with replay(None, status=200, headers=audio_headers, raw_bytes=audio_bytes) as port:
-            expect(port, "audio", "/v1/fixture/audio/trk_001?quality=128", 'status=200 bytes=8 quality=128 etag="sha256-fixture"')
-            expect(port, "audio", "/v1/fixture/audio/trk_001?quality=128", 'status=200 bytes=0 quality=128 etag="sha256-fixture"', option="HEAD")
+            runner.expect_ok(
+                port,
+                "/v1/fixture/audio/trk_001?quality=128",
+                'status=200 bytes=8 quality=128 etag="sha256-fixture"',
+                prefix_args=["audio"],
+            )
+            runner.expect_ok(
+                port,
+                "/v1/fixture/audio/trk_001?quality=128",
+                'status=200 bytes=0 quality=128 etag="sha256-fixture"',
+                prefix_args=["audio"],
+                suffix_args=["HEAD"],
+            )
 
         partial_headers = {**audio_headers, "Content-Range": "bytes 0-3/8"}
         with replay(None, status=206, headers=partial_headers, raw_bytes=audio_bytes[:4]) as port:
-            expect(
+            runner.expect_ok(
                 port,
-                "audio",
                 "/v1/fixture/audio/trk_001?quality=128",
                 'status=206 bytes=4 quality=128 etag="sha256-fixture" range=bytes 0-3/8',
-                option="bytes=0-3",
+                prefix_args=["audio"],
+                suffix_args=["bytes=0-3"],
             )
 
         range_err_headers = {
@@ -452,54 +502,54 @@ def verify_complex_fixture(root: Path, android_serial: str | None = None):
             status=416,
             headers=range_err_headers,
         ) as port:
-            expect(port, "audio", "/v1/fixture/audio/trk_001", "416 invalid_range range=bytes */8", option="bytes=99-100")
+            runner.expect_ok(
+                port,
+                "/v1/fixture/audio/trk_001",
+                "416 invalid_range range=bytes */8",
+                prefix_args=["audio"],
+                suffix_args=["bytes=99-100"],
+            )
 
         with replay(None, status=204, headers={"X-Request-Id": "server-id", "Cache-Control": "no-store"}) as port:
-            expect(port, "cache", "/v1/fixture/cache", "status=204 bytes=0")
+            runner.expect_ok(port, "/v1/fixture/cache", "status=204 bytes=0", prefix_args=["cache"])
 
 
-def verify_p0_compat(root: Path, android=None):
+def verify_p0_compat(root: Path, android: list[str] | None = None) -> None:
     p0_bin = Path(os.environ.get("P0_BINARY", ROOT / "server/bin/p0"))
     if not p0_bin.is_file():
         return
     from service import Service
     from test_audio import sample as make_wav
 
-    def expect(port: int, expected: str):
-        clients = {
-            "127.0.0.1": [
-                "node",
-                "--input-type=module",
-                "-e",
-                'import { sample } from "./admin/contract/sample.ts"; '
-                'console.log(await sample(process.argv[1]))',
-            ]
-        }
-        if android:
-            clients["10.0.2.2"] = android
-        for host, command in clients.items():
-            actual = output(*command, f"http://{host}:{port}/v1/info")
-            if actual != expected:
-                raise AssertionError(("p0", host, actual, expected))
-            print("p0", host, actual, flush=True)
+    runner = ClientRunner(
+        "p0",
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            'import { sample } from "./admin/contract/sample.ts"; '
+            'console.log(await sample(process.argv[1]))',
+        ],
+        android,
+    )
 
     data = root / "p0-data"
     data.mkdir()
     make_wav(data / "original.wav")
     with Service(data, 0, "-sample") as server:
-        expect(server.port, "v1 p0 true false false")
+        runner.expect_ok(server.port, "/v1/info", "v1 p0 true false false")
         info = server.call("GET", "info")
     if shutil.which("ffmpeg") and shutil.which("ffprobe"):
         with Service(data, 0, "-sample", "-jobs", "1") as server:
-            expect(server.port, "v1 p0 true true false")
+            runner.expect_ok(server.port, "/v1/info", "v1 p0 true true false")
     else:
         print("未发现音频工具，P0 转码开启场景仅验证响应回放", flush=True)
         with replay({**info, "audio": True, "transcode": True}) as port:
-            expect(port, "v1 p0 true true false")
+            runner.expect_ok(port, "/v1/info", "v1 p0 true true false")
     store = root / "p0-store"
     store.mkdir()
     with Service(store, 0, "-store", "new", "-relay-port", "8090") as server:
-        expect(server.port, "v1 p0 false false true")
+        runner.expect_ok(server.port, "/v1/info", "v1 p0 false false true")
 
 
 if __name__ == "__main__":

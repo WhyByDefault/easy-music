@@ -3,6 +3,7 @@ import {
   readHealthStatus,
   readProblem,
   readServiceInfo,
+  type FieldError,
 } from "./wire.ts"
 
 function assertStandardHeaders(headers: Headers): string {
@@ -14,6 +15,22 @@ function assertStandardHeaders(headers: Headers): string {
     throw Error("错误响应不一致: Cache-Control 非 no-store")
   }
   return requestId
+}
+
+function assertProblemConsistent(
+  problem: { status: number; code: string; detail: string; requestId: string; errors?: FieldError[] },
+  httpStatus: number,
+  requestId: string,
+): void {
+  if (
+    problem.status !== httpStatus ||
+    !problem.code ||
+    !problem.detail ||
+    !problem.requestId ||
+    problem.requestId !== requestId
+  ) {
+    throw Error("错误响应不一致")
+  }
 }
 
 // 核对正式服务说明、就绪状态与统一错误响应，缺失的可选能力按关闭处理。
@@ -33,15 +50,10 @@ export async function sample(url: string, method = "GET"): Promise<string> {
       return `ready=${health.ready}`
     }
     const problem = readHealthProblem(body)
-    if (
-      problem.ready !== false ||
-      problem.status !== response.status ||
-      !problem.detail ||
-      !problem.requestId ||
-      problem.requestId !== requestId
-    ) {
+    if (problem.ready !== false) {
       throw Error("错误响应不一致")
     }
+    assertProblemConsistent(problem, response.status, requestId)
     return `${problem.status} ${problem.code} ready=${problem.ready}`
   }
 
@@ -57,14 +69,7 @@ export async function sample(url: string, method = "GET"): Promise<string> {
   }
 
   const problem = readProblem(body)
-  if (
-    problem.status !== response.status ||
-    !problem.detail ||
-    !problem.requestId ||
-    problem.requestId !== requestId
-  ) {
-    throw Error("错误响应不一致")
-  }
+  assertProblemConsistent(problem, response.status, requestId)
   if (response.status === 405 && !response.headers.get("Allow")) {
     throw Error("错误响应不一致: 405 缺少 Allow")
   }

@@ -64,7 +64,7 @@ export interface Problem {
 export function isProblem(value: unknown): value is Problem {
   if (!isRecord(value)) return false
   const o = value
-  return (typeof o.status === "number" && Number.isInteger(o.status)) &&
+  return (typeof o.status === "number" && Number.isInteger(o.status) && o.status >= -2147483648 && o.status <= 2147483647) &&
     typeof o.code === "string" &&
     typeof o.detail === "string" &&
     typeof o.requestId === "string" &&
@@ -87,7 +87,7 @@ export function isHealthProblem(value: unknown): value is HealthProblem {
   if (!isRecord(value)) return false
   const o = value
   return typeof o.ready === "boolean" &&
-    (typeof o.status === "number" && Number.isInteger(o.status)) &&
+    (typeof o.status === "number" && Number.isInteger(o.status) && o.status >= -2147483648 && o.status <= 2147483647) &&
     typeof o.code === "string" &&
     typeof o.detail === "string" &&
     typeof o.requestId === "string" &&
