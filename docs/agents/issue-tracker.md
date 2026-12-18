@@ -8,7 +8,7 @@
 
 ## 读写与依赖
 
-- 开工前用 `gh issue view <编号> --json title,body,labels,comments,blockedBy` 回读任务。补齐截断的依赖，全部前置关闭后才可开始。分诊见[标签表](triage-labels.md)。
+- 用 `gh issue view <编号> --json title,body,labels,comments` 读取任务。分诊见[标签表](triage-labels.md)。
 - 建票前用 `gh issue list --state all` 查重。按前置顺序发布到阶段同名里程碑，正文链接对应版本的规格。按需用 `--parent` 关联父票。
 - 创建时用 `--blocked-by <前置编号>`，已有票用 `gh issue edit <编号> --add-blocked-by <前置编号>`，关联后回读。仅原生依赖不可用时在正文列出阻塞编号。
 
@@ -18,14 +18,16 @@
 
 ## 单票与批量
 
-- **单票**只查指定票及其前置，未指定编号时自动选一次。受阻时保留进度并说明原因。完成后停止，不查询或启动下一张。
-- **批量**仅在用户明确要求时启用。每完成一张且仍有名额时重新选票。遇到需额外授权的票，记录原因并继续可独立执行的已授权任务。
+由所用 Skill 根据任务依赖安排执行顺序和并行方式。
+
+- **单票**处理指定票，未指定编号时自动选一次。受阻时保留进度并说明原因。完成后停止，不查询或启动下一张。
+- **批量**仅在用户明确要求时启用，遵守指定范围和数量。遇到需额外授权的票，记录原因并继续可独立执行的已授权任务。
 
 ## 自动选票
 
 1. 读取[路线图](../product/roadmap.md)的「当前活跃阶段」，匹配同名里程碑。阶段不明确、里程碑缺失或关闭时停止并说明原因。
-2. 用 `gh issue list --milestone "<阶段编号>" --state open --limit 100 --json number,labels,blockedBy` 查询。核对开放票总数与原生前置数量，补齐截断结果。
-3. 在带 `ready-for-agent` 且无开放前置的票中选 GitHub Issue 编号最小的一张。无候选时停止，不跨阶段。
+2. 用 `gh issue list --milestone "<阶段编号>" --state open --label ready-for-agent --limit 100 --json number` 查询候选票，补齐截断结果。无候选时停止，不跨阶段。
+3. 单票默认选 GitHub Issue 编号最小的一张。批量由 Skill 在授权范围内调度。
 
 ## 执行、恢复与关票
 

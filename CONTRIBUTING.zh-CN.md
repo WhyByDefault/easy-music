@@ -2,7 +2,7 @@
 
 [English](CONTRIBUTING.md)
 
-欢迎评审规格、贡献实现和可复现的测试。按[路线图](docs/product/roadmap.md)找到阶段规格和任务索引，在 [GitHub Issues](https://github.com/yongchangsong/easy-music/issues) 核对任务状态与前置依赖。
+欢迎评审规格、贡献实现和可复现的测试。按[路线图](docs/product/roadmap.md)找到阶段规格和任务索引，在 [GitHub Issues](https://github.com/yongchangsong/easy-music/issues) 核对任务状态。
 
 1. 查阅[领域术语](GLOSSARY.md)和相关规格。修改行为前，先说明预期结果及至少一个失败场景。
 2. 从 `main` 开短分支，每个 PR 聚焦一项可独立验证的改动。跨端接口先更新契约，再改调用方。

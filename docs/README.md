@@ -1,6 +1,6 @@
 # EasyMusic 项目手册
 
-查[路线图](product/roadmap.md)了解当前阶段和交付目标，查 [GitHub Issues](https://github.com/yongchangsong/easy-music/issues) 确认任务进度和前置依赖。
+查[路线图](product/roadmap.md)了解当前阶段和交付目标，查 [GitHub Issues](https://github.com/yongchangsong/easy-music/issues) 确认任务进度。
 
 | 想解决的问题 | 先读 | 接下来 |
 | --- | --- | --- |
