@@ -90,6 +90,6 @@ curl -i http://127.0.0.1:8080/v1/info
 
 ## 扫描只读曲库
 
-设置 `EASYMUSIC_ALLOWED_SOURCE_ROOTS` 或 `allowedSourceRoots` 后，管理员可通过 [曲库 API](../api/openapi/README.md#正式曲库扫描) 登记来源。将挂载设置为只读，并在 `PATH` 提供支持可寻址文件描述符输入的 FFmpeg 与 ffprobe。使用固定的小文件作为可选挂载探针。扫描识别 FLAC、ALAC、MP3 和 AAC，读取同名小写 `.lrc`、`.png`、`.jpg`、`.jpeg` 配套文件。来源失联或空挂载时保留既有副本，请核实挂载后重试。
+设置 `EASYMUSIC_ALLOWED_SOURCE_ROOTS` 或 `allowedSourceRoots` 后，管理员可通过 [曲库 API](../api/openapi/README.md#正式曲库扫描) 登记来源。将挂载设置为只读，并在 `PATH` 提供支持可寻址文件描述符输入的 FFmpeg 与 ffprobe。使用固定的小文件作为可选挂载探针。扫描识别 FLAC、ALAC、MP3 和 AAC，读取同名 `.lrc`、`.png`、`.jpg`、`.jpeg` 配套文件。来源失联或空挂载时保留既有副本，请核实挂载后重试。
 
 正式库 v3 增加来源、扫描任务、曲目、副本及封面表。升级前核对快照目录及剩余空间。回滚需停服并用升级前 v2 快照配对上一版程序，升级后的写入需另行保全。现有实例升级须先人工审核。

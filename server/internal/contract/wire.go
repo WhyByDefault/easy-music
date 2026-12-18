@@ -246,3 +246,8 @@ type CatalogLyrics struct {
 	Source string             `json:"source"`
 	Lines  []CatalogLyricLine `json:"lines,omitempty"`
 }
+
+type CatalogFindingPage struct {
+	Items      []CatalogScanFinding `json:"items"`
+	NextCursor *string              `json:"nextCursor,omitempty"`
+}

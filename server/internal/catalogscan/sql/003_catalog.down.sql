@@ -1,3 +1,4 @@
+DROP TABLE catalog_scan_findings;
 DROP TABLE catalog_scan_covers;
 DROP TABLE catalog_scan_files;
 DROP TABLE catalog_copies;

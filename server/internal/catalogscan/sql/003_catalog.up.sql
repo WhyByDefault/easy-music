@@ -53,6 +53,7 @@ CREATE TABLE catalog_scan_files (
     track_id TEXT NOT NULL,
     embedded TEXT NOT NULL,
     metadata TEXT NOT NULL,
+    parsed INTEGER NOT NULL CHECK (parsed IN (0,1)),
     PRIMARY KEY (scan_id, path)
 ) STRICT;
 CREATE INDEX catalog_scan_track ON catalog_scan_files(scan_id, track_id);
@@ -64,3 +65,11 @@ CREATE TABLE catalog_scan_covers (
     content BLOB NOT NULL,
     PRIMARY KEY (scan_id, id)
 ) STRICT;
+
+CREATE TABLE catalog_scan_findings (
+    seq INTEGER PRIMARY KEY,
+    scan_id TEXT NOT NULL REFERENCES catalog_scans(id),
+    code TEXT NOT NULL,
+    file_key TEXT NOT NULL
+) STRICT;
+CREATE INDEX catalog_finding_scan ON catalog_scan_findings(scan_id, seq);

@@ -19,6 +19,7 @@ import (
 
 var (
 	scanToken      = regexp.MustCompile(`^[A-Z2-7]{26}$`)
+	findingCursor  = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 	mediaToken     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	errScanRequest = errors.New("扫描请求无效")
 )
@@ -30,6 +31,7 @@ func (c *Scanner) Register(mux *http.ServeMux, admin func(bool, http.HandlerFunc
 	mux.HandleFunc("GET /v1/admin/catalog/sources", admin(false, serveCatalog(200, c.listSources)))
 	mux.HandleFunc("POST /v1/admin/catalog/sources/{sourceId}/scans", admin(true, serveCatalog(202, c.postScan)))
 	mux.HandleFunc("GET /v1/admin/catalog/scans/{scanId}", admin(false, serveCatalog(200, c.getScan)))
+	mux.HandleFunc("GET /v1/admin/catalog/scans/{scanId}/findings", admin(false, serveCatalog(200, c.listScanFindings)))
 	mux.HandleFunc("POST /v1/admin/catalog/scans/{scanId}/cancel", admin(true, serveCatalog(202, c.postCancel)))
 	mux.HandleFunc("GET /v1/admin/catalog/tracks", admin(false, serveCatalog(200, c.listCatalogTracks)))
 	mux.HandleFunc("GET /v1/admin/catalog/tracks/{trackId}/copies", admin(false, serveCatalog(200, c.listCatalogCopies)))
@@ -91,11 +93,21 @@ func catalogBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 }
 
 func (c *Scanner) postSource(w http.ResponseWriter, r *http.Request) (any, error) {
-	var body contract.CreateCatalogSourceRequest
+	var body struct {
+		Path  string          `json:"path"`
+		Probe json.RawMessage `json:"probe"`
+	}
 	if !catalogBody(w, r, &body) {
 		return nil, errScanRequest
 	}
-	return c.createSource(r.Context(), body)
+	var probe *string
+	if len(body.Probe) > 0 {
+		if err := json.Unmarshal(body.Probe, &probe); err != nil || probe == nil {
+			return nil, errScanRequest
+		}
+	}
+	job, err := c.createSource(r.Context(), body.Path, probe)
+	return scanResponse(job), err
 }
 
 func (c *Scanner) postScan(w http.ResponseWriter, r *http.Request) (any, error) {
@@ -104,7 +116,8 @@ func (c *Scanner) postScan(w http.ResponseWriter, r *http.Request) (any, error) 
 	if !scanToken.MatchString(id) || !catalogBody(w, r, &body) || (body.Mode != "full" && body.Mode != "incremental") {
 		return nil, errScanRequest
 	}
-	return c.queue(r.Context(), id, body.Mode)
+	job, err := c.queue(r.Context(), id, body.Mode)
+	return scanResponse(job), err
 }
 
 func emptyCatalogRequest(r *http.Request) bool {
@@ -120,7 +133,8 @@ func (c *Scanner) postCancel(_ http.ResponseWriter, r *http.Request) (any, error
 	if !scanToken.MatchString(id) || !emptyCatalogRequest(r) {
 		return nil, errScanRequest
 	}
-	return c.cancel(r.Context(), id)
+	job, err := c.cancel(r.Context(), id)
+	return scanResponse(job), err
 }
 
 func (c *Scanner) getScan(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -128,13 +142,13 @@ func (c *Scanner) getScan(_ http.ResponseWriter, r *http.Request) (any, error) {
 	if !scanToken.MatchString(id) || r.URL.RawQuery != "" {
 		return nil, errScanRequest
 	}
-	var job contract.CatalogScan
+	var job scanJob
 	err := c.store.ReadTx(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		job, err = readScan(ctx, tx, id)
 		return err
 	})
-	return job, err
+	return scanResponse(job), err
 }
 
 func catalogPage(r *http.Request, token *regexp.Regexp) (string, int, error) {
@@ -165,28 +179,12 @@ func (c *Scanner) listSources(_ http.ResponseWriter, r *http.Request) (any, erro
 	if err != nil {
 		return nil, err
 	}
+	result, err := c.sources(r.Context(), cursor, int64(size))
 	page := contract.CatalogSourcePage{Items: []contract.CatalogSource{}}
-	err = c.store.ReadTx(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT id,(SELECT id FROM catalog_scans
- WHERE source_id=catalog_sources.id ORDER BY seq DESC LIMIT 1)
- FROM catalog_sources WHERE id>? ORDER BY id LIMIT ?`, cursor, size+1)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var item contract.CatalogSource
-			if err := rows.Scan(&item.ID, &item.LatestScanID); err != nil {
-				return err
-			}
-			if len(page.Items) == size {
-				page.NextCursor = &page.Items[size-1].ID
-				break
-			}
-			page.Items = append(page.Items, item)
-		}
-		return rows.Err()
-	})
+	for _, src := range result.items {
+		page.Items = append(page.Items, contract.CatalogSource{ID: src.id, LatestScanID: &src.latest})
+	}
+	page.NextCursor = result.next
 	return page, err
 }
 
@@ -195,43 +193,13 @@ func (c *Scanner) listCatalogTracks(_ http.ResponseWriter, r *http.Request) (any
 	if err != nil {
 		return nil, err
 	}
-	page := contract.CatalogTrackPage{Items: []contract.CatalogTrack{}}
-	err = c.store.ReadTx(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		// 每个字段单独选择来源。相同优先级使用稳定的来源与文件顺序。
-		rows, err := tx.QueryContext(ctx, `WITH picked AS (
- SELECT id FROM catalog_tracks WHERE id>? AND EXISTS(
- SELECT 1 FROM catalog_copies WHERE track_id=id) ORDER BY id LIMIT ?
- ), fields AS (
- SELECT track_id,key,value, row_number() OVER(PARTITION BY track_id,key
- ORDER BY CASE json_extract(value,'$.source') WHEN 'sidecar' THEN 0 WHEN 'embedded' THEN 1 ELSE 2 END,
- catalog_copies.source_id,catalog_copies.path) AS priority
- FROM picked JOIN catalog_copies ON track_id=picked.id, json_each(metadata)
- ), metadata AS (
- SELECT track_id,json_group_object(key,json(value)) AS fields FROM fields WHERE priority=1 GROUP BY track_id
- )
- SELECT id,(SELECT count(*) FROM catalog_copies WHERE track_id=id),fields
- FROM picked JOIN metadata ON track_id=id ORDER BY id`, cursor, size+1)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var item contract.CatalogTrack
-			var metadata []byte
-			if err := rows.Scan(&item.ID, &item.Copies, &metadata); err != nil {
-				return err
-			}
-			if len(page.Items) == size {
-				page.NextCursor = &page.Items[size-1].ID
-				break
-			}
-			if err := json.Unmarshal(metadata, &item.Metadata); err != nil {
-				return err
-			}
-			page.Items = append(page.Items, item)
-		}
-		return rows.Err()
-	})
+	result, err := c.tracks(r.Context(), cursor, size)
+	page := contract.CatalogTrackPage{Items: []contract.CatalogTrack{}, NextCursor: result.next}
+	for _, track := range result.items {
+		page.Items = append(page.Items, contract.CatalogTrack{
+			ID: track.id, Copies: track.copies, Metadata: metadataResponse(track.metadata),
+		})
+	}
 	return page, err
 }
 
@@ -241,35 +209,34 @@ func (c *Scanner) listCatalogCopies(_ http.ResponseWriter, r *http.Request) (any
 	if err != nil || !mediaToken.MatchString(track) {
 		return nil, errScanRequest
 	}
-	page := contract.CatalogCopyPage{Items: []contract.CatalogCopy{}}
-	err = c.store.ReadTx(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		var exists int
-		if err := tx.QueryRowContext(ctx, "SELECT 1 FROM catalog_tracks WHERE id=?", track).Scan(&exists); err != nil {
-			return err
-		}
-		rows, err := tx.QueryContext(ctx, `SELECT source_id,file_key,metadata FROM catalog_copies
- WHERE track_id=? AND file_key>? ORDER BY file_key LIMIT ?`, track, cursor, size+1)
+	result, err := c.copies(r.Context(), track, cursor, int64(size))
+	page := contract.CatalogCopyPage{Items: []contract.CatalogCopy{}, NextCursor: result.next}
+	for _, copy := range result.items {
+		page.Items = append(page.Items, contract.CatalogCopy{
+			SourceID: copy.source, FileKey: copy.key, Metadata: metadataResponse(copy.metadata),
+		})
+	}
+	return page, err
+}
+
+func (c *Scanner) listScanFindings(_ http.ResponseWriter, r *http.Request) (any, error) {
+	id := r.PathValue("scanId")
+	cursor, size, err := catalogPage(r, findingCursor)
+	if err != nil || !scanToken.MatchString(id) {
+		return nil, errScanRequest
+	}
+	var offset int64
+	if cursor != "" {
+		offset, err = strconv.ParseInt(cursor, 10, 64)
 		if err != nil {
-			return err
+			return nil, errScanRequest
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var item contract.CatalogCopy
-			var metadata []byte
-			if err := rows.Scan(&item.SourceID, &item.FileKey, &metadata); err != nil {
-				return err
-			}
-			if len(page.Items) == size {
-				page.NextCursor = &page.Items[size-1].FileKey
-				break
-			}
-			if err := json.Unmarshal(metadata, &item.Metadata); err != nil {
-				return err
-			}
-			page.Items = append(page.Items, item)
-		}
-		return rows.Err()
-	})
+	}
+	result, err := c.findings(r.Context(), id, offset, int64(size))
+	page := contract.CatalogFindingPage{Items: []contract.CatalogScanFinding{}, NextCursor: result.next}
+	for _, finding := range result.items {
+		page.Items = append(page.Items, contract.CatalogScanFinding(finding))
+	}
 	return page, err
 }
 
@@ -278,10 +245,38 @@ func (c *Scanner) getCover(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if !mediaToken.MatchString(id) || r.URL.RawQuery != "" {
 		return nil, errScanRequest
 	}
-	cover := scanCover{id: id}
-	err := c.store.ReadTx(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx, `SELECT mime,content FROM catalog_covers WHERE id=? AND EXISTS(
- SELECT 1 FROM catalog_copies WHERE json_extract(metadata,'$.cover.value')=?)`, id, id).Scan(&cover.mime, &cover.data)
-	})
-	return cover, err
+	return c.cover(r.Context(), id)
+}
+
+func scanResponse(job scanJob) contract.CatalogScan {
+	out := contract.CatalogScan{
+		ID: job.ID, SourceID: job.SourceID, Mode: job.Mode, State: job.State, Reason: job.Reason,
+		Checkpoint: job.Checkpoint, Files: job.Files, Unique: job.Unique, Duplicates: job.Duplicates,
+		Parsed: job.Parsed, Unsupported: job.Unsupported, Errors: job.Errors, LyricsWarnings: job.LyricsWarnings,
+		Findings: []contract.CatalogScanFinding{},
+	}
+	for _, finding := range job.Findings {
+		out.Findings = append(out.Findings, contract.CatalogScanFinding(finding))
+	}
+	return out
+}
+
+func metadataResponse(meta trackMetadata) contract.CatalogMetadata {
+	out := contract.CatalogMetadata{
+		Title: contract.CatalogText(meta.Title), Artists: (*contract.CatalogNames)(meta.Artists),
+		Album: (*contract.CatalogText)(meta.Album), AlbumArtists: (*contract.CatalogNames)(meta.AlbumArtists),
+		Disc: (*contract.CatalogNumber)(meta.Disc), Track: (*contract.CatalogNumber)(meta.Track),
+		Genre: (*contract.CatalogText)(meta.Genre), Cover: (*contract.CatalogText)(meta.Cover),
+	}
+	if meta.Lyrics != nil {
+		out.Lyrics = &contract.CatalogLyrics{Value: meta.Lyrics.Value, Source: meta.Lyrics.Source}
+		for _, line := range meta.Lyrics.Lines {
+			item := contract.CatalogLyricLine{AtMs: line.AtMs, Text: line.Text}
+			for _, word := range line.Words {
+				item.Words = append(item.Words, contract.CatalogLyricWord(word))
+			}
+			out.Lyrics.Lines = append(out.Lyrics.Lines, item)
+		}
+	}
+	return out
 }

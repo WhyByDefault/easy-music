@@ -10,6 +10,37 @@ import (
 	"database/sql"
 )
 
+const catalogSourceBusy = `-- name: CatalogSourceBusy :one
+SELECT EXISTS(SELECT 1 FROM catalog_scans WHERE source_id=? AND state IN ('queued','running','canceling'))
+`
+
+func (q *Queries) CatalogSourceBusy(ctx context.Context, sourceID string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, catalogSourceBusy, sourceID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const catalogTrackExists = `-- name: CatalogTrackExists :one
+SELECT EXISTS(SELECT 1 FROM catalog_tracks WHERE id=?)
+`
+
+func (q *Queries) CatalogTrackExists(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, catalogTrackExists, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const clearScanFindings = `-- name: ClearScanFindings :exec
+DELETE FROM catalog_scan_findings WHERE scan_id=?
+`
+
+func (q *Queries) ClearScanFindings(ctx context.Context, scanID string) error {
+	_, err := q.db.ExecContext(ctx, clearScanFindings, scanID)
+	return err
+}
+
 const createScanSource = `-- name: CreateScanSource :exec
 INSERT INTO catalog_sources(id,path,identity,probe,probe_digest) VALUES(?,?,?,?,?)
 `
@@ -33,6 +64,24 @@ func (q *Queries) CreateScanSource(ctx context.Context, arg CreateScanSourcePara
 	return err
 }
 
+const deleteScanCovers = `-- name: DeleteScanCovers :exec
+DELETE FROM catalog_scan_covers WHERE scan_id=?
+`
+
+func (q *Queries) DeleteScanCovers(ctx context.Context, scanID string) error {
+	_, err := q.db.ExecContext(ctx, deleteScanCovers, scanID)
+	return err
+}
+
+const deleteScanFiles = `-- name: DeleteScanFiles :exec
+DELETE FROM catalog_scan_files WHERE scan_id=?
+`
+
+func (q *Queries) DeleteScanFiles(ctx context.Context, scanID string) error {
+	_, err := q.db.ExecContext(ctx, deleteScanFiles, scanID)
+	return err
+}
+
 const enqueueScan = `-- name: EnqueueScan :exec
 INSERT INTO catalog_scans(id,source_id,mode,state) VALUES(?,?,?,'queued')
 `
@@ -48,6 +97,179 @@ func (q *Queries) EnqueueScan(ctx context.Context, arg EnqueueScanParams) error 
 	return err
 }
 
+const finishScan = `-- name: FinishScan :exec
+UPDATE catalog_scans SET state=?1,reason=nullif(?2,''),progress=?3
+WHERE id=?4
+`
+
+type FinishScanParams struct {
+	State        string
+	FinishReason interface{}
+	Progress     string
+	ID           string
+}
+
+func (q *Queries) FinishScan(ctx context.Context, arg FinishScanParams) error {
+	_, err := q.db.ExecContext(ctx, finishScan,
+		arg.State,
+		arg.FinishReason,
+		arg.Progress,
+		arg.ID,
+	)
+	return err
+}
+
+const listScanFindings = `-- name: ListScanFindings :many
+SELECT seq,code,file_key FROM catalog_scan_findings
+WHERE scan_id=?1 AND seq>?2 ORDER BY seq LIMIT ?3
+`
+
+type ListScanFindingsParams struct {
+	ScanID   string
+	Cursor   int64
+	PageSize int64
+}
+
+type ListScanFindingsRow struct {
+	Seq     int64
+	Code    string
+	FileKey string
+}
+
+func (q *Queries) ListScanFindings(ctx context.Context, arg ListScanFindingsParams) ([]ListScanFindingsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listScanFindings, arg.ScanID, arg.Cursor, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListScanFindingsRow
+	for rows.Next() {
+		var i ListScanFindingsRow
+		if err := rows.Scan(&i.Seq, &i.Code, &i.FileKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listScanSources = `-- name: ListScanSources :many
+SELECT s.id,(SELECT job.id FROM catalog_scans job
+ WHERE job.source_id=s.id ORDER BY job.seq DESC LIMIT 1) AS latest_scan_id
+FROM catalog_sources s WHERE s.id>?1 ORDER BY s.id LIMIT ?2
+`
+
+type ListScanSourcesParams struct {
+	Cursor   string
+	PageSize int64
+}
+
+type ListScanSourcesRow struct {
+	ID           string
+	LatestScanID string
+}
+
+func (q *Queries) ListScanSources(ctx context.Context, arg ListScanSourcesParams) ([]ListScanSourcesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listScanSources, arg.Cursor, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListScanSourcesRow
+	for rows.Next() {
+		var i ListScanSourcesRow
+		if err := rows.Scan(&i.ID, &i.LatestScanID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSourceIdentities = `-- name: ListSourceIdentities :many
+SELECT path,identity FROM catalog_sources
+`
+
+type ListSourceIdentitiesRow struct {
+	Path     string
+	Identity string
+}
+
+func (q *Queries) ListSourceIdentities(ctx context.Context) ([]ListSourceIdentitiesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSourceIdentities)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSourceIdentitiesRow
+	for rows.Next() {
+		var i ListSourceIdentitiesRow
+		if err := rows.Scan(&i.Path, &i.Identity); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTrackCopies = `-- name: ListTrackCopies :many
+SELECT source_id,file_key,metadata FROM catalog_copies
+WHERE track_id=?1 AND file_key>?2 ORDER BY file_key LIMIT ?3
+`
+
+type ListTrackCopiesParams struct {
+	TrackID  string
+	Cursor   string
+	PageSize int64
+}
+
+type ListTrackCopiesRow struct {
+	SourceID string
+	FileKey  string
+	Metadata string
+}
+
+func (q *Queries) ListTrackCopies(ctx context.Context, arg ListTrackCopiesParams) ([]ListTrackCopiesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTrackCopies, arg.TrackID, arg.Cursor, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTrackCopiesRow
+	for rows.Next() {
+		var i ListTrackCopiesRow
+		if err := rows.Scan(&i.SourceID, &i.FileKey, &i.Metadata); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const nextQueuedScan = `-- name: NextQueuedScan :one
 SELECT id FROM catalog_scans WHERE state='queued' ORDER BY seq LIMIT 1
 `
@@ -57,6 +279,63 @@ func (q *Queries) NextQueuedScan(ctx context.Context) (string, error) {
 	var id string
 	err := row.Scan(&id)
 	return id, err
+}
+
+const publishCopies = `-- name: PublishCopies :exec
+INSERT INTO catalog_copies(source_id,path,file_key,digest,track_id,embedded,metadata)
+SELECT ?1,path,file_key,digest,track_id,embedded,metadata FROM catalog_scan_files
+WHERE scan_id=?2
+ON CONFLICT(source_id,path) DO UPDATE SET file_key=excluded.file_key,digest=excluded.digest,
+    track_id=excluded.track_id,embedded=excluded.embedded,metadata=excluded.metadata
+WHERE catalog_copies.digest<>excluded.digest OR catalog_copies.track_id<>excluded.track_id
+   OR catalog_copies.embedded<>excluded.embedded OR catalog_copies.metadata<>excluded.metadata
+`
+
+type PublishCopiesParams struct {
+	SourceID string
+	ScanID   string
+}
+
+func (q *Queries) PublishCopies(ctx context.Context, arg PublishCopiesParams) error {
+	_, err := q.db.ExecContext(ctx, publishCopies, arg.SourceID, arg.ScanID)
+	return err
+}
+
+const publishCovers = `-- name: PublishCovers :exec
+INSERT OR IGNORE INTO catalog_covers
+SELECT id,mime,content FROM catalog_scan_covers WHERE scan_id=?
+`
+
+func (q *Queries) PublishCovers(ctx context.Context, scanID string) error {
+	_, err := q.db.ExecContext(ctx, publishCovers, scanID)
+	return err
+}
+
+const publishTracks = `-- name: PublishTracks :exec
+INSERT OR IGNORE INTO catalog_tracks
+SELECT DISTINCT track_id FROM catalog_scan_files WHERE scan_id=?
+`
+
+func (q *Queries) PublishTracks(ctx context.Context, scanID string) error {
+	_, err := q.db.ExecContext(ctx, publishTracks, scanID)
+	return err
+}
+
+const readReferencedCover = `-- name: ReadReferencedCover :one
+SELECT mime,content FROM catalog_covers WHERE catalog_covers.id=?1 AND EXISTS(
+ SELECT 1 FROM catalog_copies WHERE json_extract(metadata,'$.cover.value')=?1)
+`
+
+type ReadReferencedCoverRow struct {
+	Mime    string
+	Content []byte
+}
+
+func (q *Queries) ReadReferencedCover(ctx context.Context, coverID string) (ReadReferencedCoverRow, error) {
+	row := q.db.QueryRowContext(ctx, readReferencedCover, coverID)
+	var i ReadReferencedCoverRow
+	err := row.Scan(&i.Mime, &i.Content)
+	return i, err
 }
 
 const readScanJob = `-- name: ReadScanJob :one
@@ -101,4 +380,184 @@ func (q *Queries) ReadScanSource(ctx context.Context, id string) (CatalogSource,
 		&i.ProbeDigest,
 	)
 	return i, err
+}
+
+const readScanState = `-- name: ReadScanState :one
+SELECT state FROM catalog_scans WHERE id=?
+`
+
+func (q *Queries) ReadScanState(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRowContext(ctx, readScanState, id)
+	var state string
+	err := row.Scan(&state)
+	return state, err
+}
+
+const scanExists = `-- name: ScanExists :one
+SELECT EXISTS(SELECT 1 FROM catalog_scans WHERE id=?)
+`
+
+func (q *Queries) ScanExists(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, scanExists, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const scanInputs = `-- name: ScanInputs :many
+SELECT path,digest,0 AS pending,0 AS parsed FROM catalog_copies WHERE source_id=?1
+UNION ALL
+SELECT path,digest,1 AS pending,parsed FROM catalog_scan_files WHERE scan_id=?2
+`
+
+type ScanInputsParams struct {
+	SourceID string
+	ScanID   string
+}
+
+type ScanInputsRow struct {
+	Path    string
+	Digest  string
+	Pending int64
+	Parsed  int64
+}
+
+func (q *Queries) ScanInputs(ctx context.Context, arg ScanInputsParams) ([]ScanInputsRow, error) {
+	rows, err := q.db.QueryContext(ctx, scanInputs, arg.SourceID, arg.ScanID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ScanInputsRow
+	for rows.Next() {
+		var i ScanInputsRow
+		if err := rows.Scan(
+			&i.Path,
+			&i.Digest,
+			&i.Pending,
+			&i.Parsed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const settleMissingCopies = `-- name: SettleMissingCopies :exec
+DELETE FROM catalog_copies WHERE source_id=?1 AND NOT EXISTS
+    (SELECT 1 FROM catalog_scan_files WHERE scan_id=?2 AND path=catalog_copies.path)
+`
+
+type SettleMissingCopiesParams struct {
+	SourceID string
+	ScanID   string
+}
+
+func (q *Queries) SettleMissingCopies(ctx context.Context, arg SettleMissingCopiesParams) error {
+	_, err := q.db.ExecContext(ctx, settleMissingCopies, arg.SourceID, arg.ScanID)
+	return err
+}
+
+const stageCover = `-- name: StageCover :exec
+INSERT OR IGNORE INTO catalog_scan_covers(scan_id,id,mime,content) VALUES(?,?,?,?)
+`
+
+type StageCoverParams struct {
+	ScanID  string
+	ID      string
+	Mime    string
+	Content []byte
+}
+
+func (q *Queries) StageCover(ctx context.Context, arg StageCoverParams) error {
+	_, err := q.db.ExecContext(ctx, stageCover,
+		arg.ScanID,
+		arg.ID,
+		arg.Mime,
+		arg.Content,
+	)
+	return err
+}
+
+const stageFinding = `-- name: StageFinding :exec
+INSERT INTO catalog_scan_findings(scan_id,code,file_key) VALUES(?,?,?)
+`
+
+type StageFindingParams struct {
+	ScanID  string
+	Code    string
+	FileKey string
+}
+
+func (q *Queries) StageFinding(ctx context.Context, arg StageFindingParams) error {
+	_, err := q.db.ExecContext(ctx, stageFinding, arg.ScanID, arg.Code, arg.FileKey)
+	return err
+}
+
+const stageScanFile = `-- name: StageScanFile :exec
+INSERT INTO catalog_scan_files(scan_id,path,file_key,digest,track_id,embedded,metadata,parsed)
+VALUES(?1,?2,?3,?4,?5,
+       ?6,json_patch(?6,?7),?8)
+ON CONFLICT(scan_id,path) DO UPDATE SET digest=excluded.digest,track_id=excluded.track_id,
+    embedded=excluded.embedded,metadata=excluded.metadata,parsed=excluded.parsed
+`
+
+type StageScanFileParams struct {
+	ScanID   string
+	FilePath string
+	FileKey  string
+	Digest   string
+	TrackID  string
+	Embedded string
+	Sidecar  interface{}
+	Parsed   int64
+}
+
+func (q *Queries) StageScanFile(ctx context.Context, arg StageScanFileParams) error {
+	_, err := q.db.ExecContext(ctx, stageScanFile,
+		arg.ScanID,
+		arg.FilePath,
+		arg.FileKey,
+		arg.Digest,
+		arg.TrackID,
+		arg.Embedded,
+		arg.Sidecar,
+		arg.Parsed,
+	)
+	return err
+}
+
+const updateScanProgress = `-- name: UpdateScanProgress :exec
+UPDATE catalog_scans SET progress=? WHERE id=?
+`
+
+type UpdateScanProgressParams struct {
+	Progress string
+	ID       string
+}
+
+func (q *Queries) UpdateScanProgress(ctx context.Context, arg UpdateScanProgressParams) error {
+	_, err := q.db.ExecContext(ctx, updateScanProgress, arg.Progress, arg.ID)
+	return err
+}
+
+const updateScanState = `-- name: UpdateScanState :exec
+UPDATE catalog_scans SET state=? WHERE id=?
+`
+
+type UpdateScanStateParams struct {
+	State string
+	ID    string
+}
+
+func (q *Queries) UpdateScanState(ctx context.Context, arg UpdateScanStateParams) error {
+	_, err := q.db.ExecContext(ctx, updateScanState, arg.State, arg.ID)
+	return err
 }

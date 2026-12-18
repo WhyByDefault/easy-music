@@ -81,11 +81,19 @@ class CatalogTest(unittest.TestCase):
         self.catalog("POST", "/sources", 403, {"path": str(directory)}, token=member["accessToken"])
         for directory_path in (self.data, alias, self.allowed / ".." / "data"):
             self.catalog("POST", "/sources", 400, {"path": str(directory_path)})
+        self.catalog("POST", "/sources", 400, {"path": str(directory), "probe": None})
         job = self.register(directory)
         self.catalog("POST", "/sources", 409, {"path": str(directory)})
         self.assertEqual(self.catalog("GET", "/sources", 200)["items"], [
             {"id": job["sourceId"], "latestScanId": job["id"]},
         ])
+
+    def test_explicit_legacy_management_root_is_excluded(self):
+        legacy = self.allowed / ".easymusic" / "imports"
+        legacy.mkdir(parents=True)
+        self.env["EASYMUSIC_ALLOWED_SOURCE_ROOTS"] = str(legacy)
+        self.start()
+        self.catalog("POST", "/sources", 400, {"path": str(legacy)})
 
     def require_media(self):
         import shutil
@@ -128,15 +136,17 @@ class CatalogTest(unittest.TestCase):
         ])
         self.encode(two / album.name, "flac", frequency=660)
         self.encode(one / "lossless.m4a", "alac")
-        self.encode(one / "compressed.aac", "aac")
+        nested = one / "album"
+        nested.mkdir()
+        self.encode(nested / "compressed.aac", "aac")
         self.encode(two / "compressed.mp3", "libmp3lame")
         shutil.copyfile(album, two / "copy.flac")
-        lrc = one / "duet.lrc"
+        lrc = one / "duet.LrC"
         lyrics = "[00:00.01]<00:00.01>你好<00:00.08>世界\n[00:00.01]Hello world"
         lrc.write_text(lyrics, encoding="utf-8")
 
         original = {f: hashlib.sha256(f.read_bytes()).hexdigest()
-                    for f in (*one.iterdir(), *two.iterdir())}
+                    for f in (*one.rglob("*"), *two.rglob("*")) if f.is_file()}
         server = self.start()
         first = self.wait(self.register(one))
         second = self.wait(self.register(two))
@@ -171,23 +181,25 @@ class CatalogTest(unittest.TestCase):
         all_files = {f: hashlib.sha256(f.read_bytes()).hexdigest() for f in original}
         self.assertEqual(all_files, original)
 
-        lrc.write_text("[00:00.01]更新歌词", encoding="utf-8")
-        shutil.copyfile(cover, album.with_suffix(".png"))
+        updated_lyrics = "\ufeff[00:00.01]更新歌词\n"
+        lrc.write_text(updated_lyrics, encoding="utf-8")
+        shutil.copyfile(cover, album.with_suffix(".PNG"))
         after = self.wait(self.scan(first["sourceId"]))
         self.assertEqual(after["parsed"], 0)
         meta = next(t for t in self.tracks() if t["id"] == track_id)["metadata"]
         self.assertEqual(meta["lyrics"], {
-            "source": "sidecar", "value": "[00:00.01]更新歌词", "lines": [{"atMs": 10, "text": "更新歌词"}],
+            "source": "sidecar", "value": updated_lyrics, "lines": [{"atMs": 10, "text": "更新歌词"}],
         })
         self.assertEqual(meta["cover"]["source"], "sidecar")
-        lrc.write_text("损坏的 LRC", encoding="utf-8")
-        after = self.wait(self.scan(first["sourceId"]))
-        self.assertEqual((after["state"], after["parsed"], after["lyricsWarnings"]), ("completed", 0, 1))
-        self.assertIn("lyrics_warning", {f["code"] for f in after["findings"]})
-        self.assertEqual(next(t for t in self.tracks() if t["id"] == track_id)["metadata"]["lyrics"],
-                         {"value": "内嵌歌词", "source": "embedded"})
+        for invalid in ("损坏的 LRC", 100 * "[00:00.01]" + 3000 * "字"):
+            lrc.write_text(invalid, encoding="utf-8")
+            after = self.wait(self.scan(first["sourceId"]))
+            self.assertEqual((after["state"], after["parsed"], after["lyricsWarnings"]), ("completed", 0, 1))
+            self.assertIn("lyrics_warning", {f["code"] for f in after["findings"]})
+            self.assertEqual(next(t for t in self.tracks() if t["id"] == track_id)["metadata"]["lyrics"],
+                             {"value": "内嵌歌词", "source": "embedded"})
         lrc.unlink()
-        album.with_suffix(".png").unlink()
+        album.with_suffix(".PNG").unlink()
         after = self.wait(self.scan(first["sourceId"]))
         self.assertEqual((after["parsed"], after["lyricsWarnings"]), (0, 0))
 
@@ -204,8 +216,13 @@ class CatalogTest(unittest.TestCase):
         after = self.tracks()
         self.assertEqual(next(t for t in after if t["id"] == track_id)["copies"], 1)
         self.assertEqual(len(after), 6)
+        def copy_snapshot():
+            return {t["id"]: self.catalog("GET", f"/tracks/{t['id']}/copies", 200)["items"] for t in after}
+
+        incremental_copies = copy_snapshot()
         self.assertEqual(self.wait(self.scan(first["sourceId"], "full"))["parsed"], 3)
         self.assertEqual(self.tracks(), after)
+        self.assertEqual(copy_snapshot(), incremental_copies)
         server.process.terminate()
         self.assertEqual(server.process.wait(10), 0)
         self.start()
@@ -225,11 +242,19 @@ class CatalogTest(unittest.TestCase):
         good.unlink()
         bad = source / "private-invalid.flac"
         bad.write_bytes(b"invalid")
+        for n in range(101):
+            (source / f"extra-{n:03d}.txt").write_text("unsupported", encoding="utf-8")
         self.encode(source / "new.flac", "flac", frequency=550)
         failed = self.wait(self.scan(first["sourceId"]))
         self.assertEqual((failed["state"], failed["reason"], failed["errors"]), ("failed", "file_errors", 1))
         self.assertIn("audio_error", {f["code"] for f in failed["findings"]})
         self.assertNotIn(bad.name, json.dumps(failed))
+        self.assertEqual(failed["unsupported"], 101)
+        findings = self.catalog("GET", f"/scans/{failed['id']}/findings?limit=100", 200)
+        self.assertEqual(len(findings["items"]), 100)
+        rest = self.catalog("GET", f"/scans/{failed['id']}/findings?cursor={findings['nextCursor']}", 200)
+        self.assertEqual([item["code"] for item in rest["items"]], ["unsupported", "audio_error"])
+        self.assertNotIn(bad.name, json.dumps(rest))
         self.assertIn(original, self.tracks())
         self.assertEqual(len(self.tracks()), 2)
         bad.unlink()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -16,9 +17,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/yongchangsong/easy-music/server/internal/catalogscan/queries"
-	"github.com/yongchangsong/easy-music/server/internal/contract"
 	"github.com/yongchangsong/easy-music/server/internal/platform"
 )
+
+//go:embed sql/recover_scans.sql
+var recoverScansSQL string
+
+//go:embed sql/cached_candidates.sql
+var cachedCandidatesSQL string
 
 type Scanner struct {
 	store   *platform.Store
@@ -35,19 +41,7 @@ func StartScanner(ctx context.Context, store *platform.Store, cfg *platform.Conf
 	c := &Scanner{store: store, config: b, logger: logger, active: make(map[string]context.CancelFunc),
 		managed: []string{b.DataDir, filepath.Dir(b.DBPath), b.BackupDir, b.CacheDir, b.TempDir}}
 	if err := store.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE catalog_scans SET state='queued'
- WHERE state='running' AND EXISTS(SELECT 1 FROM catalog_scan_files WHERE scan_id=id)`); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE catalog_scans SET
- state=CASE WHEN state='canceling' THEN 'canceled' ELSE 'failed' END,
- reason=CASE WHEN state='running' THEN 'interrupted' END
- WHERE state IN ('running','canceling')`); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM catalog_scan_files WHERE scan_id IN (
- SELECT id FROM catalog_scans WHERE state<>'queued');
- DELETE FROM catalog_scan_covers WHERE scan_id IN (SELECT id FROM catalog_scans WHERE state<>'queued')`)
+		_, err := tx.ExecContext(ctx, recoverScansSQL)
 		return err
 	}); err != nil {
 		return nil, nil, err
@@ -57,28 +51,40 @@ func StartScanner(ctx context.Context, store *platform.Store, cfg *platform.Conf
 	for range cfg.Runtime.ScanMaxConcurrency {
 		workers.Go(func() { c.worker(lifetime) })
 	}
-	return c, func() { stop(); workers.Wait() }, nil
+	return c, func() {
+		stop()
+		done := make(chan struct{})
+		go func() {
+			workers.Wait()
+			close(done)
+		}()
+		// 阻塞在挂载 I/O 的内核调用可能无法取消，退出时仍应让平台关闭存储。
+		select {
+		case <-done:
+		case <-time.After(min(cfg.Bootstrap.ShutdownTimeout, 2*time.Second)):
+			c.logger.ModuleEvent("catalog", "scan_shutdown", "warn", "mount_io_pending")
+		}
+	}, nil
 }
 
-func newScan(source, mode string) contract.CatalogScan {
-	return contract.CatalogScan{ID: rand.Text(), SourceID: source, Mode: mode, State: "queued", Findings: []contract.CatalogScanFinding{}}
+func newScan(source, mode string) scanJob {
+	return scanJob{ID: rand.Text(), SourceID: source, Mode: mode, State: "queued", Findings: []scanFinding{}}
 }
 
-func insertScan(ctx context.Context, tx *sql.Tx, job contract.CatalogScan) error {
+func insertScan(ctx context.Context, tx *sql.Tx, job scanJob) error {
 	return queries.New(tx).EnqueueScan(ctx, queries.EnqueueScanParams{
 		ID: job.ID, SourceID: job.SourceID, Mode: job.Mode,
 	})
 }
 
-func (c *Scanner) queue(ctx context.Context, source, mode string) (contract.CatalogScan, error) {
+func (c *Scanner) queue(ctx context.Context, source, mode string) (scanJob, error) {
 	job := newScan(source, mode)
 	err := c.store.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := readSource(ctx, tx, source); err != nil {
 			return err
 		}
-		var busy bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_scans
- WHERE source_id=? AND state IN ('queued','running','canceling'))`, source).Scan(&busy); err != nil {
+		busy, err := queries.New(tx).CatalogSourceBusy(ctx, source)
+		if err != nil {
 			return err
 		}
 		if busy {
@@ -89,12 +95,12 @@ func (c *Scanner) queue(ctx context.Context, source, mode string) (contract.Cata
 	return job, err
 }
 
-func readScan(ctx context.Context, tx *sql.Tx, id string) (contract.CatalogScan, error) {
+func readScan(ctx context.Context, tx *sql.Tx, id string) (scanJob, error) {
 	row, err := queries.New(tx).ReadScanJob(ctx, id)
 	if err != nil {
-		return contract.CatalogScan{}, err
+		return scanJob{}, err
 	}
-	job := contract.CatalogScan{Findings: []contract.CatalogScanFinding{}}
+	job := scanJob{Findings: []scanFinding{}}
 	if err := json.Unmarshal([]byte(row.Progress), &job); err != nil {
 		return job, err
 	}
@@ -106,8 +112,8 @@ func readScan(ctx context.Context, tx *sql.Tx, id string) (contract.CatalogScan,
 	return job, nil
 }
 
-func (c *Scanner) cancel(ctx context.Context, id string) (contract.CatalogScan, error) {
-	var job contract.CatalogScan
+func (c *Scanner) cancel(ctx context.Context, id string) (scanJob, error) {
+	var job scanJob
 	err := c.store.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		job, err = readScan(ctx, tx, id)
@@ -125,8 +131,7 @@ func (c *Scanner) cancel(ctx context.Context, id string) (contract.CatalogScan, 
 		default:
 			return errBusy
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE catalog_scans SET state=? WHERE id=?", job.State, id)
-		return err
+		return queries.New(tx).UpdateScanState(ctx, queries.UpdateScanStateParams{ID: id, State: job.State})
 	})
 	if err == nil {
 		c.mu.Lock()
@@ -154,14 +159,14 @@ func (c *Scanner) worker(ctx context.Context) {
 	}
 }
 
-func (c *Scanner) claim(ctx context.Context) (contract.CatalogScan, error) {
+func (c *Scanner) claim(ctx context.Context) (scanJob, error) {
 	var id string
 	err := c.store.ReadTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
 		id, err = queries.New(tx).NextQueuedScan(ctx)
 		return err
 	})
-	var job contract.CatalogScan
+	var job scanJob
 	if err != nil {
 		return job, err
 	}
@@ -175,13 +180,12 @@ func (c *Scanner) claim(ctx context.Context) (contract.CatalogScan, error) {
 			return errBusy
 		}
 		job.State = "running"
-		_, err = tx.ExecContext(ctx, "UPDATE catalog_scans SET state='running' WHERE id=?", id)
-		return err
+		return queries.New(tx).UpdateScanState(ctx, queries.UpdateScanStateParams{ID: id, State: job.State})
 	})
 	return job, err
 }
 
-func (c *Scanner) run(lifetime context.Context, job contract.CatalogScan) {
+func (c *Scanner) run(lifetime context.Context, job scanJob) {
 	ctx, cancel := context.WithCancel(lifetime)
 	c.mu.Lock()
 	c.active[job.ID] = cancel
@@ -194,45 +198,59 @@ func (c *Scanner) run(lifetime context.Context, job contract.CatalogScan) {
 	}()
 
 	reason := c.collect(ctx, &job)
-	if lifetime.Err() != nil {
-		return
-	}
+	publish := ctx.Err() == nil && (reason == "" || reason == "file_errors")
 	if ctx.Err() != nil {
 		reason = "interrupted"
 	}
-	if reason == "" || reason == "file_errors" {
-		if err := c.finish(ctx, job, reason, true); err == nil {
+	// 写入暂时不可用时保留任务所有权。存储恢复后结算，停服则交回持久化恢复流程。
+	delay := 100 * time.Millisecond
+	logged := false
+	for lifetime.Err() == nil {
+		attempt := ctx
+		stop := func() {}
+		if publish && logged {
+			// 队列回压后，提交之前重新核实来源，避免使用等待期间失联的输入。
+			if err := c.recheckSource(ctx, job.SourceID); err != nil {
+				publish, reason = false, "source_unavailable"
+			}
+		}
+		if !publish {
+			attempt, stop = context.WithTimeout(lifetime, 3*time.Second)
+		}
+		err := c.finish(attempt, job, reason, publish)
+		stop()
+		if err == nil {
 			return
 		}
-		reason = "commit_failed"
-	}
-	if lifetime.Err() != nil {
-		return
-	}
-	// 保存最后一份进度与取消状态，即使工作上下文已经结束。
-	final, stop := context.WithTimeout(context.Background(), 3*time.Second)
-	defer stop()
-	for final.Err() == nil {
-		if err := c.finish(final, job, reason, false); err == nil {
-			return
+		if publish {
+			if ctx.Err() != nil {
+				publish, reason = false, "interrupted"
+			} else if !errors.Is(err, platform.ErrWriteQueueFull) {
+				publish, reason = false, "commit_failed"
+			}
+		}
+		if !logged {
+			c.logger.TaskWarning("catalog", job.ID, "scan_finalize_retry")
+			logged = true
 		}
 		select {
-		case <-final.Done():
-		case <-time.After(100 * time.Millisecond):
+		case <-lifetime.Done():
+		case <-time.After(delay):
 		}
+		delay = min(2*delay, 2*time.Second)
 	}
-	c.logger.ModuleEvent("catalog", "scan_finalize", "failed", "storage")
 }
 
 type scanCandidate struct {
 	name, fileKey, digest, track, embedded, override string
 	covers                                           []scanCover
+	parsed                                           int64
 }
 
-func (c *Scanner) collect(ctx context.Context, job *contract.CatalogScan) string {
+func (c *Scanner) collect(ctx context.Context, job *scanJob) string {
 	var source scanSource
 	old := make(map[string]string)
-	staged := make(map[string]string)
+	staged := make(map[string]queries.ScanInputsRow)
 	err := c.store.ReadTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		current, err := readScan(ctx, tx, job.ID)
 		if err != nil {
@@ -245,25 +263,18 @@ func (c *Scanner) collect(ctx context.Context, job *contract.CatalogScan) string
 		if err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT path,digest,0 FROM catalog_copies WHERE source_id=?
- UNION ALL SELECT path,digest,1 FROM catalog_scan_files WHERE scan_id=?`, job.SourceID, job.ID)
+		rows, err := queries.New(tx).ScanInputs(ctx, queries.ScanInputsParams{SourceID: job.SourceID, ScanID: job.ID})
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var path, digest string
-			var pending bool
-			if err := rows.Scan(&path, &digest, &pending); err != nil {
-				return err
-			}
-			if pending {
-				staged[path] = digest
+		for _, row := range rows {
+			if row.Pending == 1 {
+				staged[row.Path] = row
 			} else {
-				old[path] = digest
+				old[row.Path] = row.Digest
 			}
 		}
-		return rows.Err()
+		return nil
 	})
 	if err != nil {
 		return "storage"
@@ -277,9 +288,12 @@ func (c *Scanner) collect(ctx context.Context, job *contract.CatalogScan) string
 
 	if len(staged) > 0 {
 		// 只复用已持久化且摘要仍一致的解析结果。重新遍历可补全未提交进度。
-		job.Files, job.Unique, job.Duplicates = 0, 0, 0
+		job.Files, job.Unique, job.Duplicates, job.Parsed = 0, 0, 0, 0
 		job.Unsupported, job.Errors, job.LyricsWarnings = 0, 0, 0
-		job.Checkpoint, job.Findings = nil, []contract.CatalogScanFinding{}
+		job.Checkpoint, job.Findings = nil, []scanFinding{}
+		if err := c.resetReport(ctx, job); err != nil {
+			return "storage"
+		}
 	}
 
 	batch := make([]scanCandidate, 0, 16)
@@ -289,31 +303,20 @@ func (c *Scanner) collect(ctx context.Context, job *contract.CatalogScan) string
 	_, ffmpegErr := exec.LookPath(media.ffmpeg)
 	_, ffprobeErr := exec.LookPath(media.ffprobe)
 	last := time.Now()
-	entries, coverBytes := 0, 0
-	err = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if name == "." || name == source.probe {
+	entries, batchBytes := 0, 0
+	err = walkScanSource(ctx, root, ".", func(dir *os.Root, name string, d fs.DirEntry, sidecars sidecarSet) error {
+		if name == source.probe {
 			return nil
 		}
-		if !utf8.ValidString(name) {
+		skipDir := false
+		ext := strings.ToLower(filepath.Ext(name))
+		switch {
+		case !utf8.ValidString(name):
 			job.Errors++
 			noteScan(job, "invalid_name", name)
-			if d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		switch {
+			skipDir = d.IsDir()
 		case d.Type()&fs.ModeSymlink != 0:
-			switch strings.ToLower(filepath.Ext(name)) {
-			case ".lrc", ".png", ".jpg", ".jpeg":
-				// 配套文件由对应音频项独立拒绝并报告。
-			default:
+			if !sidecarExtension(ext) {
 				job.Errors++
 				noteScan(job, "symlink", name)
 			}
@@ -322,37 +325,33 @@ func (c *Scanner) collect(ctx context.Context, job *contract.CatalogScan) string
 				return fs.SkipDir
 			}
 			return nil
-		case !d.Type().IsRegular():
+		case !d.Type().IsRegular() || sidecarExtension(ext):
 			return nil
 		default:
-			ext := strings.ToLower(filepath.Ext(name))
 			kind, supported := scanFormats[ext]
 			if !supported {
-				switch ext {
-				case ".lrc", ".png", ".jpg", ".jpeg":
-					return nil
-				}
 				job.Unsupported++
 				noteScan(job, "unsupported", name)
 				break
 			}
 			job.Files++
 			key := fileKey(job.SourceID, name)
-			job.Checkpoint = &key
 			cached := old[name]
 			if job.Mode == "full" {
 				cached = ""
 			}
 			prior := staged[name]
-			item, parsed, warnings, err := media.read(ctx, root, name, kind, cached, prior, ffmpegErr == nil && ffprobeErr == nil)
-			if prior != "" && err != nil {
+			item, parsed, warnings, err := media.read(ctx, dir, d.Name(), kind, cached, prior.Digest, sidecars, ffmpegErr == nil && ffprobeErr == nil)
+			if prior.Digest != "" && err != nil {
 				noteScan(job, "input_changed", name)
 				return errScanInput
 			}
 			delete(staged, name)
+			item.parsed = prior.Parsed
 			if parsed {
-				job.Parsed++
+				item.parsed = 1
 			}
+			job.Parsed += item.parsed
 			if errors.Is(err, errScanTools) {
 				return errScanTools
 			}
@@ -367,21 +366,25 @@ func (c *Scanner) collect(ctx context.Context, job *contract.CatalogScan) string
 				}
 				noteScan(job, warning, name)
 			}
-			item.fileKey = key
+			item.name, item.fileKey = name, key
+			job.Checkpoint = &key
 			batch = append(batch, item)
+			batchBytes += len(item.embedded) + len(item.override)
 			for _, cover := range item.covers {
-				coverBytes += len(cover.data)
+				batchBytes += len(cover.data)
 			}
-			// 缓存项的曲目 ID 在写入候选时从已发布副本读取。
 		}
 		entries++
-		if entries >= 16 || coverBytes >= 8<<20 || time.Since(last) >= time.Second {
+		if entries >= 16 || batchBytes >= 8<<20 || time.Since(last) >= time.Second {
 			if err := c.checkpoint(ctx, job, batch, seen); err != nil {
 				return err
 			}
 			clear(batch)
 			batch = batch[:0]
-			last, entries, coverBytes = time.Now(), 0, 0
+			last, entries, batchBytes = time.Now(), 0, 0
+		}
+		if skipDir {
+			return fs.SkipDir
 		}
 		return nil
 	})
@@ -411,6 +414,22 @@ func (c *Scanner) collect(ctx context.Context, job *contract.CatalogScan) string
 	return ""
 }
 
+func (c *Scanner) recheckSource(ctx context.Context, id string) error {
+	var source scanSource
+	if err := c.store.ReadTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		var err error
+		source, err = readSource(ctx, tx, id)
+		return err
+	}); err != nil {
+		return err
+	}
+	root, err := c.verifiedRoot(source)
+	if err == nil {
+		root.Close()
+	}
+	return err
+}
+
 func (c *Scanner) verifiedRoot(source scanSource) (*os.Root, error) {
 	root, identity, err := c.openSource(source.path)
 	if err != nil {
@@ -427,16 +446,56 @@ func fileKey(source, path string) string {
 	return digestBytes([]byte(source + "\x00" + path))
 }
 
-func noteScan(job *contract.CatalogScan, code, name string) {
+func noteScan(job *scanJob, code, name string) {
+	finding := scanFinding{Code: code, FileKey: fileKey(job.SourceID, name)}
+	job.pending = append(job.pending, finding)
 	if len(job.Findings) < 100 {
-		job.Findings = append(job.Findings, contract.CatalogScanFinding{Code: code, FileKey: fileKey(job.SourceID, name)})
+		job.Findings = append(job.Findings, finding)
+		return
+	}
+	if code == "duplicate" || code == "unsupported" {
+		return
+	}
+	for i := len(job.Findings) - 1; i >= 0; i-- {
+		if job.Findings[i].Code == "duplicate" || job.Findings[i].Code == "unsupported" {
+			job.Findings[i] = finding
+			break
+		}
 	}
 }
 
-func (c *Scanner) checkpoint(ctx context.Context, job *contract.CatalogScan, batch []scanCandidate, seen map[string]bool) error {
+func saveFindings(ctx context.Context, q *queries.Queries, job *scanJob) error {
+	for _, item := range job.pending {
+		if err := q.StageFinding(ctx, queries.StageFindingParams{ScanID: job.ID, Code: item.Code, FileKey: item.FileKey}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func updateProgress(ctx context.Context, q *queries.Queries, job *scanJob) error {
+	progress, err := json.Marshal(job)
+	if err != nil {
+		return err
+	}
+	return q.UpdateScanProgress(ctx, queries.UpdateScanProgressParams{ID: job.ID, Progress: string(progress)})
+}
+
+func (c *Scanner) resetReport(ctx context.Context, job *scanJob) error {
 	return c.store.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var state string
-		if err := tx.QueryRowContext(ctx, "SELECT state FROM catalog_scans WHERE id=?", job.ID).Scan(&state); err != nil {
+		q := queries.New(tx)
+		if err := q.ClearScanFindings(ctx, job.ID); err != nil {
+			return err
+		}
+		return updateProgress(ctx, q, job)
+	})
+}
+
+func (c *Scanner) checkpoint(ctx context.Context, job *scanJob, batch []scanCandidate, seen map[string]bool) error {
+	err := c.store.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		q := queries.New(tx)
+		state, err := q.ReadScanState(ctx, job.ID)
+		if err != nil {
 			return err
 		}
 		if state != "running" {
@@ -455,16 +514,13 @@ func (c *Scanner) checkpoint(ctx context.Context, job *contract.CatalogScan, bat
 				item.track, item.embedded = old.track, old.embedded
 			}
 			for _, cover := range item.covers {
-				if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO catalog_scan_covers(scan_id,id,mime,content) VALUES(?,?,?,?)",
-					job.ID, cover.id, cover.mime, cover.data); err != nil {
+				if err := q.StageCover(ctx, queries.StageCoverParams{ScanID: job.ID, ID: cover.id, Mime: cover.mime, Content: cover.data}); err != nil {
 					return err
 				}
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_scan_files
- VALUES(?,?,?,?,?,?,json_patch(?,?))
- ON CONFLICT(scan_id,path) DO UPDATE SET digest=excluded.digest, track_id=excluded.track_id,
- embedded=excluded.embedded, metadata=excluded.metadata`, job.ID, item.name, item.fileKey, item.digest,
-				item.track, item.embedded, item.embedded, item.override); err != nil {
+			if err := q.StageScanFile(ctx, queries.StageScanFileParams{ScanID: job.ID, FilePath: item.name,
+				FileKey: item.fileKey, Digest: item.digest, TrackID: item.track, Embedded: item.embedded, Sidecar: item.override,
+				Parsed: item.parsed}); err != nil {
 				return err
 			}
 			if seen[item.track] {
@@ -475,16 +531,18 @@ func (c *Scanner) checkpoint(ctx context.Context, job *contract.CatalogScan, bat
 				job.Unique++
 			}
 		}
-		progress, err := json.Marshal(job)
-		if err != nil {
+		if err := saveFindings(ctx, q, job); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE catalog_scans SET progress=? WHERE id=?", string(progress), job.ID)
-		return err
+		return updateProgress(ctx, q, job)
 	})
+	if err == nil {
+		job.pending = job.pending[:0]
+	}
+	return err
 }
 
-func cachedCandidates(ctx context.Context, tx *sql.Tx, job *contract.CatalogScan, batch []scanCandidate) (map[string]scanCandidate, error) {
+func cachedCandidates(ctx context.Context, tx *sql.Tx, job *scanJob, batch []scanCandidate) (map[string]scanCandidate, error) {
 	var paths []string
 	for _, item := range batch {
 		if item.track == "" {
@@ -498,11 +556,7 @@ func cachedCandidates(ctx context.Context, tx *sql.Tx, job *contract.CatalogScan
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `WITH wanted AS (SELECT value FROM json_each(?))
- SELECT path,digest,track_id,embedded FROM wanted JOIN catalog_copies ON path=value WHERE source_id=?
- UNION ALL
- SELECT path,digest,track_id,embedded FROM wanted JOIN catalog_scan_files ON path=value WHERE scan_id=?`,
-		string(wanted), job.SourceID, job.ID)
+	rows, err := tx.QueryContext(ctx, cachedCandidatesSQL, string(wanted), job.SourceID, job.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -519,55 +573,54 @@ func cachedCandidates(ctx context.Context, tx *sql.Tx, job *contract.CatalogScan
 }
 
 // 只有完整、可核实且无错误的扫描才清理缺失。有效项与任务终态通过同一事务发布。
-func (c *Scanner) finish(ctx context.Context, job contract.CatalogScan, reason string, publish bool) error {
+func (c *Scanner) finish(ctx context.Context, job scanJob, reason string, publish bool) error {
 	progress, err := json.Marshal(job)
 	if err != nil {
 		return err
 	}
 	return c.store.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var state string
-		if err := tx.QueryRowContext(ctx, "SELECT state FROM catalog_scans WHERE id=?", job.ID).Scan(&state); err != nil {
+		q := queries.New(tx)
+		state, err := q.ReadScanState(ctx, job.ID)
+		if err != nil {
 			return err
+		}
+		if state != "running" && state != "canceling" {
+			return nil
 		}
 		result, why := "failed", reason
 		if state == "canceling" {
-			result, why, publish = "canceled", "", false
+			result, why = "canceled", ""
 		} else if publish {
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO catalog_covers
- SELECT id,mime,content FROM catalog_scan_covers WHERE scan_id=?`, job.ID); err != nil {
+			if err := q.PublishCovers(ctx, job.ID); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO catalog_tracks
- SELECT DISTINCT track_id FROM catalog_scan_files WHERE scan_id=?`, job.ID); err != nil {
+			if err := q.PublishTracks(ctx, job.ID); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_copies
- SELECT ?,path,file_key,digest,track_id,embedded,metadata FROM catalog_scan_files WHERE scan_id=?
- ON CONFLICT(source_id,path) DO UPDATE SET file_key=excluded.file_key,digest=excluded.digest,
- track_id=excluded.track_id,embedded=excluded.embedded,metadata=excluded.metadata`, job.SourceID, job.ID); err != nil {
+			if err := q.PublishCopies(ctx, queries.PublishCopiesParams{SourceID: job.SourceID, ScanID: job.ID}); err != nil {
 				return err
 			}
 			if reason == "" {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM catalog_copies WHERE source_id=? AND NOT EXISTS
- (SELECT 1 FROM catalog_scan_files WHERE scan_id=? AND path=catalog_copies.path)`, job.SourceID, job.ID); err != nil {
+				if err := q.SettleMissingCopies(ctx, queries.SettleMissingCopiesParams{SourceID: job.SourceID, ScanID: job.ID}); err != nil {
 					return err
 				}
 				result = "completed"
 			}
 		}
+		if err := saveFindings(ctx, q, &job); err != nil {
+			return err
+		}
 		if err := clearCandidates(ctx, tx, job.ID); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE catalog_scans SET state=?,reason=nullif(?,''),progress=? WHERE id=?",
-			result, why, string(progress), job.ID)
-		return err
+		return q.FinishScan(ctx, queries.FinishScanParams{ID: job.ID, State: result, FinishReason: why, Progress: string(progress)})
 	})
 }
 
 func clearCandidates(ctx context.Context, tx *sql.Tx, id string) error {
-	if _, err := tx.ExecContext(ctx, "DELETE FROM catalog_scan_covers WHERE scan_id=?", id); err != nil {
+	q := queries.New(tx)
+	if err := q.DeleteScanCovers(ctx, id); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, "DELETE FROM catalog_scan_files WHERE scan_id=?", id)
-	return err
+	return q.DeleteScanFiles(ctx, id)
 }

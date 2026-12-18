@@ -131,6 +131,15 @@ func (l *Logger) ModuleEvent(module, event, status, code string) {
 	l.base.LogAttrs(context.Background(), lvl, "module.event", attrs...)
 }
 
+// TaskWarning 记录已分配的服务端任务 ID 与固定错误码，供管理员回读关联任务。
+func (l *Logger) TaskWarning(module, taskID, code string) {
+	if l == nil {
+		return
+	}
+	l.base.LogAttrs(context.Background(), slog.LevelWarn, "task.warning",
+		slog.String("module", module), slog.String("taskId", taskID), slog.String("code", code))
+}
+
 // ServerShutdown 记录服务优雅关闭耗时。
 func (l *Logger) ServerShutdown(code string, duration time.Duration) {
 	if l == nil {

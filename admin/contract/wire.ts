@@ -697,3 +697,18 @@ export function readCatalogLyrics(value: unknown): CatalogLyrics {
   if (!isCatalogLyrics(value)) throw Error("契约不匹配")
   return value
 }
+
+export interface CatalogFindingPage {
+  items: CatalogScanFinding[]
+  nextCursor?: string
+}
+export function isCatalogFindingPage(value: unknown): value is CatalogFindingPage {
+  if (!isRecord(value)) return false
+  const o = value
+  return (Array.isArray(o.items) && o.items.length <= 100 && o.items.every((v0: unknown) => isCatalogScanFinding(v0))) &&
+    (o.nextCursor === undefined || (typeof o.nextCursor === "string" && o.nextCursor.length <= 64))
+}
+export function readCatalogFindingPage(value: unknown): CatalogFindingPage {
+  if (!isCatalogFindingPage(value)) throw Error("契约不匹配")
+  return value
+}

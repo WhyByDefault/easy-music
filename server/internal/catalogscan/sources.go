@@ -17,7 +17,6 @@ import (
 	"syscall"
 
 	"github.com/yongchangsong/easy-music/server/internal/catalogscan/queries"
-	"github.com/yongchangsong/easy-music/server/internal/contract"
 	"github.com/yongchangsong/easy-music/server/internal/platform"
 )
 
@@ -52,7 +51,7 @@ func inside(base, name string) bool {
 
 func reserved(name string) bool {
 	switch name {
-	case "staging", "external-staging", "cache", "temp", "backups", "covers":
+	case "staging", "external-staging", "cache", "temp", "backup", "backups", "covers":
 		return true
 	}
 	return strings.HasPrefix(name, ".")
@@ -72,8 +71,14 @@ func (c *Scanner) openSource(name string) (*os.Root, string, error) {
 			return nil, "", errSource
 		}
 	}
+	for dir := name; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		component := filepath.Base(dir)
+		if component == ".easymusic" || !strings.HasPrefix(component, ".") && reserved(component) {
+			return nil, "", errSource
+		}
+	}
 	for _, allowed := range c.config.AllowedSourceRoots {
-		if !inside(allowed, name) {
+		if reserved(filepath.Base(allowed)) || !inside(allowed, name) {
 			continue
 		}
 		rel, err := filepath.Rel(allowed, name)
@@ -114,7 +119,7 @@ func openRegular(root *os.Root, name string) (*os.File, os.FileInfo, error) {
 		return nil, nil, errSource
 	}
 	// 避免文件在 Lstat 后被换成 FIFO 时阻塞工作线程。
-	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -163,42 +168,34 @@ func digestBytes(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (c *Scanner) createSource(ctx context.Context, request contract.CreateCatalogSourceRequest) (contract.CatalogScan, error) {
-	src := scanSource{id: rand.Text(), path: request.Path}
-	if request.Probe != nil {
-		src.probe = *request.Probe
+func (c *Scanner) createSource(ctx context.Context, path string, probe *string) (scanJob, error) {
+	src := scanSource{id: rand.Text(), path: path}
+	if probe != nil {
+		src.probe = *probe
 		if len(src.probe) > 1024 || src.probe == "." || strings.Contains(src.probe, "\\") || !fs.ValidPath(src.probe) {
-			return contract.CatalogScan{}, errSource
+			return scanJob{}, errSource
 		}
 	}
 	root, identity, err := c.openSource(src.path)
 	if err != nil {
-		return contract.CatalogScan{}, err
+		return scanJob{}, err
 	}
 	defer root.Close()
 	src.identity = identity
 	src.probeDigest, err = src.checkProbe(root)
 	if err != nil {
-		return contract.CatalogScan{}, err
+		return scanJob{}, err
 	}
 	job := newScan(src.id, "full")
 	err = c.store.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, "SELECT path,identity FROM catalog_sources")
+		rows, err := queries.New(tx).ListSourceIdentities(ctx)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var path, identity string
-			if err = rows.Scan(&path, &identity); err != nil {
-				return err
-			}
-			if inside(path, src.path) || inside(src.path, path) || identity == src.identity {
+		for _, row := range rows {
+			if inside(row.Path, src.path) || inside(src.path, row.Path) || row.Identity == src.identity {
 				return errBusy
 			}
-		}
-		if err = rows.Err(); err != nil {
-			return err
 		}
 		if err = queries.New(tx).CreateScanSource(ctx, queries.CreateScanSourceParams{
 			ID: src.id, Path: src.path, Identity: src.identity, Probe: src.probe, ProbeDigest: src.probeDigest,

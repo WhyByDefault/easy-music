@@ -506,3 +506,12 @@ fun readCatalogLyrics(o: JSONObject) = CatalogLyrics(
     readString(o.get("source"), null, null, setOf("embedded", "sidecar", "filename"), null, false),
     if (o.has("lines")) readList(o.get("lines"), null, 12000) { v0 -> readCatalogLyricLine(v0 as JSONObject) } else null
 )
+
+data class CatalogFindingPage(
+    val items: List<CatalogScanFinding>,
+    val nextCursor: String?,
+)
+fun readCatalogFindingPage(o: JSONObject) = CatalogFindingPage(
+    readList(o.get("items"), null, 100) { v0 -> readCatalogScanFinding(v0 as JSONObject) },
+    if (o.has("nextCursor")) readString(o.get("nextCursor"), null, 64, null, null, false) else null
+)
