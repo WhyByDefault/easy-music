@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yongchangsong/easy-music/server/internal/catalog/queries"
 	"github.com/yongchangsong/easy-music/server/internal/importer"
 )
 
@@ -152,57 +153,53 @@ func (i imports) finish(ctx context.Context, member string, b selection, task im
 		return nil, err
 	}
 	defer tx.Rollback()
-	var manual bool
-	var lyrics string
-	err = tx.QueryRowContext(ctx, `SELECT manual,
- coalesce(nullif((SELECT max(lyrics) FROM locations WHERE track=id AND seen=1),''),imported.lyrics,'')
- FROM media LEFT JOIN imported ON id=track WHERE id=?`, task.track).Scan(&manual, &lyrics)
+	q := queries.New(tx)
+	state, err := q.MediaState(ctx, task.track)
 	if err != nil {
 		return nil, err
 	}
-	if manual {
+	if state.Manual != 0 {
 		return nil, hidden
 	}
 	if b.Key != "" && task.owner != member {
 		// v5 的 job 唯一。复用项记录本地引用和首次命中的上游号，不提交伪造的下载任务。
-		_, err = tx.ExecContext(ctx, `INSERT INTO import_tasks(member,title,candidate,job,track)
- VALUES(?,?,?,?,?) ON CONFLICT(member,title,candidate) DO UPDATE SET job=excluded.job,track=excluded.track
- WHERE import_tasks.track IS NULL`, member, b.Title, b.Key, "reuse:"+member+":"+task.job, task.track)
+		err = q.RecordReuse(ctx, queries.RecordReuseParams{
+			Member: member, Title: b.Title, Candidate: b.Key, Job: "reuse:" + member + ":" + task.job,
+			Track: sql.NullString{String: task.track, Valid: true},
+		})
 		if err != nil {
 			return nil, err
 		}
 	}
 	if b.Append {
-		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO playlist_items(member,track,title) VALUES(?,?,?)", member, task.track, b.Title); err != nil {
+		if err = q.AppendItem(ctx, queries.AppendItemParams{Member: member, Track: task.track, Title: b.Title}); err != nil {
 			return nil, err
 		}
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
-	return map[string]string{"id": task.track, "title": b.Title, "member": member, "lyrics": lyrics}, nil
+	return map[string]string{"id": task.track, "title": b.Title, "member": member, "lyrics": state.Lyrics}, nil
 }
 
 // 按候选复用真实上游任务。已入库的文件丢失后，仍以原指纹约束重新交接。
 func (i imports) resolve(ctx context.Context, member string, b selection) (importTask, error) {
-	var task importTask
-	var manual bool
+	q := queries.New(i.db)
 	// 首选已完成的任务。即使是另一成员在丢回执后重试，也先按原号查询。
-	err := i.db.QueryRowContext(ctx, `SELECT member,job,coalesce(track,''),coalesce(manual,0)
- FROM import_tasks LEFT JOIN media ON track=id WHERE title=? AND candidate=? AND job NOT GLOB 'reuse:*'
- ORDER BY track IS NULL,member<>?,member LIMIT 1`, b.Title, b.Key, member).Scan(&task.owner, &task.job, &task.track, &manual)
+	row, err := q.FindImport(ctx, queries.FindImportParams{Requester: member, Title: b.Title, Candidate: b.Key})
+	task := importTask{owner: row.Member, job: row.Job, track: row.Track.String}
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		task.owner, task.job = member, rand.Text()
 		_, err = i.write(ctx, func() (any, error) {
-			return i.db.ExecContext(ctx, "INSERT INTO import_tasks(member,title,candidate,job) VALUES(?,?,?,?)", member, b.Title, b.Key, task.job)
+			return nil, q.StartImport(ctx, queries.StartImportParams{Member: member, Title: b.Title, Candidate: b.Key, Job: task.job})
 		})
 		if err != nil {
 			return task, err
 		}
 	case err != nil:
 		return task, err
-	case manual:
+	case row.Manual != 0:
 		return task, hidden
 	case task.track != "" && i.present(task.track):
 		return task, nil
@@ -210,7 +207,7 @@ func (i imports) resolve(ctx context.Context, member string, b selection) (impor
 	audio, lyrics, err := i.relay.Fetch(ctx, task.job, b.Title, b.Key, max(1, b.Page))
 	if errors.Is(err, importer.ErrExpired) {
 		_, err = i.write(ctx, func() (any, error) {
-			return i.db.ExecContext(ctx, "UPDATE import_tasks SET job=? WHERE job=?", rand.Text(), task.job)
+			return nil, q.ReplaceJob(ctx, queries.ReplaceJobParams{NewJob: rand.Text(), OldJob: task.job})
 		})
 		if err != nil {
 			return task, err
@@ -230,24 +227,26 @@ func (i imports) resolve(ctx context.Context, member string, b selection) (impor
 			return nil, e
 		}
 		defer tx.Rollback()
-		if _, e = tx.ExecContext(ctx, "INSERT OR IGNORE INTO media(id) VALUES(?)", id); e != nil {
+		writes := queries.New(tx)
+		if e = writes.AddMedia(ctx, id); e != nil {
 			return nil, e
 		}
-		if _, e = tx.ExecContext(ctx, `INSERT INTO imported(track,lyrics) VALUES(?,?)
- ON CONFLICT(track) DO UPDATE SET lyrics=excluded.lyrics WHERE imported.lyrics='' AND excluded.lyrics<>''`, id, lyrics); e != nil {
+		if e = writes.SaveImport(ctx, queries.SaveImportParams{Track: id, Lyrics: lyrics}); e != nil {
 			return nil, e
 		}
-		if _, e = tx.ExecContext(ctx, "UPDATE import_tasks SET track=? WHERE job=?", id, task.job); e != nil {
+		if e = writes.CompleteImport(ctx, queries.CompleteImportParams{
+			Track: sql.NullString{String: id, Valid: true}, Job: task.job,
+		}); e != nil {
 			return nil, e
 		}
 		return nil, tx.Commit()
 	})
 	if err != nil && created {
 		// 仅补偿本次新建且未被提交引用的测试文件。
-		var refs int
+
 		check, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		if i.db.QueryRowContext(check, "SELECT count(*) FROM imported WHERE track=?", id).Scan(&refs) == nil && refs == 0 {
+		if refs, e := q.CountImported(check, id); e == nil && refs == 0 {
 			os.Remove(filepath.Join(i.dataDir, id+".audio"))
 		}
 	}

@@ -4,6 +4,9 @@ sql:
     schema: &schemas
       - internal/catalog/sql/001_init.up.sql
       - internal/history/sql/002_events.up.sql
+      - internal/catalog/sql/003_search.up.sql
+      - internal/catalog/sql/004_media.up.sql
+      - internal/catalog/sql/005_imports.up.sql
     queries: internal/catalog/sql/queries.sql
     gen:
       go:
@@ -11,6 +14,7 @@ sql:
         out: internal/catalog/queries
         emit_json_tags: true
         emit_empty_slices: true
+        omit_unused_structs: true
   - engine: sqlite
     schema: *schemas
     queries: internal/history/sql/queries.sql
@@ -20,3 +24,4 @@ sql:
         out: internal/history/queries
         emit_json_tags: true
         emit_empty_slices: true
+        omit_unused_structs: true

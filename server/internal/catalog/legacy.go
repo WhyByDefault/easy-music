@@ -12,6 +12,8 @@ import (
 	"os"
 	"sync"
 	"syscall"
+
+	"github.com/yongchangsong/easy-music/server/internal/catalog/queries"
 )
 
 type legacy struct {
@@ -85,8 +87,7 @@ func (l *legacy) scan(parent context.Context, action, token string) (any, error)
 	}
 	info := before.Sys().(*syscall.Stat_t)
 	source := fmt.Sprintf("%d:%d", info.Dev, info.Ino)
-	var bound string
-	err = l.db.QueryRowContext(ctx, "SELECT identity FROM legacy_source").Scan(&bound)
+	bound, err := queries.New(l.db).LegacyIdentity(ctx)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -157,24 +158,21 @@ func (l *legacy) apply(ctx context.Context, batch, source string, full bool) err
 		return err
 	}
 	defer tx.Rollback()
+	q := queries.New(tx)
 	if full {
-		if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO legacy_source VALUES (?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))", source); err != nil {
+		if err = q.BindSource(ctx, source); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "DELETE FROM locations"); err != nil {
+		if err = q.ClearLocations(ctx); err != nil {
 			return err
 		}
-	} else if _, err = tx.ExecContext(ctx, "UPDATE locations SET seen=0 WHERE seen=1 AND path NOT IN (SELECT value->>'Path' FROM json_each(?))", batch); err != nil {
+	} else if err = q.MarkUnseen(ctx, batch); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO media(id) SELECT value->>'Track' FROM json_each(?)`, batch); err != nil {
+	if err = q.AddScannedMedia(ctx, batch); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO locations(path,digest,track,lyrics,title)
- SELECT value->>'Path',value->>'Digest',value->>'Track',value->>'Lyrics',value->>'Title' FROM json_each(?) WHERE true
- ON CONFLICT(path) DO UPDATE SET digest=excluded.digest,track=excluded.track,lyrics=excluded.lyrics,seen=1
- WHERE digest<>excluded.digest OR lyrics<>excluded.lyrics OR seen=0`, batch)
-	if err != nil {
+	if err = q.SaveLocations(ctx, batch); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -229,11 +227,11 @@ func (l *legacy) delist(r *http.Request) (any, error) {
 		return nil, invalid
 	}
 	return l.write(r.Context(), func() (any, error) {
-		res, err := l.db.ExecContext(r.Context(), "UPDATE media SET manual=1 WHERE id=?", id)
+		n, err := queries.New(l.db).DelistMedia(r.Context(), id)
 		if err != nil {
 			return nil, err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		if n == 0 {
 			return nil, missing
 		}
 		return map[string]bool{"ok": true}, nil
