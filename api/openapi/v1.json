@@ -831,7 +831,7 @@
             }
           },
           "401": {
-            "description": "未认证、会话失效或当前密码错误",
+            "description": "未认证或会话失效",
             "headers": {
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -961,7 +961,7 @@
             }
           },
           "401": {
-            "description": "未认证、会话失效或当前密码错误",
+            "description": "未认证或会话失效",
             "headers": {
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1076,7 +1076,7 @@
             }
           },
           "401": {
-            "description": "未认证、会话失效或当前密码错误",
+            "description": "未认证或会话失效",
             "headers": {
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1227,7 +1227,7 @@
             }
           },
           "401": {
-            "description": "未认证、会话失效或当前密码错误",
+            "description": "未认证或会话失效",
             "headers": {
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1362,7 +1362,7 @@
             }
           },
           "401": {
-            "description": "未认证、会话失效或当前密码错误",
+            "description": "未认证或会话失效",
             "headers": {
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1488,7 +1488,7 @@
             }
           },
           "401": {
-            "description": "未认证、会话失效或当前密码错误",
+            "description": "未认证或会话失效",
             "headers": {
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1620,7 +1620,7 @@
             }
           },
           "401": {
-            "description": "未认证、会话失效或当前密码错误",
+            "description": "未认证或会话失效",
             "headers": {
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1725,7 +1725,7 @@
             }
           },
           "401": {
-            "description": "未认证、会话失效或当前密码错误",
+            "description": "未认证或会话失效",
             "headers": {
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1802,7 +1802,7 @@
     "/v1/auth/password": {
       "post": {
         "operationId": "changeOwnPassword",
-        "description": "成员验证当前密码后改密，吊销全部旧凭据并在原绝对期限内为当前设备签发新会话。",
+        "description": "成员验证当前密码后改密，吊销全部旧凭据，为当前设备轮换凭据并保留原会话 ID 和绝对期限。",
         "security": [
           {
             "bearerAuth": []
@@ -1995,7 +1995,7 @@
             }
           },
           "401": {
-            "description": "未认证、会话失效或当前密码错误",
+            "description": "未认证或会话失效",
             "headers": {
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -2494,7 +2494,7 @@
             "type": "string",
             "minLength": 3,
             "maxLength": 32,
-            "description": "初始管理员用户名"
+            "description": "待创建成员的用户名"
           },
           "password": {
             "type": "string",

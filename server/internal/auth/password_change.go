@@ -39,17 +39,16 @@ func (s *Service) changeOwnPassword(ctx context.Context, actor *AuthenticatedSes
 	if err != nil {
 		return nil, mapStoreError(err)
 	}
-	secrets, err := generateSessionSecrets(actor.Session.Transport)
+	secrets, err := generateSessionTokens(actor.Session.Transport)
 	if err != nil {
 		return nil, mapStoreError(err)
 	}
 
 	entry := auditEntry{action: "auth.change_password", targetType: "user", targetID: actor.User.ID, requestID: requestID}
 	session := actor.Session
-	session.ID = secrets.sessionID
 	user := actor.User
 	err = s.writeAccountAction(ctx, actor, entry, false, func(q *queries.Queries, now time.Time) error {
-		// 当前设备换发独立会话。旧续期令牌的重放仍归属已撤销的旧链，无法影响新凭据。
+		// 保留设备标识供已读取设备列表的客户端撤销，同时结束原续期令牌链。
 		user.AuthVersion++
 		session.AccessExpiresAt = minTime(now.Add(s.accessTTL), session.AbsoluteExpiresAt)
 		session.RefreshExpiresAt = minTime(now.Add(s.refreshTTL), session.AbsoluteExpiresAt)
@@ -59,15 +58,18 @@ func (s *Service) changeOwnPassword(ctx context.Context, actor *AuthenticatedSes
 		}); err != nil {
 			return err
 		}
-		if err := revokeAllMemberSessions(ctx, q, user.ID, "password_changed", now); err != nil {
+		if err := revokeMemberSessions(ctx, q, user.ID, session.ID, "password_changed", now); err != nil {
 			return err
 		}
-		return q.CreateSession(ctx, queries.CreateSessionParams{
-			ID: session.ID, UserID: user.ID, Transport: session.Transport, DeviceName: session.DeviceName,
+		if err := q.DeleteRotatedTokensForSession(ctx, session.ID); err != nil {
+			return err
+		}
+		return q.ReplaceSessionAfterPasswordChange(ctx, queries.ReplaceSessionAfterPasswordChangeParams{
+			ID:              session.ID,
 			AccessTokenHash: hashTokenHex(secrets.accessToken), RefreshTokenHash: hashTokenHex(secrets.refreshToken),
 			CsrfTokenHash: hashOptionalToken(secrets.csrfToken), AuthVersion: user.AuthVersion,
 			AccessExpiresAt: formatDBTime(session.AccessExpiresAt), RefreshExpiresAt: formatDBTime(session.RefreshExpiresAt),
-			AbsoluteExpiresAt: formatDBTime(session.AbsoluteExpiresAt), LastUsedAt: stamp, CreatedAt: stamp,
+			LastUsedAt: stamp,
 		})
 	})
 	if err != nil {

@@ -1178,13 +1178,19 @@ func validatePasswordStrength(pw string) string {
 }
 
 func generateSessionSecrets(transport string) (sessionSecrets, error) {
+	secrets, err := generateSessionTokens(transport)
+	if err != nil {
+		return secrets, err
+	}
+	secrets.sessionID, err = generateOpaqueToken(16)
+	return secrets, err
+}
+
+func generateSessionTokens(transport string) (sessionSecrets, error) {
 	var (
 		out sessionSecrets
 		err error
 	)
-	if out.sessionID, err = generateOpaqueToken(16); err != nil {
-		return out, err
-	}
 	if out.accessToken, err = generateOpaqueToken(32); err != nil {
 		return out, err
 	}

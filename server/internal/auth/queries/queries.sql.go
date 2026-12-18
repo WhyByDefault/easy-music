@@ -149,6 +149,15 @@ func (q *Queries) DeleteExpiredRotatedTokens(ctx context.Context, expiresAt stri
 	return err
 }
 
+const deleteRotatedTokensForSession = `-- name: DeleteRotatedTokensForSession :exec
+DELETE FROM session_rotated_tokens WHERE session_id = ?
+`
+
+func (q *Queries) DeleteRotatedTokensForSession(ctx context.Context, sessionID string) error {
+	_, err := q.db.ExecContext(ctx, deleteRotatedTokensForSession, sessionID)
+	return err
+}
+
 const getRotatedTokenSession = `-- name: GetRotatedTokenSession :one
 SELECT refresh_token_hash, session_id, rotated_at, expires_at
 FROM session_rotated_tokens
@@ -657,6 +666,38 @@ func (q *Queries) MemberOwnsSession(ctx context.Context, arg MemberOwnsSessionPa
 	return exists, err
 }
 
+const replaceSessionAfterPasswordChange = `-- name: ReplaceSessionAfterPasswordChange :exec
+UPDATE sessions
+SET access_token_hash = ?, refresh_token_hash = ?, csrf_token_hash = ?, auth_version = ?,
+    access_expires_at = ?, refresh_expires_at = ?, last_used_at = ?
+WHERE id = ?
+`
+
+type ReplaceSessionAfterPasswordChangeParams struct {
+	AccessTokenHash  string `json:"access_token_hash"`
+	RefreshTokenHash string `json:"refresh_token_hash"`
+	CsrfTokenHash    string `json:"csrf_token_hash"`
+	AuthVersion      int64  `json:"auth_version"`
+	AccessExpiresAt  string `json:"access_expires_at"`
+	RefreshExpiresAt string `json:"refresh_expires_at"`
+	LastUsedAt       string `json:"last_used_at"`
+	ID               string `json:"id"`
+}
+
+func (q *Queries) ReplaceSessionAfterPasswordChange(ctx context.Context, arg ReplaceSessionAfterPasswordChangeParams) error {
+	_, err := q.db.ExecContext(ctx, replaceSessionAfterPasswordChange,
+		arg.AccessTokenHash,
+		arg.RefreshTokenHash,
+		arg.CsrfTokenHash,
+		arg.AuthVersion,
+		arg.AccessExpiresAt,
+		arg.RefreshExpiresAt,
+		arg.LastUsedAt,
+		arg.ID,
+	)
+	return err
+}
+
 const revokeExcessActiveSessionsForUser = `-- name: RevokeExcessActiveSessionsForUser :exec
 UPDATE sessions
 SET revoked_at = ?, revoked_reason = 'session_limit_exceeded'
@@ -691,17 +732,23 @@ func (q *Queries) RevokeExcessActiveSessionsForUser(ctx context.Context, arg Rev
 const revokeMemberSessions = `-- name: RevokeMemberSessions :exec
 UPDATE sessions
 SET revoked_at = ?, revoked_reason = ?
-WHERE user_id = ? AND revoked_at IS NULL
+WHERE user_id = ? AND id <> ? AND revoked_at IS NULL
 `
 
 type RevokeMemberSessionsParams struct {
 	RevokedAt     sql.NullString `json:"revoked_at"`
 	RevokedReason string         `json:"revoked_reason"`
 	UserID        string         `json:"user_id"`
+	KeepSessionID string         `json:"keep_session_id"`
 }
 
 func (q *Queries) RevokeMemberSessions(ctx context.Context, arg RevokeMemberSessionsParams) error {
-	_, err := q.db.ExecContext(ctx, revokeMemberSessions, arg.RevokedAt, arg.RevokedReason, arg.UserID)
+	_, err := q.db.ExecContext(ctx, revokeMemberSessions,
+		arg.RevokedAt,
+		arg.RevokedReason,
+		arg.UserID,
+		arg.KeepSessionID,
+	)
 	return err
 }
 

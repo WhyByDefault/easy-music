@@ -142,7 +142,16 @@ WHERE id = ?;
 -- name: RevokeMemberSessions :exec
 UPDATE sessions
 SET revoked_at = ?, revoked_reason = ?
-WHERE user_id = ? AND revoked_at IS NULL;
+WHERE user_id = ? AND id <> @keep_session_id AND revoked_at IS NULL;
+
+-- name: ReplaceSessionAfterPasswordChange :exec
+UPDATE sessions
+SET access_token_hash = ?, refresh_token_hash = ?, csrf_token_hash = ?, auth_version = ?,
+    access_expires_at = ?, refresh_expires_at = ?, last_used_at = ?
+WHERE id = ?;
+
+-- name: DeleteRotatedTokensForSession :exec
+DELETE FROM session_rotated_tokens WHERE session_id = ?;
 
 -- name: MemberExists :one
 SELECT EXISTS (SELECT 1 FROM users WHERE id = ?);

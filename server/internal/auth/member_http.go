@@ -97,15 +97,8 @@ func (h *HTTPHandlers) handleListMembers(w http.ResponseWriter, r *http.Request)
 		page.NextCursor = &rows[limit-1].ID
 		rows = rows[:limit]
 	}
-	for _, row := range rows {
-		member := contract.AuthUser{
-			ID: row.ID, Username: row.Username, DisplayName: row.DisplayName, Role: row.Role, Status: row.Status,
-		}
-		if lastLogin, err := time.Parse(time.RFC3339Nano, row.LastLoginAt.String); row.LastLoginAt.Valid && err == nil {
-			value := lastLogin.UTC().Format(time.RFC3339Nano)
-			member.LastLoginAt = &value
-		}
-		page.Items = append(page.Items, member)
+	for _, member := range rows {
+		page.Items = append(page.Items, toContractUser(member))
 	}
 	writeJSON(w, r, http.StatusOK, page)
 }
@@ -136,18 +129,8 @@ func (h *HTTPHandlers) handleListDevices(admin bool) http.HandlerFunc {
 			page.NextCursor = &rows[limit-1].ID
 			rows = rows[:limit]
 		}
-		for _, row := range rows {
-			access, accessErr := time.Parse(time.RFC3339Nano, row.AccessExpiresAt)
-			refresh, refreshErr := time.Parse(time.RFC3339Nano, row.RefreshExpiresAt)
-			absolute, absoluteErr := time.Parse(time.RFC3339Nano, row.AbsoluteExpiresAt)
-			if accessErr != nil || refreshErr != nil || absoluteErr != nil {
-				writeProblem(w, r, http.StatusServiceUnavailable, CodeServiceUnavailable, "设备会话状态异常", nil)
-				return
-			}
-			page.Items = append(page.Items, toContractSession(Session{
-				ID: row.ID, Transport: row.Transport, DeviceName: row.DeviceName,
-				AccessExpiresAt: access, RefreshExpiresAt: refresh, AbsoluteExpiresAt: absolute,
-			}))
+		for _, session := range rows {
+			page.Items = append(page.Items, toContractSession(session))
 		}
 		writeJSON(w, r, http.StatusOK, page)
 	}
@@ -206,7 +189,7 @@ func (h *HTTPHandlers) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, row := range rows {
 		page.Items = append(page.Items, contract.AuditSummary{
-			OccurredAt: row.OccurredAt, Action: row.Action, Outcome: row.Outcome, Code: row.Code, RequestID: row.RequestID,
+			OccurredAt: row.OccurredAt.UTC().Format(time.RFC3339Nano), Action: row.Action, Outcome: row.Outcome, Code: row.Code, RequestID: row.RequestID,
 		})
 	}
 	writeJSON(w, r, http.StatusOK, page)

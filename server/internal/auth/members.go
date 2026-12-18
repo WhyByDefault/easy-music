@@ -80,7 +80,7 @@ func (s *Service) setMemberStatus(ctx context.Context, actor *AuthenticatedSessi
 		}); err != nil || status == StatusActive {
 			return err
 		}
-		return revokeAllMemberSessions(ctx, q, id, "member_disabled", now)
+		return revokeMemberSessions(ctx, q, id, "", "member_disabled", now)
 	})
 }
 
@@ -106,13 +106,13 @@ func (s *Service) resetMemberPassword(ctx context.Context, actor *AuthenticatedS
 		}); err != nil {
 			return err
 		}
-		return revokeAllMemberSessions(ctx, q, id, "password_reset", now)
+		return revokeMemberSessions(ctx, q, id, "", "password_reset", now)
 	})
 }
 
-func revokeAllMemberSessions(ctx context.Context, q *queries.Queries, id, reason string, now time.Time) error {
+func revokeMemberSessions(ctx context.Context, q *queries.Queries, id, keepSessionID, reason string, now time.Time) error {
 	return q.RevokeMemberSessions(ctx, queries.RevokeMemberSessionsParams{
-		UserID: id, RevokedReason: reason, RevokedAt: sql.NullString{String: formatDBTime(now), Valid: true},
+		UserID: id, KeepSessionID: keepSessionID, RevokedReason: reason, RevokedAt: sql.NullString{String: formatDBTime(now), Valid: true},
 	})
 }
 
@@ -194,18 +194,37 @@ func memberResourceNotFound() *Error {
 	return &Error{HTTPStatus: http.StatusNotFound, Code: "not_found", Detail: "指定资源不存在"}
 }
 
-func (s *Service) listMembers(ctx context.Context, cursor string, limit int64) ([]queries.ListMembersRow, error) {
-	var rows []queries.ListMembersRow
-	err := s.store.ReadTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		rows, err = queries.New(tx).ListMembers(ctx, queries.ListMembersParams{AfterID: cursor, PageSize: limit + 1})
-		return err
-	})
-	return rows, mapStoreError(err)
+type governanceAudit struct {
+	ID         int64
+	OccurredAt time.Time
+	Action     string
+	Outcome    string
+	Code       string
+	RequestID  string
 }
 
-func (s *Service) listDevices(ctx context.Context, userID, cursor string, limit int64) ([]queries.ListMemberSessionsRow, error) {
-	var rows []queries.ListMemberSessionsRow
+func (s *Service) listMembers(ctx context.Context, cursor string, limit int64) ([]User, error) {
+	var members []User
+	err := s.store.ReadTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		rows, err := queries.New(tx).ListMembers(ctx, queries.ListMembersParams{AfterID: cursor, PageSize: limit + 1})
+		if err != nil {
+			return err
+		}
+		members = make([]User, 0, len(rows))
+		for _, row := range rows {
+			member := User{ID: row.ID, Username: row.Username, DisplayName: row.DisplayName, Role: row.Role, Status: row.Status}
+			if loginAt, err := time.Parse(time.RFC3339Nano, row.LastLoginAt.String); row.LastLoginAt.Valid && err == nil {
+				member.LastLoginAt = &loginAt
+			}
+			members = append(members, member)
+		}
+		return nil
+	})
+	return members, mapStoreError(err)
+}
+
+func (s *Service) listDevices(ctx context.Context, userID, cursor string, limit int64) ([]Session, error) {
+	var sessions []Session
 	err := s.store.ReadTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		q := queries.New(tx)
 		exists, err := q.MemberExists(ctx, userID)
@@ -215,20 +234,49 @@ func (s *Service) listDevices(ctx context.Context, userID, cursor string, limit 
 		if !exists {
 			return memberResourceNotFound()
 		}
-		rows, err = q.ListMemberSessions(ctx, queries.ListMemberSessionsParams{
+		rows, err := q.ListMemberSessions(ctx, queries.ListMemberSessionsParams{
 			UserID: userID, AfterID: cursor, PageSize: limit + 1, Now: formatDBTime(s.now()),
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		sessions = make([]Session, 0, len(rows))
+		for _, row := range rows {
+			access, accessErr := time.Parse(time.RFC3339Nano, row.AccessExpiresAt)
+			refresh, refreshErr := time.Parse(time.RFC3339Nano, row.RefreshExpiresAt)
+			absolute, absoluteErr := time.Parse(time.RFC3339Nano, row.AbsoluteExpiresAt)
+			if err := errors.Join(accessErr, refreshErr, absoluteErr); err != nil {
+				return err
+			}
+			sessions = append(sessions, Session{
+				ID: row.ID, UserID: userID, Transport: row.Transport, DeviceName: row.DeviceName,
+				AccessExpiresAt: access, RefreshExpiresAt: refresh, AbsoluteExpiresAt: absolute,
+			})
+		}
+		return nil
 	})
-	return rows, mapStoreError(err)
+	return sessions, mapStoreError(err)
 }
 
-func (s *Service) listGovernanceAudit(ctx context.Context, cursor, limit int64) ([]queries.ListGovernanceAuditRow, error) {
-	var rows []queries.ListGovernanceAuditRow
+func (s *Service) listGovernanceAudit(ctx context.Context, cursor, limit int64) ([]governanceAudit, error) {
+	var audit []governanceAudit
 	err := s.store.ReadTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var err error
-		rows, err = queries.New(tx).ListGovernanceAudit(ctx, queries.ListGovernanceAuditParams{BeforeID: cursor, PageSize: limit + 1})
-		return err
+		rows, err := queries.New(tx).ListGovernanceAudit(ctx, queries.ListGovernanceAuditParams{BeforeID: cursor, PageSize: limit + 1})
+		if err != nil {
+			return err
+		}
+		audit = make([]governanceAudit, 0, len(rows))
+		for _, row := range rows {
+			occurredAt, err := time.Parse(time.RFC3339Nano, row.OccurredAt)
+			if err != nil {
+				return err
+			}
+			audit = append(audit, governanceAudit{
+				ID: row.ID, OccurredAt: occurredAt, Action: row.Action, Outcome: row.Outcome,
+				Code: row.Code, RequestID: row.RequestID,
+			})
+		}
+		return nil
 	})
-	return rows, mapStoreError(err)
+	return audit, mapStoreError(err)
 }

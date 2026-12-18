@@ -79,6 +79,13 @@ class MemberGovernanceTest(unittest.TestCase):
         self.call("GET", "/v1/admin/members?limit=101", 400, session=self.owner)
         self.call("GET", "/v1/admin/members", 401)
         member = self.login("alice")
+        after_login = self.call("GET", "/v1/admin/members", 200, session=self.owner)[0]["items"]
+        by_name = {row["username"]: row for row in after_login}
+        self.assertEqual(by_name, {
+            "alice": {**alice, "lastLoginAt": member["user"]["lastLoginAt"]},
+            "bob": bob,
+            "owner": self.owner["user"],
+        })
         for method, path, body in (
             ("GET", "/v1/admin/members", None),
             ("POST", "/v1/admin/members", {}),
@@ -93,6 +100,10 @@ class MemberGovernanceTest(unittest.TestCase):
         entry = next(item for item in audit if item["requestId"] == trace)
         self.assertEqual(set(entry), {"action", "occurredAt", "outcome", "code", "requestId"})
         self.assertEqual((entry["action"], entry["outcome"]), ("member.create", "success"))
+        first = self.call("GET", "/v1/admin/audit?limit=1", 200, session=self.owner)[0]
+        remaining = self.call("GET", "/v1/admin/audit?cursor=" + first["nextCursor"], 200,
+                              session=self.owner)[0]
+        self.assertEqual(first["items"] + remaining["items"], audit)
 
     def refresh(self, session, expected=200, port=None):
         return self.call("POST", "/v1/auth/refresh", expected, port=port,
@@ -116,8 +127,10 @@ class MemberGovernanceTest(unittest.TestCase):
         self.call("PATCH", base + "/status", 204, session=self.owner, body={"status": "active"})
         self.assert_revoked(first)
         before_reset = self.login("alice")
+        second_before_reset = self.login("alice")
         self.call("POST", base + "/password", 204, session=self.owner, body={"password": self.new_password})
         self.assert_revoked(before_reset)
+        self.assert_revoked(second_before_reset)
         self.login("alice", expected=401)
         self.login("alice", self.new_password)
 
@@ -200,7 +213,7 @@ class MemberGovernanceTest(unittest.TestCase):
         for value in (self.password, phone["accessToken"], tablet["refreshToken"], other["accessToken"]):
             self.assertNotIn(value, diagnostic)
 
-    def test_v06_bearer_password_change_replaces_current_device_only(self):
+    def test_v06_bearer_password_change_rotates_current_device_only(self):
         self.create("alice")
         original_phone = self.login("alice", device="Phone")
         phone = self.refresh(original_phone)
@@ -214,13 +227,23 @@ class MemberGovernanceTest(unittest.TestCase):
         })[0]
         for old in (original_phone, phone, tablet):
             self.assert_revoked(old)
-        self.assertNotEqual(changed["session"]["id"], phone["session"]["id"])
+        self.assertEqual(changed["session"]["id"], phone["session"]["id"])
         self.assertEqual(changed["session"]["deviceName"], "Phone")
         self.assertEqual(changed["session"]["absoluteExpiresAt"], phone["session"]["absoluteExpiresAt"])
         self.assertEqual(self.call("GET", "/v1/auth/sessions", 200, session=changed)[0],
                          {"items": [changed["session"]]})
+        self.processes.close()
+        self.server = self.processes.enter_context(EasyMusicProcess(self.env, stderr=self.log))
+        for old in (original_phone, phone, tablet):
+            self.assert_revoked(old)
+        self.call("GET", "/v1/auth/me", 200, session=changed)
+        changed = self.refresh(changed)
         self.login("alice", expected=401)
         self.login("alice", self.new_password)
+        previous_id = phone["session"]["id"]
+        member_id = phone["user"]["id"]
+        self.call("DELETE", f"/v1/admin/members/{member_id}/sessions/{previous_id}", 204, session=self.owner)
+        self.assert_revoked(changed)
 
     def test_v06_cookie_password_change_requires_csrf_and_rotates_cookies(self):
         self.create("alice")
@@ -251,3 +274,40 @@ class MemberGovernanceTest(unittest.TestCase):
         cleared, _ = parse_set_cookies(clear)
         self.assertEqual(cleared, {name: "" for name in replacement})
         self.call("GET", "/v1/auth/me", 401, cookies=replacement)
+
+    def test_v06_password_change_limit_is_shared_by_member_devices(self):
+        self.create("alice")
+        phone = self.login("alice", device="Phone")
+        tablet = self.login("alice", device="Tablet")
+        path = "/v1/auth/password"
+        payload = {"currentPassword": "incorrect-password", "newPassword": self.new_password}
+        for session in (phone, tablet, phone, tablet, phone):
+            result, _, _ = self.call("POST", path, 401, session=session, body=payload)
+            self.assertEqual(result["code"], "invalid_credentials")
+        status, headers, raw, _ = http_call(self.server.port, "POST", path, payload,
+                                          {"Authorization": "Bearer " + tablet["accessToken"]})
+        self.assertEqual(status, 429)
+        self.assertEqual(json.loads(raw)["code"], "rate_limited")
+        self.assertGreater(int(headers["Retry-After"]), 0)
+        self.call("POST", path, 401, session=self.owner, body=payload)
+
+    def test_v05_admin_self_governance_clears_cookie_credentials(self):
+        self.create("backup", "admin")
+        origin = f"http://127.0.0.1:{self.server.port}"
+        base = f"/v1/admin/members/{self.owner['user']['id']}"
+        cases = (
+            ("POST", base + "/password", self.password, {"password": self.new_password}),
+            ("PATCH", base + "/status", self.new_password, {"status": "disabled"}),
+        )
+        for method, path, password, payload in cases:
+            with self.subTest(method=method):
+                session, _, set_cookies = self.call("POST", "/v1/auth/login", 200, body={
+                    "username": "owner", "password": password,
+                }, headers={"Origin": origin})
+                cookies, _ = parse_set_cookies(set_cookies)
+                headers = {"Origin": origin, "X-CSRF-Token": session["csrfToken"]}
+                _, _, clear = self.call(method, path, 204, body=payload, cookies=cookies, headers=headers)
+                cleared, _ = parse_set_cookies(clear)
+                self.assertEqual(cleared, {name: "" for name in cookies})
+                self.call("GET", "/v1/auth/me", 401, cookies=cookies)
+                self.call("POST", "/v1/auth/refresh", 401, body={}, cookies=cookies, headers=headers)

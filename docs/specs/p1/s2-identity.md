@@ -44,7 +44,7 @@ P1-03 交付登录、续期和当前会话退出，P1-04 负责账号状态变�
 
 - 建号须提交 `username`、`password` 和 `role`，`displayName` 缺省时使用规范化后的用户名。重复名返回 `409 username_conflict`。停用最后一位启用的管理员返回 `409 last_active_admin`。启停提交目标 `status`，重置提交新 `password`。
 - 列表默认每页 20 条，最多 100 条。将上页的 `nextCursor` 原样作为下页的 `cursor`，保留原资源路径。设备列表只包含仍可续期的会话，越权设备标识和不存在的设备标识均返回 `404`。治理审计只返回动作、结果、业务码、时间和追踪号。
-- 本人提交 `currentPassword` 和 `newPassword`。改密复用带并发槽位的 Argon2id，每位成员在 15 分钟内最多提交 5 次改密请求。成功时当前设备获得新会话 ID 与新凭据，沿用原绝对到期时间。客户端须替换本地会话数据。原设备会话链的旧续期凭据均已失效。
+- 本人提交 `currentPassword` 和 `newPassword`。改密复用带并发槽位的 Argon2id，每位成员在 15 分钟内最多提交 5 次改密请求。成功时当前设备获得新凭据，沿用原会话 ID 和绝对到期时间。客户端须替换本地凭据。原设备会话链的旧续期凭据均已失效。
 - Cookie 写操作沿用同源与 CSRF 校验，撤销设备的 `DELETE` 请求也须发送 `Content-Type: application/json`。撤销当前 Cookie 会话、管理员停用本人或重置本人密码时，响应会清除对应 Cookie。
 
 ## 验收入口
