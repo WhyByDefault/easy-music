@@ -1,6 +1,6 @@
 # V02 · 两种 SQLite 驱动
 
-按 [ADR 0002](../adr/0002-sqlite.md) 对照[两个候选](../../THIRD_PARTY.md)。在 server 下运行 `sqlc generate`（1.31.1）并用 `git diff --exit-code -- internal/catalog/queries` 核对。CRUD 采用生成查询，FTS5、诊断和 VACUUM INTO 采用显式 SQL。服务使用 6 个连接上限、WAL、FULL、5 秒忙等待、外键检查和相同的触发器索引。仅在隔离目录用 `-store new` 显式新建，不升级旧库。快照恢复到新目录，禁止覆盖已有文件。
+按 [ADR 0002](../adr/0002-sqlite.md) 对照[两个候选](../../THIRD_PARTY.md)。在 server 下运行 `sqlc generate`（1.31.1）并用 `git status --short -- internal/catalog/queries internal/history/queries` 核对。CRUD 采用生成查询，FTS5、诊断和 VACUUM INTO 采用显式 SQL。服务使用 6 个连接上限、WAL、FULL、5 秒忙等待、外键检查和相同的触发器索引。仅在隔离目录用 `-store new` 显式新建，不升级旧库。快照恢复到新目录，禁止覆盖已有文件。
 
 ## 复现
 

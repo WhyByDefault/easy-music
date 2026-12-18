@@ -1,6 +1,6 @@
 # 本地工程入口
 
-使用 Git、Python 3.9+、C 编译器和 Go 1.26.12（模块最低 1.26.0）。在仓库根目录执行，允许本机回环连接。
+使用 Git、Python 3.9+、sqlc v1.31.1、C 编译器和 Go 1.26.12（模块最低 1.26.0）。在仓库根目录执行，允许本机回环连接。
 
 ```sh
 ./scripts/check.sh
@@ -128,3 +128,7 @@ PYTHONPATH=scripts/p0 python3 scripts/contract/smoke.py --android emulator-5584
 实测 macOS arm64、Python 3.15.2、Go 1.26.12、OpenJDK 21.0.13.1、D8 8.6.2-dev、ADB 37.0.3 和 Android 15（API 35）模拟器。脚本编译临时 DEX，通过 dalvikvm 和 Android 自带的 org.json 从 10.0.2.2 访问宿主机回环端口，结束后清理设备上的样例。两端依次核对缺省能力、增加未知字段的响应、503 not_ready、恢复、原音开启和导入开启。新增字段用真实成功结果扩展后经 HTTP 回放，其他场景下两端直接请求该场景共用的 Go 实例。输出顺序为 API 版本、程序版本、原音、转码、导入，失败时输出状态和业务码。
 
 另用隔离的无界面 Chrome 159.0.8154.108 验证同源读取。使用上述 tsc 命令，将 `--allowImportingTsExtensions --noEmit` 换为 `--rewriteRelativeImportExtensions --outDir tmp/web`。在临时静态页中以模块方式导入 `sample.js` 的 `sample`，将同源 `/v1/info` 转发到 Go 回环端口并保留追踪头。临时移走隔离数据目录后再恢复，`await sample("/v1/info")` 的结果依次为 `v1 p0 false false false`、`503 not_ready`、`v1 p0 false false false`。这项手工验证未纳入 CI。未覆盖 Android 真机和完整应用。
+
+## 本地检查环境
+
+已有 Go、sqlc 可放在项目 tmp/tools/go/bin 和 tmp/tools 或使用 PATH。执行 `./scripts/local.sh` 检查工具并创建项目缓存，再用 `./scripts/local.sh ./scripts/check.sh` 和 `./scripts/local.sh sh scripts/checks/race.sh` 分别运行常规与竞态检查。脚本不安装工具。生成检查在临时副本对照曲库与历史两个完整目录，失败时在 server 运行 sqlc generate 并审读差异。

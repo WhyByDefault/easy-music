@@ -16,6 +16,8 @@ for variant in pure cgo; do
 done
 failed=0
 for variant in pure cgo cgo pure pure cgo; do
-  P0_BINARY="$out/$variant" python3 scripts/p0/bench_drivers.py || failed=1
+  P0_BINARY="$out/$variant" python3 scripts/p0/bench_drivers.py >> "$out/results" || failed=1
 done
+cat "$out/results"
+python3 scripts/p0/evidence.py drivers "$out/results"
 exit "$failed"

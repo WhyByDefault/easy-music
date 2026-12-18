@@ -25,6 +25,6 @@ EasyMusic is a self-hosted music project for households and small groups. Point 
 
 Engineering specifications are currently in Simplified Chinese. The public guides are available in both languages.
 
-Run `./scripts/check.sh` from the repository root with Git, Python 3.9+, Go 1.26.12 and a C compiler for the SQLite comparison. It checks documents, builds the prototype and tests real HTTP requests. Start it with `server/bin/p0 -data "$(mktemp -d)"` and check `curl http://127.0.0.1:8080/v1/health`. Stop with Ctrl+C.
+Run `./scripts/check.sh` from the repository root with Git, Python 3.9+, sqlc v1.31.1, Go 1.26.12 and a C compiler for the SQLite comparison. It checks documents, builds the prototype and tests real HTTP requests. Start it with `server/bin/p0 -data "$(mktemp -d)"` and check `curl http://127.0.0.1:8080/v1/health`. Stop with Ctrl+C.
 
 [Apache License 2.0](LICENSE) · [Third-party materials](THIRD_PARTY.md)

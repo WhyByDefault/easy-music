@@ -3,11 +3,15 @@ set -eu
 
 cd "$(dirname "$0")/.."
 python3 scripts/check_docs.py
+python3 -m unittest discover -s scripts/checks -v
+sh scripts/checks/generated.sh
 python3 scripts/contract/generate.py
 python3 -m unittest discover -s scripts/contract -v
 (
     cd server
+    go mod verify
     go vet ./...
+    CGO_ENABLED=1 go vet -tags sqlite_cgo,sqlite_fts5 ./...
     go test ./...
     CGO_ENABLED=0 go build -trimpath -o bin/p0 ./cmd/p0
 )
