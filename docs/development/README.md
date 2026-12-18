@@ -112,20 +112,20 @@ python3 scripts/contract/generate.py
 ./scripts/check.sh
 ```
 
-检查入口会比较生成物，在隔离副本中删除必填字段、更改类型、新增可选字段、制造生成物漂移，再构建并实测 Go 服务。CI 另跑 [TypeScript 样例](../../admin/contract/sample.ts)。本机使用 Node.js 22.23.4 的内置 TypeScript 支持和 fetch，类型检查另用已有的 TypeScript 5.9.3。
+检查入口会比较生成物，在隔离副本中删除必填字段、更改类型、新增可选字段、制造生成物漂移，再构建并实测 Go 服务。CI 随后运行与本地相同的跨端检查。静态检查无需服务或设备，HTTP 验证使用前面构建的 `server/bin/p0`。
 
 ```sh
-tsc --strict --target es2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --noEmit admin/contract/*.ts
-PYTHONPATH=scripts/p0 python3 scripts/contract/smoke.py
+./scripts/local.sh --contract
+./scripts/local.sh --contract --smoke
+./scripts/local.sh --contract --android emulator-5584
 ```
 
-同时验证 [Kotlin 样例](../../android/contract/Sample.kt)时，启动本机 Android 模拟器，设置 ANDROID_HOME 指向 SDK、KOTLIN_LIB 指向已有 Gradle 8.11.1 发行包的 lib 目录（含 Kotlin 2.0.20 编译器和标准库）。将 JDK 21、SDK platform-tools 及 build-tools/35.0.1 加入 PATH，安装环境须已有 platforms/android-35。以下序列号替换为 `adb devices` 中的目标模拟器。
+- 默认严格检查 [TypeScript](../../admin/contract/sample.ts) 并编译 [Kotlin](../../android/contract/Sample.kt) 到临时 JAR。加 `--smoke` 后再运行 Node.js 样例。加 `--android` 时编译临时 DEX 并运行两端样例，用 `adb devices` 中的本机模拟器序列号替换示例。
+- 入口只选用已有工具。Node.js 使用 22.18 以上的 22.x 或 24+，优先 PATH，再查 fnm 与 CI 缓存。TypeScript 使用 5.9.3，可将该版本发行包解到 `tmp/tools/typescript`（含 `bin/tsc`），或在 PATH 提供 tsc。CI 下载该版本并核对 SHA-256。
+- 使用 JDK 21 和 Android SDK Platform 35，按需设置 JAVA_HOME 和 ANDROID_HOME。Kotlin 可显式指定 KOTLIN_LIB 为 Gradle 8.11.1 发行包的 lib 目录，未指定时优先 PATH 的 kotlinc，再查本地 Gradle 8.11.1 缓存。模拟器验证另需 SDK platform-tools 和 build-tools/35.0.1。
+- 只复查 TypeScript 时可运行 `tsc --strict --target es2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --noEmit admin/contract/*.ts`。
 
-```sh
-PYTHONPATH=scripts/p0 python3 scripts/contract/smoke.py --android emulator-5584
-```
-
-实测 macOS arm64、Python 3.15.2、Go 1.26.12、OpenJDK 21.0.13.1、D8 8.6.2-dev、ADB 37.0.3 和 Android 15（API 35）模拟器。脚本编译临时 DEX，通过 dalvikvm 和 Android 自带的 org.json 从 10.0.2.2 访问宿主机回环端口，结束后清理设备上的样例。两端依次核对缺省能力、增加未知字段的响应、503 not_ready、恢复、原音开启和导入开启。新增字段用真实成功结果扩展后经 HTTP 回放，其他场景下两端直接请求该场景共用的 Go 实例。输出顺序为 API 版本、程序版本、原音、转码、导入，失败时输出状态和业务码。
+实测 macOS arm64、Python 3.15.2、Go 1.26.12、Node.js 22.23.4、TypeScript 5.9.3、Kotlin 2.0.20、OpenJDK 21.0.13.1（新入口复验用 21.0.5）、D8 8.6.2-dev、ADB 37.0.3 和 Android 15（API 35）模拟器。脚本编译临时 DEX，通过 dalvikvm 和 Android 自带的 org.json 从 10.0.2.2 访问宿主机回环端口，结束后清理设备上的样例。两端依次核对缺省能力、增加未知字段的响应、503 not_ready、恢复、原音开启和导入开启。新增字段用真实成功结果扩展后经 HTTP 回放，其他场景下两端直接请求该场景共用的 Go 实例。输出顺序为 API 版本、程序版本、原音、转码、导入，失败时输出状态和业务码。
 
 另用隔离的无界面 Chrome 159.0.8154.108 验证同源读取。使用上述 tsc 命令，将 `--allowImportingTsExtensions --noEmit` 换为 `--rewriteRelativeImportExtensions --outDir tmp/web`。在临时静态页中以模块方式导入 `sample.js` 的 `sample`，将同源 `/v1/info` 转发到 Go 回环端口并保留追踪头。临时移走隔离数据目录后再恢复，`await sample("/v1/info")` 的结果依次为 `v1 p0 false false false`、`503 not_ready`、`v1 p0 false false false`。这项手工验证未纳入 CI。未覆盖 Android 真机和完整应用。
 

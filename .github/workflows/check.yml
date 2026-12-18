@@ -27,13 +27,15 @@ jobs:
           echo "$RUNNER_TEMP/sqlc-bin" >> "$GITHUB_PATH"
       - name: 校验文档、构建并实测本机服务
         run: ./scripts/check.sh
-      - name: 运行 TypeScript 契约样例
+      - name: 严格检查 TypeScript、编译 Kotlin 并运行 Web 契约样例
         run: |
-          for bin in "$RUNNER_TOOL_CACHE"/node/22.*/x64/bin; do
-            if [ -x "$bin/node" ]; then export PATH="$bin:$PATH"; fi
-          done
-          node --version
-          PYTHONPATH=scripts/p0 python3 scripts/contract/smoke.py
+          curl -fsSL --retry 3 https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz -o "$RUNNER_TEMP/typescript.tgz"
+          echo "10e108c9cf7d5f2879053dff18515fb405abf2ccef63eaaf017d9c571687a1d3  $RUNNER_TEMP/typescript.tgz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/typescript"
+          tar -xzf "$RUNNER_TEMP/typescript.tgz" --strip-components=1 -C "$RUNNER_TEMP/typescript"
+          export PATH="$RUNNER_TEMP/typescript/bin:$PATH"
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          ./scripts/local.sh --contract --smoke
       - name: 准备音频实验工具
         run: |
           sudo apt-get update
