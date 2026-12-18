@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from service import Service, request
+from tool_gate import ToolGate
 
 
 def tone(path, hz=440):
@@ -31,11 +32,13 @@ class Scan(unittest.TestCase):
         self.copy = self.root / ".easymusic/imports/song.flac"
         self.copy.parent.mkdir()
         shutil.copyfile(self.source, self.copy)
+        self.gate = ToolGate(self.data.parent)
         self.server = self.start("new")
         self.addCleanup(lambda: self.server.__exit__())
 
     def start(self, mode):
-        return Service(self.data, 0, "-store", mode, "-legacy", self.root).__enter__()
+        return Service(self.data, 0, "-store", mode, "-legacy", self.root,
+                       "-ffmpeg", self.gate.tool).__enter__()
 
     def scan(self, action, data=None, status=200):
         before = manifest(self.root)
@@ -177,16 +180,16 @@ class Scan(unittest.TestCase):
 
     def test_cancel(self):
         from concurrent.futures import ThreadPoolExecutor
-        import time
         self.confirm()
         initial = self.tracks()
         self.copy.unlink()
         for i in range(20):
             shutil.copyfile(self.source, self.root / f"{i}.flac")
         with ThreadPoolExecutor(1) as pool:
-            pending = pool.submit(self.scan, "full", status=503)
-            time.sleep(0.08)
-            self.scan("cancel")
+            with self.gate.pause() as wait:
+                pending = pool.submit(self.scan, "full", status=503)
+                wait()
+                self.scan("cancel")
             pending.result()
         self.assertEqual(initial, self.tracks())
 

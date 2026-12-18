@@ -13,6 +13,7 @@ from unittest.mock import patch
 from service import Service, request
 from test_audio import stream
 from test_scan import tone
+from tool_gate import ToolGate
 
 
 class Relay(BaseHTTPRequestHandler):
@@ -277,6 +278,18 @@ exec ffmpeg "$@"
             self.assertEqual([x["id"] for x in app.call("GET", "imports/playlist")["items"]],
                              [a["id"], b["id"]])
 
+    def test_running_timeout_then_resume(self):
+        self.relay.states = ["running"] * 100
+        with self.service() as app:
+            self.assertEqual(self.add(app, status=502)["code"], "transfer_failed")
+            self.assertTrue(self.relay.states)
+            self.assertEqual(app.call("GET", "imports/playlist")["items"], [])
+            self.relay.states.clear()
+            item = self.add(app)
+            self.assertEqual(self.relay.created, ["A"])
+            self.assertEqual(app.call("GET", "imports/playlist")["items"],
+                             [dict(id=item["id"], title="A")])
+
     def test_peer_after_lost_receipt(self):
         self.relay.lose_receipt = True
         with self.service() as app:
@@ -319,7 +332,8 @@ class Imports(unittest.TestCase):
             s.audio["C"] = s.audio["A"]
             Thread(target=s.serve_forever, daemon=True).start()
             self.addCleanup(s.shutdown)
-            args = ("-legacy", music, "-relay-port", str(s.server_port))
+            gate = ToolGate(Path(root))
+            args = ("-legacy", music, "-relay-port", str(s.server_port), "-ffmpeg", gate.tool)
 
             def add(t, status=200, member="demo"):
                 return request(app.port, "POST", "imports/add", dict(title=t, key=t, append=True),
@@ -328,16 +342,15 @@ class Imports(unittest.TestCase):
             with Service(data, 0, "-store", "new", *args) as app:
                 token = app.call("POST", "legacy/preview")["token"]
                 app.call("POST", "legacy/confirm", {"token": token})
-                import time
                 with ThreadPoolExecutor(1) as pool:
-                    pending = pool.submit(add, "A")
-                    deadline = time.monotonic() + 3
-                    while not list(data.glob(".stage-*")) and time.monotonic() < deadline:
-                        time.sleep(.001)
-                    self.assertTrue(list(data.glob(".stage-*")))
-                    stats = app.call("POST", "legacy/full")
-                    self.assertEqual((stats["files"], stats["unsupported"]), (1, 0))
+                    with gate.pause() as wait:
+                        pending = pool.submit(add, "A")
+                        wait()
+                        self.assertEqual(len(list(data.glob(".stage-*"))), 1)
+                        stats = app.call("POST", "legacy/full")
+                        self.assertEqual((stats["files"], stats["unsupported"]), (1, 0))
                     a = pending.result()
+                    self.assertFalse(list(data.glob(".stage-*")))
                 s.expire = True
                 add("B", 409)
                 s.cut = True

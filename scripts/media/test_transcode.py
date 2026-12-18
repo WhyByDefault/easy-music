@@ -1,4 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import http.client
 import json
 from pathlib import Path
 import subprocess
@@ -9,6 +11,7 @@ import unittest
 
 from service import Service, wire
 from test_audio import check_multipart, stream, sample
+from tool_gate import ToolGate
 
 
 class Transcode(unittest.TestCase):
@@ -80,8 +83,15 @@ exec ffmpeg "$@"
 
     def test_sharing(self):
         import socket
-        with self.start() as self.server, ThreadPoolExecutor(6) as pool:
-            gate = threading.Barrier(6)
+        probe = self.data / "probe"
+        probe.write_text("""#!/bin/sh
+echo $$ >> "$(dirname "$0")/probes"
+exec ffprobe "$@"
+""")
+        probe.chmod(0o700)
+        with self.start("-ffprobe", probe) as self.server, ThreadPoolExecutor(6) as pool:
+            gate = threading.Barrier(6, timeout=5)
+            encoding = threading.Event()
 
             def read(i):
                 gate.wait()
@@ -89,7 +99,7 @@ exec ffmpeg "$@"
                 if i == 0:
                     with socket.create_connection(("127.0.0.1", self.server.port)) as s:
                         s.sendall(b"GET /v1/audio/1?quality=128 HTTP/1.1\r\nHost: localhost\r\nX-P0-Member: demo\r\n\r\n")
-                        time.sleep(.08)
+                        self.assertTrue(encoding.wait(5))
                     return None
                 with stream(self.server, track="1?quality=128") as r:
                     first = r.read(1)
@@ -98,9 +108,15 @@ exec ffmpeg "$@"
                     return first + r.read(), round(elapsed * 1000, 2)
 
             futures = [pool.submit(read, i) for i in range(6)]
-            peak = [0, 0]
+            peak = [0, 0, 0]
+            probes = self.data / "probes"
             while not all(f.done() for f in futures):
-                for i, pid in enumerate([self.server.process.pid] + self.calls.read_text().splitlines()[:1]):
+                encoders = self.calls.read_text().splitlines()
+                if encoders:
+                    encoding.set()
+                # 排除启动时对源文件的探测，仅采样冷缓存请求中的产物校验。
+                pids = [self.server.process.pid, *encoders[:1], *probes.read_text().splitlines()[1:2]]
+                for i, pid in enumerate(pids):
                     try:
                         for line in Path(f"/proc/{pid}/status").read_text().splitlines():
                             if line.startswith("VmHWM:"):
@@ -121,7 +137,8 @@ exec ffmpeg "$@"
                 self.assertEqual(r.read(), replay[100:])
             self.assertTrue(all(data == replay for data, _ in results))
             self.assertEqual(self.count(), 1)
-            print("Go/FFmpeg KiB", peak, "首字节 ms", [t for _, t in results])
+            self.assertEqual(len(probes.read_text().splitlines()), 2)
+            print("Go/FFmpeg/ffprobe KiB", peak, "首字节 ms", [t for _, t in results])
             with stream(self.server, track="1?quality=128") as r:
                 first = r.read(1)
                 self.clear()
@@ -143,7 +160,9 @@ exec ffmpeg "$@"
             self.assertEqual(self.count(), 4)
         with self.start("-cache-bytes", "1") as self.server:
             (self.data / "fail").touch()
+            before = set(self.data.iterdir())
             self.play(64, 503)
+            self.assertEqual(set(self.data.iterdir()), before)
             self.assertFalse(list(self.data.glob("aac-*")))
             (self.data / "fail").unlink()
             self.assertEqual(self.play(64), self.play(64))
@@ -218,19 +237,28 @@ esac
                             self.probe(product, q)
                         self.assertEqual(self.count() - before, int(rate > upper and jobs == "1"))
 
+    def gated_encoder(self):
+        gate = ToolGate(self.data)
+        self.tool.write_text(self.tool.read_text().replace("exec ffmpeg", "exec ./gated-ffmpeg"))
+        return gate
+
     def test_clear_during_encoding(self):
-        with self.start() as self.server, ThreadPoolExecutor(2) as pool:
-            first = pool.submit(self.play, 64)
-            deadline = time.monotonic() + 4
-            while self.count() < 1 and time.monotonic() < deadline:
-                time.sleep(.005)
-            self.assertEqual(self.count(), 1)
-            second = pool.submit(self.play, 128)
-            time.sleep(.05)
-            self.assertEqual(self.count(), 1)
-            self.assertFalse(first.done())
-            self.clear()
-            second.result()
+        gate = self.gated_encoder()
+        with self.start() as self.server, ThreadPoolExecutor(1) as pool, \
+                closing(http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=10)) as conn:
+            with gate.pause() as wait:
+                first = pool.submit(self.play, 64)
+                wait()
+                self.assertEqual(self.count(), 1)
+                conn.request("GET", "/v1/audio/1?quality=128", headers={"X-P0-Member": "demo"})
+                self.assertFalse(first.done())
+                self.clear()
+                self.assertEqual(self.count(), 1)
+            with conn.getresponse() as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader("X-Quality"), "128")
+                self.assertEqual(response.getheader("Content-Type"), "audio/mp4")
+                self.assertTrue(response.read())
             self.assertEqual(first.result(), self.play(64))
             self.assertEqual(self.count(), 3)
 
@@ -261,12 +289,12 @@ truncate -s 64000 "$path"'''))
             self.probe(self.play(64), 64)
 
     def test_delist_during_encoding(self):
+        gate = self.gated_encoder()
         with self.start() as self.server, ThreadPoolExecutor(1) as pool:
-            pending = pool.submit(self.play, 256, 410)
-            deadline = time.monotonic() + 4
-            while self.count() < 1 and time.monotonic() < deadline:
-                time.sleep(.005)
-            self.assertEqual(self.count(), 1)
-            (self.data / "delisted").touch()
-            self.play(256, 410)
+            with gate.pause() as wait:
+                pending = pool.submit(self.play, 256, 410)
+                wait()
+                self.assertEqual(self.count(), 1)
+                (self.data / "delisted").touch()
+                self.play(256, 410)
             pending.result()
