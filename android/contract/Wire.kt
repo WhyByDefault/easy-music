@@ -558,7 +558,7 @@ fun readCatalogUploadItem(o: JSONObject) = CatalogUploadItem(
     readString(o.get("itemId"), 1, 64, null, null, false),
     readString(o.get("status"), null, null, setOf("pending", "created", "duplicate", "failed"), null, false),
     if (o.has("trackId")) readString(o.get("trackId"), 1, 64, null, null, false) else null,
-    if (o.has("code")) readString(o.get("code"), null, null, setOf("invalid_filename", "unsupported_format", "item_too_large", "invalid_audio", "processing_timeout", "interrupted"), null, false) else null
+    if (o.has("code")) readString(o.get("code"), null, null, setOf("invalid_filename", "unsupported_format", "item_too_large", "invalid_audio", "item_unavailable", "processing_timeout", "interrupted"), null, false) else null
 )
 
 data class CatalogUploadBatch(

@@ -97,3 +97,5 @@ Schema v3 adds tables for sources, scan tasks, tracks, copies, and covers. Check
 ## Upload managed audio in batches
 
 Admins can submit audio and review each result through the [batch upload API](../api/openapi/README.md#正式批量上传). The server stores managed audio in `<dataDir>/uploads`. Keep the database, cache, temporary files, backup destination, and read-only music folders outside this directory. When restoring a full backup, restore the managed files with the corresponding database snapshot.
+
+When an upload reports `item_unavailable` for an existing managed copy, restore access to that copy, then resubmit the failed item with its original batch and item IDs.

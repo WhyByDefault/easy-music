@@ -62,12 +62,11 @@ func serve(w http.ResponseWriter, r *http.Request, media *catalogscan.OriginalAu
 	switch {
 	case r.Method == http.MethodHead:
 		r.Header.Del("Range")
-	case !validRange(r.Header.Values("Range")):
-		// 先由 ServeContent 按顺序计算前置条件，再对无效范围返回 416。
-		r.Header.Set("Range", "bytes=invalid")
 	case len(ifRange) > 0 && (len(ifRange) != 1 || ifRange[0] != etag):
-		// If-Range 必须与实际字节的强 ETag 完全相同。
+		// 验证值不符时忽略整个 Range，ServeContent 仍先核对 If-Match 等前置条件。
 		r.Header.Del("Range")
+	case !validRange(r.Header.Values("Range")):
+		r.Header.Set("Range", "bytes=invalid")
 	}
 	r.Header.Del("If-Range")
 	for _, name := range [...]string{"If-Match", "If-None-Match"} {
@@ -81,6 +80,12 @@ func serve(w http.ResponseWriter, r *http.Request, media *catalogscan.OriginalAu
 	out := &audioResponse{ResponseWriter: w, size: media.Size, deadline: http.NewResponseController(w)}
 	// 文件修改时间不能区分来自不同挂载的副本，只使用强 ETag 作续传验证条件。
 	http.ServeContent(out, r, "", time.Time{}, media.Reader(r.Context()))
+	if r.Method == http.MethodGet && !out.rejected {
+		// ServeContent 会忽略响应开始后的复制错误。对比已写入字节和声明长度以保留截断诊断。
+		if length, err := strconv.ParseInt(w.Header().Get("Content-Length"), 10, 64); err == nil && out.written < length {
+			platform.SetDiagnosticErrorCode(w, "audio_stream_interrupted")
+		}
+	}
 }
 
 // 额外限制段数和语法。区间裁切、重叠总量和多段封装由标准库处理。
@@ -123,6 +128,7 @@ type audioResponse struct {
 	size     int64
 	deadline *http.ResponseController
 	rejected bool
+	written  int64
 }
 
 func (w *audioResponse) WriteHeader(status int) {
@@ -154,7 +160,9 @@ func (w *audioResponse) Write(data []byte) (int, error) {
 	if err := w.deadline.SetWriteDeadline(time.Now().Add(writeIdleTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		return 0, err
 	}
-	return w.ResponseWriter.Write(data)
+	n, err := w.ResponseWriter.Write(data)
+	w.written += int64(n)
+	return n, err
 }
 
 func writeProblem(w http.ResponseWriter, status int, code, detail string) {

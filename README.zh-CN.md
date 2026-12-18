@@ -39,6 +39,6 @@ EASYMUSIC_DATA_DIR="$(mktemp -d)" server/bin/easymusic
 
 ## 播放原音
 
-使用成员账号登录后，通过 `GET /v1/audio/{id}` 读取共享曲库中的曲目。用 `HEAD` 获取媒体类型、文件长度和强 ETag。续传时同时发送字节 `Range` 和携带上次 ETag 的 `If-Range`。收到匹配的 206 时追加字节，收到 200 时用完整原音覆盖已有片段。管理员试听沿用相同的可用性规则。参见[原音接口](api/openapi/README.md#正式原音读取)。
+使用成员账号登录后，通过 `GET /v1/audio/{id}` 读取共享曲库中的曲目。用 `HEAD` 获取媒体类型、文件长度和强 ETag。续传时同时发送字节 `Range` 和携带上次 ETag 的 `If-Range`。验证值过期时，服务会忽略整个范围，包括格式无效或超出八段的请求。按 `Content-Length` 核对响应正文完整性。收到完整且匹配的 206 时追加字节，收到完整 200 时用原音覆盖已有片段。管理员试听沿用相同的可用性规则。参见[原音接口](api/openapi/README.md#正式原音读取)。
 
 [Apache License 2.0](LICENSE) · [第三方材料](THIRD_PARTY.md)
