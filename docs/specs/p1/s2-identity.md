@@ -23,6 +23,14 @@ P1-03 交付登录、续期和当前会话退出，P1-04 负责账号状态变�
 - 管理员创建、禁用、启用、重置密码和撤销会话。禁用、重置后旧会话及续期凭据均失效，重新启用须重新登录。并发操作须保留可用管理员。本人改密后的会话策略与 P1-03 一并审定。
 - 审计只呈现必要的运维动作、结果和追踪号。管理用户列表限用户名、昵称、状态、角色、最近登录和必要设备信息。以两个成员和一个管理员交叉回读，覆盖越权、撤销后重放及服务重启。
 
+### P1-03 已审定安全策略（#16）
+
+- **初始化凭据交付**：支持 `EASYMUSIC_BOOTSTRAP_TOKEN` 与权限不宽于 `0600` 的 `EASYMUSIC_BOOTSTRAP_TOKEN_FILE` 注入；均未提供且尚未初始化时，空库首次启动在 `<dataDir>/bootstrap.token` 原子写入 `0600` 高熵一次性令牌，绝不打印到日志或响应。首次初始化成功后删除自动生成的令牌文件并永久锁定 `system_state`。
+- **密码存储**：使用 Argon2id（`golang.org/x/crypto/argon2`，默认 `m=64 MiB`、`t=3`、`p=1`、`salt=16 B`、`key=32 B`，带并发槽位限流与恒定成本防枚举伪校验），标准 PHC 字符串格式落库。
+- **会话传输与期限**：采用服务端有状态 256-bit 随机不透明令牌，库内仅存 SHA-256 哈希。同源 Web 后台使用 `em_session`（`HttpOnly; SameSite=Lax; Path=/v1`）与 `em_refresh`（`HttpOnly; SameSite=Strict; Path=/v1/auth`）及 `EASYMUSIC_COOKIE_SECURE`（`auto`/`always`/`never`）；原生与 API 客户端使用 `Authorization: Bearer` 与请求体续期。Access 30 分钟、Refresh 30 天滑动窗口、90 天绝对上限、单用户活跃上限 20 个；续期实行一次性轮换，检测到旧续期令牌重放即吊销整条设备会话链。
+- **改密与治理失效（供 P1-04 对齐）**：管理员禁用或重置密码吊销目标用户全部设备会话并递增 `auth_version`；成员本人主动改密撤销除当前设备外的全部其他设备会话，并立即轮换当前设备令牌。
+- **跨站保护与限流**：Cookie 写请求强制校 `Sec-Fetch-Site`、`Origin`/`Referer` 同源、`Content-Type: application/json` 与会话绑定 `X-CSRF-Token`；统一输出 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`。初始化（5 次/15 分/IP）、登录（20 次/15 分/IP、5 次连续失败/IP+账号冷却 15 分、15 次/账号跨 IP）与续期（60 次/15 分/IP）使用有界内存滑窗限流并返回 `429` 与 `Retry-After`，默认仅采信 `RemoteAddr`。
+
 ## 验收入口
 
 - [P1-03 · 仅允许部署者初始化一次并登录](../../../.scratch/p1/issues/03-bootstrap-admin.md)

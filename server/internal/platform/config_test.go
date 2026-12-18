@@ -314,6 +314,64 @@ func TestConfigFieldRedactsSensitiveValues(t *testing.T) {
 	}
 }
 
+func TestAuthBootstrapAndCookieConfigRedactionAndValidation(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	const secretToken = "super-secret-bootstrap-token-99999999"
+	const secretPath = "/tmp/private-bootstrap-token-file-999"
+
+	loader, err := LoadBootstrap(LoadOptions{
+		Environ: []string{
+			"EASYMUSIC_DATA_DIR=" + dataDir,
+			"EASYMUSIC_BOOTSTRAP_TOKEN=" + secretToken,
+			"EASYMUSIC_BOOTSTRAP_TOKEN_FILE=" + secretPath,
+			"EASYMUSIC_COOKIE_SECURE=always",
+		},
+	})
+	if err != nil {
+		t.Fatalf("LoadBootstrap 失败: %v", err)
+	}
+	cfg, err := loader.Resolve(nil)
+	if err != nil {
+		t.Fatalf("Resolve 失败: %v", err)
+	}
+	if cfg.Bootstrap.CookieSecure != "always" {
+		t.Fatalf("CookieSecure = %q, want always", cfg.Bootstrap.CookieSecure)
+	}
+	encoded, err := json.Marshal(cfg.Fields())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), secretToken) || strings.Contains(string(encoded), secretPath) {
+		t.Fatalf("Fields 脱敏视图泄露敏感配置: %s", encoded)
+	}
+
+	// JSON 配置文件不得包含明文 bootstrapToken
+	badJSON := filepath.Join(root, "bad-bootstrap.json")
+	if err := os.WriteFile(badJSON, []byte(`{"dataDir":"`+dataDir+`","bootstrapToken":"`+secretToken+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = LoadBootstrap(LoadOptions{Args: []string{"-config", badJSON}})
+	if err == nil || strings.Contains(err.Error(), secretToken) {
+		t.Fatalf("JSON 中的明文 bootstrapToken 应被拒绝且不回显，实际 %v", err)
+	}
+
+	// 非法 cookieSecure 值应被拒绝
+	_, err = LoadBootstrap(LoadOptions{
+		Environ: []string{
+			"EASYMUSIC_DATA_DIR=" + dataDir,
+			"EASYMUSIC_COOKIE_SECURE=invalid-mode",
+		},
+	})
+	if err == nil {
+		t.Fatalf("非法 EASYMUSIC_COOKIE_SECURE 应被拒绝")
+	}
+}
+
 func TestLoggerStructuredAllowlistJSON(t *testing.T) {
 	var buf bytes.Buffer
 	logger, err := NewLogger(&buf, "info")

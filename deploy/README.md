@@ -39,6 +39,9 @@ Settings are resolved in strict descending order: **`EASYMUSIC_*` environment va
 | `EASYMUSIC_FFPROBE_PATH` | `ffprobePath` | — | `ffprobe` | Deployment-locked; verified via `LookPath` on startup when explicitly configured |
 | `EASYMUSIC_LOG_LEVEL` | `logLevel` | — | `info` | Deployment-locked; `debug`, `info`, `warn`, `error` |
 | `EASYMUSIC_SHUTDOWN_TIMEOUT_SECONDS` | `shutdownTimeoutSeconds` | — | `10` | Deployment-locked; graceful shutdown timeout (`1`–`300` seconds) |
+| `EASYMUSIC_BOOTSTRAP_TOKEN` | — | — | empty | Deployment-locked, redacted; one-time bootstrap token via env only (≥ 24 chars), never stored in JSON config or logs |
+| `EASYMUSIC_BOOTSTRAP_TOKEN_FILE` | `bootstrapTokenFile` | — | empty | Deployment-locked, redacted; owner-only (`0600`) bootstrap token file; when neither is set on an empty DB, `<dataDir>/bootstrap.token` (`0600`) is generated atomically and removed once bootstrap succeeds |
+| `EASYMUSIC_COOKIE_SECURE` | `cookieSecure` | — | `auto` | Deployment-locked; `auto` (TLS requests), `always` (recommended behind HTTPS reverse proxies), `never` |
 | `EASYMUSIC_TRANSCODE_ENABLED` | `transcodeEnabled` | `transcode.enabled` | `false` | Mutable (locked if set via env/file); boolean |
 | `EASYMUSIC_TRANSCODE_MAX_JOBS` | `transcodeMaxJobs` | `transcode.max_jobs` | `1` | Mutable (locked if set via env/file); `0`–`8` |
 | `EASYMUSIC_TRANSCODE_CACHE_MAX_BYTES` | `transcodeCacheMaxBytes` | `transcode.cache_max_bytes` | `536870912` (512 MiB) | Mutable (locked if set via env/file); non-negative integer |
@@ -79,6 +82,6 @@ Send `Ctrl+C` (`SIGINT`) or `SIGTERM` for graceful shutdown: the server stops ac
 
 ## Accounts, Backups, and Recovery
 
-Administrators will create all accounts after initial setup. AudioRelay is optional (all external capabilities are disabled in P1). No external database, vendor login, or analytics service is required by the design. Program updates remain under operator control.
+Initial setup requires the deployer's one-time bootstrap token (`EASYMUSIC_BOOTSTRAP_TOKEN`, `EASYMUSIC_BOOTSTRAP_TOKEN_FILE`, or the `0600` `<dataDir>/bootstrap.token` generated automatically on first start against an empty database) via `POST /v1/bootstrap/admin`. Once the initial admin is created, bootstrap is permanently locked and any auto-generated token file is deleted. Thereafter only administrators can create accounts (no self-registration or invite endpoints), passwords are stored with Argon2id, and deployments behind HTTPS reverse proxies should set `EASYMUSIC_COOKIE_SECURE=always`. AudioRelay is optional (all external capabilities are disabled in P1). No external database, vendor login, or analytics service is required by the design. Program updates remain under operator control.
 
 The default backup includes the database, business settings, covers, lyrics, and metadata. A full backup also includes managed uploads and imports. Back up read-only music folders and deployment secrets separately. Before applying schema upgrades, the server atomically publishes and integrity-checks a pre-upgrade snapshot; any real production data migration or live restore requires documenting impact and rollback steps for human review first.

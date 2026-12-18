@@ -56,6 +56,9 @@ func NewHTTPHandler(opts HTTPOptions) http.Handler {
 		requestID := rand.Text()
 		w.Header().Set("X-Request-Id", requestID)
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 
 		rec := &diagnosticWriter{
 			ResponseWriter: w,
@@ -130,6 +133,21 @@ func writeNotReady(w http.ResponseWriter, method, requestID, detail string, heal
 		return
 	}
 	_ = json.NewEncoder(w).Encode(prob)
+}
+
+// SetDiagnosticErrorCode 将业务处理器产生的稳定错误码写入当前请求的结构化诊断上下文。
+func SetDiagnosticErrorCode(w http.ResponseWriter, code string) {
+	for cur := w; cur != nil; {
+		if dw, ok := cur.(*diagnosticWriter); ok {
+			dw.errorCode = code
+			return
+		}
+		u, ok := cur.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return
+		}
+		cur = u.Unwrap()
+	}
 }
 
 type diagnosticWriter struct {

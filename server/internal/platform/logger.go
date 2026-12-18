@@ -109,6 +109,17 @@ func (l *Logger) ServerReady(port int, schemaVersion int, startup, migration tim
 	)
 }
 
+// BootstrapState 记录脱敏后的初始化状态与凭据来源枚举，绝不记录令牌明文或宿主机路径。
+func (l *Logger) BootstrapState(initialized bool, tokenSource string) {
+	if l == nil {
+		return
+	}
+	l.base.LogAttrs(context.Background(), slog.LevelInfo, "auth.bootstrap",
+		slog.Bool("initialized", initialized),
+		slog.String("tokenSource", tokenSource),
+	)
+}
+
 // ServerShutdown 记录服务优雅关闭耗时。
 func (l *Logger) ServerShutdown(code string, duration time.Duration) {
 	if l == nil {

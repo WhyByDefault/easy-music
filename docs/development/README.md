@@ -68,6 +68,32 @@ EASYMUSIC_DATA_DIR="$DATA_DIR" EASYMUSIC_PORT=8080 server/bin/easymusic
 | V03 · 三端编译与正式服务 / 夹具实测 | 同上，另含 Node.js 22.23.4、TypeScript 5.9.3、OpenJDK 21.0.5、Kotlin 2.0.20、D8、Android 15（API 35 `echo_api35`）模拟器 | `tsc --strict` 与 `kotlinc` 编译正式契约与复杂夹具；在 Node.js（`127.0.0.1`）与 Android 15 模拟器（`10.0.2.2`）实测正式 `server/bin/easymusic` 的 `/v1/health`、`/v1/info`、200→503→200、404/405、缺失可选能力视为关闭、旧读者忽略新增可选字段、`Problem.errors` 及状态码/空业务码/追踪号/防缓存头不一致负例，并验证复杂夹具分页、非法日历日期、真实 `multipart/form-data` 批量上传、原子事件 409 冲突与二进制 200/HEAD/206/416/204 | `./scripts/local.sh --contract --android emulator-5554` 退出码 0，Node.js 与 Android 15 模拟器 42 组正负例输出逐项一致，结束后清理设备与宿主机临时产物并关闭模拟器 | 通过 |
 | 未覆盖边界 | 真实 Android 物理设备、带原生 FFmpeg 宿主的 P0 转码开关实跑与远程 CI | 真机网络栈、宿主音频工具及 GitHub Actions `ubuntu-latest` 实跑 | 本机以 Android 15 模拟器（API 35）覆盖 Kotlin/dalvikvm 运行时；宿主无原生 FFmpeg，P0 历史转码开关仅验 HTTP 回放；远程 CI 未运行 | 未验证 |
 
+## P1-03 · 唯一初始化与身份认证
+
+正式服务在 `server/internal/auth` 实现首次管理员初始化锁定（数据库版本由 `1` 升级至 `2`，含 `002_auth.{up,down}.sql` 与升级前 `0600` 原子快照）、部署者一次性初始化凭据（`EASYMUSIC_BOOTSTRAP_TOKEN`、`EASYMUSIC_BOOTSTRAP_TOKEN_FILE` 或空库自动生成 `0600` 的 `<dataDir>/bootstrap.token` 并在初始化成功后删除）、Argon2id（`golang.org/x/crypto/argon2`，`m=64 MiB`、`t=3`、`p=1`）密码存储、双通道有状态不透明会话（浏览器 `HttpOnly` Cookie + 原生端 `Authorization: Bearer`）、一次性续期令牌轮换与重放吊销、同源与会话绑定 `X-CSRF-Token` 防护、有界内存滑窗限流（`429` + `Retry-After`）及管理域默认拒绝。完整策略见 [P1-S2 身份与隐私](../specs/p1/s2-identity.md) 与 [部署说明](../../deploy/README.zh-CN.md)。
+
+```sh
+# 认证领域、HTTP 防护与 v1 -> v2 迁移快照/回退竞态单测
+./scripts/local.sh sh -c 'cd server && CGO_ENABLED=1 go test -v -race ./internal/auth ./internal/platform ./internal/contract'
+
+# 构建纯 Go 正式服务并执行 P1-03 / V04 端到端回归（含并发建号、重启重放与零明文泄漏扫描）
+./scripts/local.sh sh -c 'cd server && CGO_ENABLED=0 go build -trimpath -o bin/easymusic ./cmd/easymusic'
+./scripts/local.sh sh -c 'EASYMUSIC_BINARY=server/bin/easymusic GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p1 -p test_auth.py -v'
+
+# 全量常规检查、跨端契约冒烟与全量竞态检查
+./scripts/local.sh ./scripts/check.sh
+./scripts/local.sh --contract --smoke
+./scripts/local.sh sh scripts/checks/race.sh
+```
+
+### P1-03 实测记录（V04）
+
+| 场景 | 基线和环境 | 操作与预期 | 实际与证据 | 判定 |
+| --- | --- | --- | --- | --- |
+| V04 · 一次性初始化、并发单赢与重启重放拒绝 | `main`（`#16`），macOS arm64、Go 1.26.12、sqlc v1.31.1、Python 3.15.2，`GOMAXPROCS=2 GOMEMLIMIT=512MiB` | 空目录自动生成 `0600` `bootstrap.token`（不写日志）；拒绝弱令牌与 `0644` 宽松令牌文件；4 路/8 路并发合法初始化仅 1 个 `201`，其余 `409 already_initialized`；成功后删除 `bootstrap.token`；带原环境变量重启重放返回 `409`；无注册、邀请与 `X-P0-Member` 模拟通道 | `go test -v -race ./internal/auth`（6 项含 v1→v2 快照与 `002_auth.down.sql` 回退）及 `scripts/p1/test_auth.py` 全部通过；`go list -deps ./cmd/easymusic` 含 `golang.org/x/crypto/argon2` 且不含 `mattn/go-sqlite3` | 通过 |
+| V04 · 双通道会话、CSRF、限流、默认拒绝与零明文泄密 | 同上，另含 Node.js 22.23.4、TypeScript 5.9.3、OpenJDK 21.0.5、Kotlin 2.0.20 | 验证 Cookie（`HttpOnly`、`SameSite`、无正文令牌回显）与 Bearer 登录；跨站 `Origin`/`Sec-Fetch-Site`、非 JSON 及缺失/错误 `X-CSRF-Token` 返回 `403`；Access 30m 过期、Refresh 30d/90d 轮换及旧 Refresh 重放吊销整条会话链；退出 `204` 后访问与续期及重启后均返回 `401`；登录/初始化超限返回 `429` + `Retry-After`（伪造 `X-Forwarded-For` 无效）；未登录 `401`、成员访问 `/v1/admin/*` 返回 `403`；扫描 stderr、响应与 SQLite/WAL 零明文秘密 | `./scripts/local.sh ./scripts/check.sh`、`./scripts/local.sh --contract --smoke` 与 `./scripts/local.sh sh scripts/checks/race.sh` 全部退出码 0；SQLite `password_hash` 为 `$argon2id$v=19$m=65536,t=3,p=1$...`，日志与库文件明文密码/令牌泄漏为 0 | 通过 |
+| 未覆盖边界 | 真实 HTTPS 反向代理与浏览器真实 Cookie 交互、Android 模拟器消费新增认证接口、远程 CI | 真实 TLS 终止与浏览器/原生客户端联调、GitHub Actions `ubuntu-latest` 实跑 | `cookieSecure=always` 与 Cookie 属性通过 Go HTTP 单元测试及回环测试核验；真实浏览器端到端将在 P1-12 管理后台接通，原生端将在 P2 接入；远程 CI 未运行 | 未验证 |
+
 ## P0 历史记录 · 2026-12-18 本地复验
 
 以下为 [P0 技术验证](../specs/p0.md)的复验记录与复现步骤，场景编号仅在 P0 内有效。阶段结论见 [P0-12 结项复核](p0-decision.md)。
@@ -253,7 +279,7 @@ PATH 同时有 ffmpeg 和 ffprobe 时，样例启动 `-sample -jobs 1` 的 Go �
 
 ## 本地检查环境
 
-已有 Go、sqlc 可放在项目 tmp/tools/go/bin 和 tmp/tools 或使用 PATH。执行 `./scripts/local.sh` 检查工具并创建项目缓存，再用 `./scripts/local.sh ./scripts/check.sh` 和 `./scripts/local.sh sh scripts/checks/race.sh` 分别运行常规与竞态检查。脚本不安装工具。[生成检查](../../scripts/checks/generated.sh)核对各模块上行 SQL 清单（含 P0 实验 `001`–`005` 与 P1 `platform` 独立基线 `001_platform`），在临时副本对照 `catalog`、`history` 与 `platform` 三个生成目录，失败时在 server 运行 sqlc generate 并审读差异。
+已有 Go、sqlc 可放在项目 tmp/tools/go/bin 和 tmp/tools 或使用 PATH。执行 `./scripts/local.sh` 检查工具并创建项目缓存，再用 `./scripts/local.sh ./scripts/check.sh` 和 `./scripts/local.sh sh scripts/checks/race.sh` 分别运行常规与竞态检查。脚本不安装工具。[生成检查](../../scripts/checks/generated.sh)核对各模块上行 SQL 清单（含 P0 实验 `001`–`005`、P1 `platform` 基线 `001_platform` 与 `auth` 基线 `002_auth`），在临时副本对照 `catalog`、`history`、`platform` 与 `auth` 四个生成目录，失败时在 server 运行 sqlc generate 并审读差异。
 
 [曲库查询](../../server/internal/catalog/sql/queries.sql)包括来源绑定、扫描批量关联、手工下架、导入任务登记与复用、歌词补全和追加歌单。两模块共享建表输入，仅生成各自用到的模型。FTS、逐行读取及可用性聚合仍使用显式 SQL。隔离副本移除 003 或分别修改两个模块的生成文件均被拒绝，未修改 v5 结构和迁移脚本。
 

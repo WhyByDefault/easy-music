@@ -93,6 +93,9 @@ type BootstrapConfig struct {
 	FFprobePath        string
 	LogLevel           string
 	ShutdownTimeout    time.Duration
+	BootstrapToken     string
+	BootstrapTokenFile string
+	CookieSecure       string
 }
 
 // RuntimeConfig 为可由后台持久化调整的业务运行配置，仍受 env 与 file 锁定覆盖。
@@ -169,6 +172,8 @@ type fileConfig struct {
 	FFprobePath            *string   `json:"ffprobePath"`
 	LogLevel               *string   `json:"logLevel"`
 	ShutdownTimeoutSeconds *int      `json:"shutdownTimeoutSeconds"`
+	BootstrapTokenFile     *string   `json:"bootstrapTokenFile"`
+	CookieSecure           *string   `json:"cookieSecure"`
 
 	TranscodeEnabled       *bool   `json:"transcodeEnabled"`
 	TranscodeMaxJobs       *int    `json:"transcodeMaxJobs"`
@@ -191,6 +196,9 @@ var knownEnvKeys = map[string]bool{
 	"EASYMUSIC_FFPROBE_PATH":              true,
 	"EASYMUSIC_LOG_LEVEL":                 true,
 	"EASYMUSIC_SHUTDOWN_TIMEOUT_SECONDS":  true,
+	"EASYMUSIC_BOOTSTRAP_TOKEN":           true,
+	"EASYMUSIC_BOOTSTRAP_TOKEN_FILE":      true,
+	"EASYMUSIC_COOKIE_SECURE":             true,
 	"EASYMUSIC_TRANSCODE_ENABLED":         true,
 	"EASYMUSIC_TRANSCODE_MAX_JOBS":        true,
 	"EASYMUSIC_TRANSCODE_CACHE_MAX_BYTES": true,
@@ -321,6 +329,7 @@ func LoadBootstrap(opts LoadOptions) (*BootstrapLoader, error) {
 			FFprobePath:     "ffprobe",
 			LogLevel:        "info",
 			ShutdownTimeout: 10 * time.Second,
+			CookieSecure:    "auto",
 		},
 	}
 
@@ -560,6 +569,45 @@ func (l *BootstrapLoader) resolveToolsAndOps(fc fileConfig, envMap map[string]st
 		return &ConfigError{Code: "invalid_config_value", Message: "关闭超时须为 1–300 的整数秒"}
 	}
 	l.Bootstrap.ShutdownTimeout = time.Duration(shutdownSec) * time.Second
+
+	// 初始化凭据来源（明文令牌仅接受环境变量注入，不写入 JSON 配置文件）
+	l.sources["bootstrapToken"] = SourceDefault
+	if v, ok := envMap["EASYMUSIC_BOOTSTRAP_TOKEN"]; ok {
+		l.Bootstrap.BootstrapToken = strings.TrimSpace(v)
+		l.sources["bootstrapToken"] = SourceEnv
+		if l.Bootstrap.BootstrapToken == "" {
+			return &ConfigError{Code: "invalid_bootstrap_token", Message: "初始化令牌不能为空"}
+		}
+	}
+
+	l.sources["bootstrapTokenFile"] = SourceDefault
+	if fc.BootstrapTokenFile != nil && strings.TrimSpace(*fc.BootstrapTokenFile) != "" {
+		l.Bootstrap.BootstrapTokenFile = strings.TrimSpace(*fc.BootstrapTokenFile)
+		l.sources["bootstrapTokenFile"] = SourceFile
+	}
+	if v, ok := envMap["EASYMUSIC_BOOTSTRAP_TOKEN_FILE"]; ok {
+		l.Bootstrap.BootstrapTokenFile = strings.TrimSpace(v)
+		l.sources["bootstrapTokenFile"] = SourceEnv
+		if l.Bootstrap.BootstrapTokenFile == "" {
+			return &ConfigError{Code: "invalid_bootstrap_token", Message: "初始化令牌文件路径不能为空"}
+		}
+	}
+
+	// Cookie Secure 策略
+	l.sources["cookieSecure"] = SourceDefault
+	if fc.CookieSecure != nil {
+		l.Bootstrap.CookieSecure = strings.ToLower(strings.TrimSpace(*fc.CookieSecure))
+		l.sources["cookieSecure"] = SourceFile
+	}
+	if v, ok := envMap["EASYMUSIC_COOKIE_SECURE"]; ok {
+		l.Bootstrap.CookieSecure = strings.ToLower(strings.TrimSpace(v))
+		l.sources["cookieSecure"] = SourceEnv
+	}
+	switch l.Bootstrap.CookieSecure {
+	case "auto", "always", "never":
+	default:
+		return &ConfigError{Code: "invalid_config_value", Message: "Cookie Secure 策略仅支持 auto、always、never"}
+	}
 	return nil
 }
 
@@ -650,6 +698,9 @@ func (l *BootstrapLoader) Resolve(dbSettings map[string]string) (*Config, error)
 	addDeploymentField("ffprobePath", cfg.Bootstrap.FFprobePath, true)
 	addDeploymentField("logLevel", cfg.Bootstrap.LogLevel, false)
 	addDeploymentField("shutdownTimeoutSeconds", int(cfg.Bootstrap.ShutdownTimeout/time.Second), false)
+	addDeploymentField("bootstrapToken", cfg.Bootstrap.BootstrapToken, true)
+	addDeploymentField("bootstrapTokenFile", cfg.Bootstrap.BootstrapTokenFile, true)
+	addDeploymentField("cookieSecure", cfg.Bootstrap.CookieSecure, false)
 
 	addRuntimeField(SettingTranscodeEnabled, cfg.Runtime.TranscodeEnabled, srcTranscodeEnabled)
 	addRuntimeField(SettingTranscodeMaxJobs, cfg.Runtime.TranscodeMaxJobs, srcTranscodeMaxJobs)

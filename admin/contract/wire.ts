@@ -3,6 +3,181 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/
+function isIsoUtcDateTime(value: unknown): value is string {
+  if (typeof value !== "string" || !ISO_UTC_RE.test(value)) return false
+  const ms = Date.parse(value)
+  if (Number.isNaN(ms)) return false
+  return new Date(ms).toISOString().startsWith(value.slice(0, 19))
+}
+
+export interface BootstrapStatus {
+  initialized: boolean
+}
+export function isBootstrapStatus(value: unknown): value is BootstrapStatus {
+  if (!isRecord(value)) return false
+  const o = value
+  return typeof o.initialized === "boolean"
+}
+export function readBootstrapStatus(value: unknown): BootstrapStatus {
+  if (!isBootstrapStatus(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface BootstrapAdminRequest {
+  setupToken: string
+  username: string
+  password: string
+  displayName?: string
+  transport?: "cookie" | "bearer"
+  deviceName?: string
+}
+export function isBootstrapAdminRequest(value: unknown): value is BootstrapAdminRequest {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.setupToken === "string" && o.setupToken.length >= 16 && o.setupToken.length <= 256) &&
+    (typeof o.username === "string" && o.username.length >= 3 && o.username.length <= 32) &&
+    (typeof o.password === "string" && o.password.length >= 10 && o.password.length <= 128) &&
+    (o.displayName === undefined || (typeof o.displayName === "string" && o.displayName.length >= 1 && o.displayName.length <= 64)) &&
+    (o.transport === undefined || (typeof o.transport === "string" && (o.transport === "cookie" || o.transport === "bearer"))) &&
+    (o.deviceName === undefined || (typeof o.deviceName === "string" && o.deviceName.length >= 1 && o.deviceName.length <= 64))
+}
+export function readBootstrapAdminRequest(value: unknown): BootstrapAdminRequest {
+  if (!isBootstrapAdminRequest(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface LoginRequest {
+  username: string
+  password: string
+  transport?: "cookie" | "bearer"
+  deviceName?: string
+}
+export function isLoginRequest(value: unknown): value is LoginRequest {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.username === "string" && o.username.length >= 1 && o.username.length <= 64) &&
+    (typeof o.password === "string" && o.password.length >= 1 && o.password.length <= 128) &&
+    (o.transport === undefined || (typeof o.transport === "string" && (o.transport === "cookie" || o.transport === "bearer"))) &&
+    (o.deviceName === undefined || (typeof o.deviceName === "string" && o.deviceName.length >= 1 && o.deviceName.length <= 64))
+}
+export function readLoginRequest(value: unknown): LoginRequest {
+  if (!isLoginRequest(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface RefreshRequest {
+  refreshToken?: string
+}
+export function isRefreshRequest(value: unknown): value is RefreshRequest {
+  if (!isRecord(value)) return false
+  const o = value
+  return (o.refreshToken === undefined || (typeof o.refreshToken === "string" && o.refreshToken.length >= 16 && o.refreshToken.length <= 256))
+}
+export function readRefreshRequest(value: unknown): RefreshRequest {
+  if (!isRefreshRequest(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface AuthUser {
+  id: string
+  username: string
+  displayName: string
+  role: "admin" | "member"
+  status: "active" | "disabled"
+  lastLoginAt?: string
+}
+export function isAuthUser(value: unknown): value is AuthUser {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.id === "string" && o.id.length >= 1) &&
+    (typeof o.username === "string" && o.username.length >= 1) &&
+    (typeof o.displayName === "string" && o.displayName.length >= 1) &&
+    (typeof o.role === "string" && (o.role === "admin" || o.role === "member")) &&
+    (typeof o.status === "string" && (o.status === "active" || o.status === "disabled")) &&
+    (o.lastLoginAt === undefined || isIsoUtcDateTime(o.lastLoginAt))
+}
+export function readAuthUser(value: unknown): AuthUser {
+  if (!isAuthUser(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface SessionMeta {
+  id: string
+  transport: "cookie" | "bearer"
+  deviceName?: string
+  accessExpiresAt: string
+  refreshExpiresAt: string
+  absoluteExpiresAt: string
+}
+export function isSessionMeta(value: unknown): value is SessionMeta {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.id === "string" && o.id.length >= 1) &&
+    (typeof o.transport === "string" && (o.transport === "cookie" || o.transport === "bearer")) &&
+    (o.deviceName === undefined || (typeof o.deviceName === "string" && o.deviceName.length >= 1 && o.deviceName.length <= 64)) &&
+    isIsoUtcDateTime(o.accessExpiresAt) &&
+    isIsoUtcDateTime(o.refreshExpiresAt) &&
+    isIsoUtcDateTime(o.absoluteExpiresAt)
+}
+export function readSessionMeta(value: unknown): SessionMeta {
+  if (!isSessionMeta(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface AuthSessionResponse {
+  user: AuthUser
+  session: SessionMeta
+  accessToken?: string
+  refreshToken?: string
+  csrfToken?: string
+}
+export function isAuthSessionResponse(value: unknown): value is AuthSessionResponse {
+  if (!isRecord(value)) return false
+  const o = value
+  return isAuthUser(o.user) &&
+    isSessionMeta(o.session) &&
+    (o.accessToken === undefined || (typeof o.accessToken === "string" && o.accessToken.length >= 16)) &&
+    (o.refreshToken === undefined || (typeof o.refreshToken === "string" && o.refreshToken.length >= 16)) &&
+    (o.csrfToken === undefined || (typeof o.csrfToken === "string" && o.csrfToken.length >= 16))
+}
+export function readAuthSessionResponse(value: unknown): AuthSessionResponse {
+  if (!isAuthSessionResponse(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CurrentAuthResponse {
+  user: AuthUser
+  session: SessionMeta
+}
+export function isCurrentAuthResponse(value: unknown): value is CurrentAuthResponse {
+  if (!isRecord(value)) return false
+  const o = value
+  return isAuthUser(o.user) &&
+    isSessionMeta(o.session)
+}
+export function readCurrentAuthResponse(value: unknown): CurrentAuthResponse {
+  if (!isCurrentAuthResponse(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface AdminStatus {
+  initialized: boolean
+  activeUsers: number
+  activeAdmins: number
+}
+export function isAdminStatus(value: unknown): value is AdminStatus {
+  if (!isRecord(value)) return false
+  const o = value
+  return typeof o.initialized === "boolean" &&
+    (typeof o.activeUsers === "number" && Number.isInteger(o.activeUsers) && o.activeUsers >= -2147483648 && o.activeUsers <= 2147483647 && o.activeUsers >= 0) &&
+    (typeof o.activeAdmins === "number" && Number.isInteger(o.activeAdmins) && o.activeAdmins >= -2147483648 && o.activeAdmins <= 2147483647 && o.activeAdmins >= 0)
+}
+export function readAdminStatus(value: unknown): AdminStatus {
+  if (!isAdminStatus(value)) throw Error("契约不匹配")
+  return value
+}
+
 export interface HealthStatus {
   ready: boolean
 }

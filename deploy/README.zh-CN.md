@@ -39,6 +39,9 @@
 | `EASYMUSIC_FFPROBE_PATH` | `ffprobePath` | — | `ffprobe` | 部署锁定；显式指定时启动阶段即通过 `LookPath` 核验可执行 |
 | `EASYMUSIC_LOG_LEVEL` | `logLevel` | — | `info` | 部署锁定；`debug`、`info`、`warn`、`error` |
 | `EASYMUSIC_SHUTDOWN_TIMEOUT_SECONDS` | `shutdownTimeoutSeconds` | — | `10` | 部署锁定；优雅退出收尾超时（`1`–`300` 秒） |
+| `EASYMUSIC_BOOTSTRAP_TOKEN` | — | — | 空 | 部署锁定、敏感脱敏；仅环境变量注入的一次性初始化令牌（≥ 24 字符），严禁写入配置文件或日志 |
+| `EASYMUSIC_BOOTSTRAP_TOKEN_FILE` | `bootstrapTokenFile` | — | 空 | 部署锁定、敏感脱敏；仅所有者可读（如 `0600`）的初始化令牌文件路径；与上项均未配置时，空库首次启动将在 `<dataDir>/bootstrap.token` 原子生成 `0600` 令牌并在初始化成功后删除 |
+| `EASYMUSIC_COOKIE_SECURE` | `cookieSecure` | — | `auto` | 部署锁定；`auto`（TLS 时启用）、`always`（HTTPS 反代后推荐显式开启）、`never` |
 | `EASYMUSIC_TRANSCODE_ENABLED` | `transcodeEnabled` | `transcode.enabled` | `false` | 可变（env/file 设置时锁定）；布尔值 |
 | `EASYMUSIC_TRANSCODE_MAX_JOBS` | `transcodeMaxJobs` | `transcode.max_jobs` | `1` | 可变（env/file 设置时锁定）；`0`–`8` |
 | `EASYMUSIC_TRANSCODE_CACHE_MAX_BYTES` | `transcodeCacheMaxBytes` | `transcode.cache_max_bytes` | `536870912`（512 MiB） | 可变（env/file 设置时锁定）；非负整数 |
@@ -79,6 +82,6 @@ curl -i http://127.0.0.1:8080/v1/info
 
 ## 账号、备份与恢复说明
 
-首次初始化后由管理员建号，AudioRelay 可选（P1 阶段关闭全部外部能力）。设计上不需要独立数据库、官方账号或遥测服务。程序更新由部署者控制。
+首次部署须凭部署者持有的一次性初始化令牌（`EASYMUSIC_BOOTSTRAP_TOKEN`、`EASYMUSIC_BOOTSTRAP_TOKEN_FILE` 或空库首次启动在 `<dataDir>/bootstrap.token` 自动生成的 `0600` 令牌）调用 `POST /v1/bootstrap/admin` 建立唯一初始管理员，成功后初始化通道永久锁定且自动生成的令牌文件会被删除。其后只允许管理员建号，无自由注册或邀请通道，密码统一使用 Argon2id 存储；HTTPS 反向代理部署建议显式设置 `EASYMUSIC_COOKIE_SECURE=always`。AudioRelay 可选（P1 阶段关闭全部外部能力）。设计上不需要独立数据库、官方账号或遥测服务。程序更新由部署者控制。
 
 默认备份包含数据库、业务配置、封面、歌词和元数据。完整备份再加受管上传和导入音频。只读来源和部署密钥另行保管。正式升级前会在隔离快照目录原子生成升级前快照并核验完整性；任何实际持久数据迁移或覆盖恢复前，须先列出影响与回滚步骤并经人工深审。

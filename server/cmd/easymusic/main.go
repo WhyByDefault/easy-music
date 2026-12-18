@@ -3,10 +3,12 @@ package main
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/yongchangsong/easy-music/server/internal/auth"
 	"github.com/yongchangsong/easy-music/server/internal/platform"
 )
 
@@ -17,7 +19,38 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := platform.Run(ctx, os.Args[1:], os.Environ(), os.Stdout, os.Stderr, version); err != nil {
+	err := platform.RunWithOptions(ctx, platform.RunOptions{
+		Args:       os.Args[1:],
+		Environ:    os.Environ(),
+		Stdout:     os.Stdout,
+		Stderr:     os.Stderr,
+		Version:    version,
+		Migrations: auth.Migrations(),
+		Setup: func(ctx context.Context, cfg *platform.Config, store *platform.Store, logger *platform.Logger) (func(mux *http.ServeMux), func(), error) {
+			authSvc, err := auth.NewService(ctx, auth.ServiceOptions{
+				Store:              store,
+				DataDir:            cfg.Bootstrap.DataDir,
+				BootstrapToken:     cfg.Bootstrap.BootstrapToken,
+				BootstrapTokenFile: cfg.Bootstrap.BootstrapTokenFile,
+				Logger:             logger,
+			})
+			if err != nil {
+				return nil, nil, err
+			}
+			initialized, err := authSvc.BootstrapStatus(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			logger.BootstrapState(initialized, string(authSvc.BootstrapTokenSource()))
+
+			authHTTP := auth.NewHTTPHandlers(auth.HTTPOptions{
+				Service:      authSvc,
+				CookieSecure: cfg.Bootstrap.CookieSecure,
+			})
+			return authHTTP.Register, nil, nil
+		},
+	})
+	if err != nil {
 		os.Exit(1)
 	}
 }

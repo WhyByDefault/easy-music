@@ -13,6 +13,7 @@
   "ffprobePath": "ffprobe",
   "logLevel": "info",
   "shutdownTimeoutSeconds": 10,
+  "cookieSecure": "auto",
   "transcodeEnabled": false,
   "transcodeMaxJobs": 1,
   "transcodeCacheMaxBytes": 536870912,

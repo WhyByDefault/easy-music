@@ -1,6 +1,40 @@
 // 由 scripts/contract/generate.py 生成，请勿手改。
+import java.time.Instant
 import org.json.JSONArray
 import org.json.JSONObject
+
+private val ISO_UTC = Regex("""^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$""")
+
+private fun readString(
+    v: Any?,
+    minLen: Int?,
+    maxLen: Int?,
+    allowed: Set<String>?,
+    constVal: String?,
+    isoUtc: Boolean,
+): String {
+    val s = v as String
+    if (minLen != null && s.length < minLen) throw IllegalArgumentException("字符串过短")
+    if (maxLen != null && s.length > maxLen) throw IllegalArgumentException("字符串过长")
+    if (allowed != null && s !in allowed) throw IllegalArgumentException("非法枚举值: $s")
+    if (constVal != null && s != constVal) throw IllegalArgumentException("常量值不匹配: $s")
+    if (isoUtc) {
+        if (!ISO_UTC.matches(s)) throw IllegalArgumentException("非法 UTC 时间: $s")
+        try {
+            Instant.parse(s)
+        } catch (e: Exception) {
+            throw IllegalArgumentException("非法 UTC 日期时间: $s", e)
+        }
+    }
+    return s
+}
+
+private fun readInt(v: Any?, minVal: Int?, maxVal: Int?): Int {
+    val n = v as Int
+    if (minVal != null && n < minVal) throw IllegalArgumentException("整数过小")
+    if (maxVal != null && n > maxVal) throw IllegalArgumentException("整数过大")
+    return n
+}
 
 private inline fun <T> readList(v: Any?, minItems: Int?, maxItems: Int?, parse: (Any?) -> T): List<T> {
     val arr = v as JSONArray
@@ -8,6 +42,119 @@ private inline fun <T> readList(v: Any?, minItems: Int?, maxItems: Int?, parse: 
     if (maxItems != null && arr.length() > maxItems) throw IllegalArgumentException("数组元素过多")
     return List(arr.length()) { i -> parse(arr.get(i)) }
 }
+
+data class BootstrapStatus(
+    val initialized: Boolean,
+)
+fun readBootstrapStatus(o: JSONObject) = BootstrapStatus(
+    o.get("initialized") as Boolean
+)
+
+data class BootstrapAdminRequest(
+    val setupToken: String,
+    val username: String,
+    val password: String,
+    val displayName: String?,
+    val transport: String?,
+    val deviceName: String?,
+)
+fun readBootstrapAdminRequest(o: JSONObject) = BootstrapAdminRequest(
+    readString(o.get("setupToken"), 16, 256, null, null, false),
+    readString(o.get("username"), 3, 32, null, null, false),
+    readString(o.get("password"), 10, 128, null, null, false),
+    if (o.has("displayName")) readString(o.get("displayName"), 1, 64, null, null, false) else null,
+    if (o.has("transport")) readString(o.get("transport"), null, null, setOf("cookie", "bearer"), null, false) else null,
+    if (o.has("deviceName")) readString(o.get("deviceName"), 1, 64, null, null, false) else null
+)
+
+data class LoginRequest(
+    val username: String,
+    val password: String,
+    val transport: String?,
+    val deviceName: String?,
+)
+fun readLoginRequest(o: JSONObject) = LoginRequest(
+    readString(o.get("username"), 1, 64, null, null, false),
+    readString(o.get("password"), 1, 128, null, null, false),
+    if (o.has("transport")) readString(o.get("transport"), null, null, setOf("cookie", "bearer"), null, false) else null,
+    if (o.has("deviceName")) readString(o.get("deviceName"), 1, 64, null, null, false) else null
+)
+
+data class RefreshRequest(
+    val refreshToken: String?,
+)
+fun readRefreshRequest(o: JSONObject) = RefreshRequest(
+    if (o.has("refreshToken")) readString(o.get("refreshToken"), 16, 256, null, null, false) else null
+)
+
+data class AuthUser(
+    val id: String,
+    val username: String,
+    val displayName: String,
+    val role: String,
+    val status: String,
+    val lastLoginAt: String?,
+)
+fun readAuthUser(o: JSONObject) = AuthUser(
+    readString(o.get("id"), 1, null, null, null, false),
+    readString(o.get("username"), 1, null, null, null, false),
+    readString(o.get("displayName"), 1, null, null, null, false),
+    readString(o.get("role"), null, null, setOf("admin", "member"), null, false),
+    readString(o.get("status"), null, null, setOf("active", "disabled"), null, false),
+    if (o.has("lastLoginAt")) readString(o.get("lastLoginAt"), null, null, null, null, true) else null
+)
+
+data class SessionMeta(
+    val id: String,
+    val transport: String,
+    val deviceName: String?,
+    val accessExpiresAt: String,
+    val refreshExpiresAt: String,
+    val absoluteExpiresAt: String,
+)
+fun readSessionMeta(o: JSONObject) = SessionMeta(
+    readString(o.get("id"), 1, null, null, null, false),
+    readString(o.get("transport"), null, null, setOf("cookie", "bearer"), null, false),
+    if (o.has("deviceName")) readString(o.get("deviceName"), 1, 64, null, null, false) else null,
+    readString(o.get("accessExpiresAt"), null, null, null, null, true),
+    readString(o.get("refreshExpiresAt"), null, null, null, null, true),
+    readString(o.get("absoluteExpiresAt"), null, null, null, null, true)
+)
+
+data class AuthSessionResponse(
+    val user: AuthUser,
+    val session: SessionMeta,
+    val accessToken: String?,
+    val refreshToken: String?,
+    val csrfToken: String?,
+)
+fun readAuthSessionResponse(o: JSONObject) = AuthSessionResponse(
+    readAuthUser(o.get("user") as JSONObject),
+    readSessionMeta(o.get("session") as JSONObject),
+    if (o.has("accessToken")) readString(o.get("accessToken"), 16, null, null, null, false) else null,
+    if (o.has("refreshToken")) readString(o.get("refreshToken"), 16, null, null, null, false) else null,
+    if (o.has("csrfToken")) readString(o.get("csrfToken"), 16, null, null, null, false) else null
+)
+
+data class CurrentAuthResponse(
+    val user: AuthUser,
+    val session: SessionMeta,
+)
+fun readCurrentAuthResponse(o: JSONObject) = CurrentAuthResponse(
+    readAuthUser(o.get("user") as JSONObject),
+    readSessionMeta(o.get("session") as JSONObject)
+)
+
+data class AdminStatus(
+    val initialized: Boolean,
+    val activeUsers: Int,
+    val activeAdmins: Int,
+)
+fun readAdminStatus(o: JSONObject) = AdminStatus(
+    o.get("initialized") as Boolean,
+    readInt(o.get("activeUsers"), 0, null),
+    readInt(o.get("activeAdmins"), 0, null)
+)
 
 data class HealthStatus(
     val ready: Boolean,
