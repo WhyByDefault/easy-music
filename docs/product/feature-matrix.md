@@ -16,7 +16,7 @@
 | M06 | R02 目录扫描 · 保留 | CatalogIntegrationTest、catalog-api.md | P1 | 全量与增量结果一致，增量不重复解析未变音频，检查配套歌词，保存错误摘要 | 待验 |
 | M07 | R02 指纹与多路径 · 保留 | CatalogIntegrationTest | P1 | 改名、移动、改标签和新增同内容副本均不改 ID。移除一个副本仍可播 | 待验 |
 | M08 | R02 缺失与恢复 · 增强 | CatalogIntegrationTest | P1 | 断挂或部分失败不误下架。完整扫描确认最后一份缺失才下架，文件恢复沿用 ID | 待验 |
-| M09 | R02 批量上传 · 保留 | adminFlows.test.tsx | P1 | 多音频逐项反馈，处理失败不出现半成品，保留只读源目录 | 待验 |
+| M09 | R02 批量上传 · 保留 | adminFlows.test.tsx | P1 | 多音频逐项反馈，处理失败不出现半成品，保留只读源目录 | [V10 服务端通过](../development/README.md#p1-07--批量上传并逐项恢复失败)，浏览器待 V19 |
 | M10 | R02 手动下架 · 保留 | TrackAvailabilityTest、AudioStreamingIntegrationTest | P2 | 下架后不出现在检索、漫游、推荐，所有档位拒播，重扫及外部导入不自动恢复 | 待验 |
 | M11 | R02 旧目录预览 · 新增 | LocalAudioStorage.java | P3 | 包含隐藏上传和导入目录，排除暂存，预览不入库，确认后原文件摘要不变 | 待验 |
 | M12 | R02 定时扫描与监听 · 新增 | 旧版手工扫描 | P4 | 可分别禁用，事件遗漏可被定时扫描补齐，失联保护同 M08 | 待验 |

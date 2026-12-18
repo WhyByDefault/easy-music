@@ -969,6 +969,9 @@ func isDirWritable(dir string) bool {
 	return closeErr == nil && removeErr == nil
 }
 
+// UploadsDirName 是数据根目录下由曲库独占的持久化目录。
+const UploadsDirName = "uploads"
+
 func validateDirectoryIsolation(dataDir, dbDir string, sources []string, backupDir string, cache, temp optionalSubdir) error {
 	// 1. 数据目录/数据库目录与所有只读来源必须严格隔离
 	for i, src := range sources {
@@ -994,8 +997,16 @@ func validateDirectoryIsolation(dataDir, dbDir string, sources []string, backupD
 		}
 	}
 
-	// 3. 缓存/临时目录（无论默认还是自定义）均须与只读来源、备份目录、数据库目录及彼此隔离
+	uploads := filepath.Join(dataDir, UploadsDirName)
+	if !pathOutside(dbDir, uploads) {
+		return &ConfigError{Code: "path_overlap", Message: "数据库目录不能位于受管上传目录内"}
+	}
+
+	// 3. 缓存/临时目录均须与只读来源、备份目录、数据库目录、受管上传目录及彼此隔离
 	checkAux := func(aux optionalSubdir) error {
+		if !pathsSeparate(aux.path, uploads) {
+			return &ConfigError{Code: "path_overlap", Message: "缓存或临时目录不能与受管上传目录重合或嵌套"}
+		}
 		for _, src := range sources {
 			if !pathsSeparate(aux.path, src) {
 				return &ConfigError{Code: "path_overlap", Message: "缓存或临时目录不能与只读来源目录重合或嵌套"}

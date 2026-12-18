@@ -93,3 +93,7 @@ The default backup includes the database, business settings, covers, lyrics, and
 Set `EASYMUSIC_ALLOWED_SOURCE_ROOTS` or `allowedSourceRoots`, then register a source through the [administrator catalog API](../api/openapi/README.md#正式曲库扫描). Mount the library read-only and provide FFmpeg and ffprobe with seekable file-descriptor input support. You can configure a small, stable file as a mount probe. The scanner recognizes FLAC, ALAC, MP3, and AAC plus matching `.lrc`, `.png`, `.jpg`, and `.jpeg` files. If a mount goes offline or unexpectedly becomes empty, the catalog keeps its existing copies. Verify the mount and retry.
 
 Schema v3 adds tables for sources, scan tasks, tracks, copies, and covers. Check the snapshot directory and available disk space before upgrading. To roll back, stop the service and restore the pre-upgrade v2 snapshot with the previous binary. Preserve writes made after the upgrade separately. Have the upgrade reviewed before applying it to an existing installation.
+
+## Upload managed audio in batches
+
+Admins can submit audio and review each result through the [batch upload API](../api/openapi/README.md#正式批量上传). The server stores managed audio in `<dataDir>/uploads`. Keep the database, cache, temporary files, backup destination, and read-only music folders outside this directory. When restoring a full backup, restore the managed files with the corresponding database snapshot.

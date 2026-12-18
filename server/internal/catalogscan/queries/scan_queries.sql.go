@@ -265,7 +265,7 @@ const listScanSources = `-- name: ListScanSources :many
 SELECT s.id,(SELECT job.id FROM catalog_scans job
  WHERE job.source_id=s.id ORDER BY job.seq DESC LIMIT 1) AS latest_scan_id,
  CAST(s.status AS TEXT) AS status
-FROM catalog_source_availability s WHERE s.id>?1 ORDER BY s.id LIMIT ?2
+FROM catalog_source_availability s WHERE s.id<>'managed-uploads' AND s.id>?1 ORDER BY s.id LIMIT ?2
 `
 
 type ListScanSourcesParams struct {
