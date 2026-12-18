@@ -319,3 +319,31 @@ type MemberSearchPage struct {
 type MemberSearchRebuild struct {
 	Indexed int64 `json:"indexed"`
 }
+
+type PlayEventInput struct {
+	EventID  string `json:"eventId"`
+	TrackID  string `json:"trackId"`
+	PlayedAt string `json:"playedAt"`
+}
+
+type PlayEventBatchRequest struct {
+	Events []PlayEventInput `json:"events"`
+}
+
+type PlayEventBatchResult struct {
+	Accepted     int `json:"accepted"`
+	Deduplicated int `json:"deduplicated"`
+}
+
+type PlayEventRecord struct {
+	EventID    string `json:"eventId"`
+	TrackID    string `json:"trackId"`
+	PlayedAt   string `json:"playedAt"`
+	ReceivedAt string `json:"receivedAt"`
+}
+
+type PlayEventPage struct {
+	Items      []PlayEventRecord `json:"items"`
+	NextCursor *string           `json:"nextCursor,omitempty"`
+	Total      int64             `json:"total"`
+}

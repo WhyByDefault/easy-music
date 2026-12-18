@@ -641,3 +641,54 @@ data class MemberSearchRebuild(
 fun readMemberSearchRebuild(o: JSONObject) = MemberSearchRebuild(
     readLong(o.get("indexed"), 0L, null)
 )
+
+data class PlayEventInput(
+    val eventId: String,
+    val trackId: String,
+    val playedAt: String,
+)
+fun readPlayEventInput(o: JSONObject) = PlayEventInput(
+    readString(o.get("eventId"), 1, 64, null, null, false),
+    readString(o.get("trackId"), 64, 64, null, null, false),
+    readString(o.get("playedAt"), null, null, null, null, true)
+)
+
+data class PlayEventBatchRequest(
+    val events: List<PlayEventInput>,
+)
+fun readPlayEventBatchRequest(o: JSONObject) = PlayEventBatchRequest(
+    readList(o.get("events"), 1, 100) { v0 -> readPlayEventInput(v0 as JSONObject) }
+)
+
+data class PlayEventBatchResult(
+    val accepted: Int,
+    val deduplicated: Int,
+)
+fun readPlayEventBatchResult(o: JSONObject) = PlayEventBatchResult(
+    readInt(o.get("accepted"), 0, null),
+    readInt(o.get("deduplicated"), 0, null)
+)
+
+data class PlayEventRecord(
+    val eventId: String,
+    val trackId: String,
+    val playedAt: String,
+    val receivedAt: String,
+)
+fun readPlayEventRecord(o: JSONObject) = PlayEventRecord(
+    readString(o.get("eventId"), 1, 64, null, null, false),
+    readString(o.get("trackId"), 64, 64, null, null, false),
+    readString(o.get("playedAt"), null, null, null, null, true),
+    readString(o.get("receivedAt"), null, null, null, null, true)
+)
+
+data class PlayEventPage(
+    val items: List<PlayEventRecord>,
+    val nextCursor: String?,
+    val total: Long,
+)
+fun readPlayEventPage(o: JSONObject) = PlayEventPage(
+    readList(o.get("items"), null, 100) { v0 -> readPlayEventRecord(v0 as JSONObject) },
+    if (o.has("nextCursor")) readString(o.get("nextCursor"), 1, 128, null, null, false) else null,
+    readLong(o.get("total"), 0L, null)
+)
