@@ -3913,7 +3913,7 @@
     "/v1/audio/{id}": {
       "get": {
         "operationId": "getOriginalAudio",
-        "description": "以有效成员会话读取正式曲库中的原音。管理员试听沿用相同规则。",
+        "description": "以有效成员会话读取正式曲库中的原音或指定 AAC 转码档位。管理员试听沿用相同规则。",
         "security": [
           {
             "bearerAuth": []
@@ -3938,11 +3938,14 @@
             "name": "quality",
             "in": "query",
             "required": false,
-            "description": "默认为 original。",
+            "description": "默认为 original，支持 original、aac_256、aac_128、aac_64。兼容 AAC 原音在 1% 码率容差内直传并返回 X-Quality: original。",
             "schema": {
               "type": "string",
               "enum": [
-                "original"
+                "original",
+                "aac_256",
+                "aac_128",
+                "aac_64"
               ]
             }
           },
@@ -4024,7 +4027,10 @@
                 "schema": {
                   "type": "string",
                   "enum": [
-                    "original"
+                    "original",
+                    "aac_256",
+                    "aac_128",
+                    "aac_64"
                   ]
                 }
               }
@@ -4096,7 +4102,10 @@
                 "schema": {
                   "type": "string",
                   "enum": [
-                    "original"
+                    "original",
+                    "aac_256",
+                    "aac_128",
+                    "aac_64"
                   ]
                 }
               },
@@ -4213,6 +4222,24 @@
               }
             }
           },
+          "409": {
+            "description": "转码已关闭（transcode_disabled），需请求原音或等待兼容直传源。",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "410": {
             "description": "曲目已手工下架（track_delisted）。",
             "headers": {
@@ -4232,7 +4259,7 @@
             }
           },
           "412": {
-            "description": "原音未满足 If-Match 条件（precondition_failed）。",
+            "description": "音频未满足 If-Match 条件（precondition_failed）。",
             "headers": {
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -4259,7 +4286,7 @@
                 "$ref": "#/components/headers/NoStore"
               },
               "Content-Range": {
-                "description": "bytes */原音字节总长。",
+                "description": "bytes */音频字节总长。",
                 "required": true,
                 "schema": {
                   "type": "string"
@@ -4275,7 +4302,7 @@
             }
           },
           "503": {
-            "description": "来源、副本或存储暂不可用（audio_unavailable）。",
+            "description": "来源、副本或存储暂不可用（audio_unavailable），或转码失败/繁忙（transcode_failed、transcode_busy）。",
             "headers": {
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -4296,7 +4323,7 @@
       },
       "head": {
         "operationId": "headOriginalAudio",
-        "description": "按相同的成员与曲目状态规则核对原音并返回响应头。忽略 Range 和 If-Range，无正文。",
+        "description": "按相同的成员与曲目状态规则核对原音或转码档位并返回响应头。忽略 Range 和 If-Range，无正文。",
         "security": [
           {
             "bearerAuth": []
@@ -4321,11 +4348,14 @@
             "name": "quality",
             "in": "query",
             "required": false,
-            "description": "默认为 original。",
+            "description": "默认为 original，支持 original、aac_256、aac_128、aac_64。",
             "schema": {
               "type": "string",
               "enum": [
-                "original"
+                "original",
+                "aac_256",
+                "aac_128",
+                "aac_64"
               ]
             }
           },
@@ -4389,7 +4419,10 @@
                 "schema": {
                   "type": "string",
                   "enum": [
-                    "original"
+                    "original",
+                    "aac_256",
+                    "aac_128",
+                    "aac_64"
                   ]
                 }
               }
@@ -4446,6 +4479,17 @@
               }
             }
           },
+          "409": {
+            "description": "转码已关闭（transcode_disabled）。",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            }
+          },
           "410": {
             "description": "曲目已手工下架（track_delisted）。",
             "headers": {
@@ -4458,7 +4502,7 @@
             }
           },
           "412": {
-            "description": "原音未满足 If-Match 条件（precondition_failed）。",
+            "description": "音频未满足 If-Match 条件（precondition_failed）。",
             "headers": {
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
@@ -4469,13 +4513,201 @@
             }
           },
           "503": {
-            "description": "来源、副本或存储暂不可用（audio_unavailable）。",
+            "description": "来源、副本或存储暂不可用（audio_unavailable），或转码失败/繁忙（transcode_failed、transcode_busy）。",
             "headers": {
               "X-Request-Id": {
                 "$ref": "#/components/headers/RequestId"
               },
               "Cache-Control": {
                 "$ref": "#/components/headers/NoStore"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/transcode": {
+      "get": {
+        "operationId": "getAdminTranscodeStatus",
+        "description": "仅管理员可查询当前转码开关、配置并发上限、有效并发上限、活跃任务、等待队列、磁盘缓存上限与用量以及清理范围说明。",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "转码运行状态与缓存统计。",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminTranscodeStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未认证或会话无效。",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "需要管理员权限。",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "服务暂不可用。",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/transcode/cache": {
+      "delete": {
+        "operationId": "clearAdminTranscodeCache",
+        "description": "仅管理员可清空派生转码磁盘缓存，不触碰只读来源或受管上传文件。不影响已打开的读取，且清空前在途任务完成后不回填缓存。Cookie 通道须携带同源 Origin/Referer、application/json 请求头与 X-CSRF-Token。",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": [],
+            "csrfHeader": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "转码派生缓存已清空，无响应正文。",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            }
+          },
+          "400": {
+            "description": "请求参数或请求头无效。",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未认证或会话无效。",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "需要管理员权限或跨站防护被拒。",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "服务暂不可用。",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
               }
             }
           }
@@ -8236,6 +8468,90 @@
             "minimum": 0
           }
         }
+      },
+      "AdminTranscodeStatus": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "configuredMaxJobs": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0,
+            "maximum": 8
+          },
+          "effectiveMaxJobs": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0,
+            "maximum": 8
+          },
+          "activeJobs": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "waitingRequests": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "maxWaitingQueue": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "cacheMaxBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cacheUsedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "cacheEntryCount": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "cleanupScope": {
+            "type": "string",
+            "minLength": 1
+          },
+          "supportedQualities": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "original",
+                "aac_256",
+                "aac_128",
+                "aac_64"
+              ]
+            }
+          },
+          "profileVersion": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "enabled",
+          "configuredMaxJobs",
+          "effectiveMaxJobs",
+          "activeJobs",
+          "waitingRequests",
+          "maxWaitingQueue",
+          "cacheMaxBytes",
+          "cacheUsedBytes",
+          "cacheEntryCount",
+          "cleanupScope",
+          "supportedQualities",
+          "profileVersion"
+        ]
       }
     },
     "parameters": {

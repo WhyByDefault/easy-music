@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -639,13 +640,43 @@ func resolveAudioTool(fileVal *string, envMap map[string]string, envKey, default
 	return val, nil
 }
 
+// DefaultTranscodeMaxJobs 根据当前进程 CPU 配额返回默认转码并发上限（1–4）。
+func DefaultTranscodeMaxJobs() int {
+	return defaultTranscodeMaxJobsForCPU(runtime.GOMAXPROCS(0))
+}
+
+func defaultTranscodeMaxJobsForCPU(cpuQuota int) int {
+	if cpuQuota <= 2 {
+		return 1
+	}
+	jobs := cpuQuota / 2
+	if jobs > 4 {
+		return 4
+	}
+	return jobs
+}
+
+// EffectiveTranscodeMaxJobs 结合开关、配置上限与当前 CPU 配额计算有效转码并发数。
+func EffectiveTranscodeMaxJobs(enabled bool, configured, cpuQuota int) int {
+	if !enabled || configured <= 0 {
+		return 0
+	}
+	if cpuQuota < 1 {
+		cpuQuota = 1
+	}
+	if configured > cpuQuota {
+		return cpuQuota
+	}
+	return configured
+}
+
 // Resolve 执行第二阶段配置合并：按 env > file > db > default 确定可变业务设置与锁定状态。
 func (l *BootstrapLoader) Resolve(dbSettings map[string]string) (*Config, error) {
 	cfg := &Config{
 		Bootstrap: l.Bootstrap,
 		Runtime: RuntimeConfig{
 			TranscodeEnabled:       false,
-			TranscodeMaxJobs:       1,
+			TranscodeMaxJobs:       DefaultTranscodeMaxJobs(),
 			TranscodeCacheMaxBytes: 512 << 20,
 			DefaultQuality:         "original",
 			ScanMaxConcurrency:     2,

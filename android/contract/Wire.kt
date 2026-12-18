@@ -692,3 +692,32 @@ fun readPlayEventPage(o: JSONObject) = PlayEventPage(
     if (o.has("nextCursor")) readString(o.get("nextCursor"), 1, 128, null, null, false) else null,
     readLong(o.get("total"), 0L, null)
 )
+
+data class AdminTranscodeStatus(
+    val enabled: Boolean,
+    val configuredMaxJobs: Int,
+    val effectiveMaxJobs: Int,
+    val activeJobs: Int,
+    val waitingRequests: Int,
+    val maxWaitingQueue: Int,
+    val cacheMaxBytes: Long,
+    val cacheUsedBytes: Long,
+    val cacheEntryCount: Int,
+    val cleanupScope: String,
+    val supportedQualities: List<String>,
+    val profileVersion: String,
+)
+fun readAdminTranscodeStatus(o: JSONObject) = AdminTranscodeStatus(
+    o.get("enabled") as Boolean,
+    readInt(o.get("configuredMaxJobs"), 0, 8),
+    readInt(o.get("effectiveMaxJobs"), 0, 8),
+    readInt(o.get("activeJobs"), 0, null),
+    readInt(o.get("waitingRequests"), 0, null),
+    readInt(o.get("maxWaitingQueue"), 0, null),
+    readLong(o.get("cacheMaxBytes"), 0L, null),
+    readLong(o.get("cacheUsedBytes"), 0L, null),
+    readInt(o.get("cacheEntryCount"), 0, null),
+    readString(o.get("cleanupScope"), 1, null, null, null, false),
+    readList(o.get("supportedQualities"), null, null) { v0 -> readString(v0, null, null, setOf("original", "aac_256", "aac_128", "aac_64"), null, false) },
+    readString(o.get("profileVersion"), 1, null, null, null, false)
+)

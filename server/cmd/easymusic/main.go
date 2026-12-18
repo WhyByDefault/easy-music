@@ -14,6 +14,7 @@ import (
 	"github.com/yongchangsong/easy-music/server/internal/platform"
 	"github.com/yongchangsong/easy-music/server/internal/playhistory"
 	"github.com/yongchangsong/easy-music/server/internal/streaming/original"
+	"github.com/yongchangsong/easy-music/server/internal/streaming/transcode"
 )
 
 // version 可通过构建参数 -ldflags "-X main.version=..." 注入。
@@ -24,12 +25,13 @@ func main() {
 	defer stop()
 
 	err := platform.RunWithOptions(ctx, platform.RunOptions{
-		Args:    os.Args[1:],
-		Environ: os.Environ(),
-		Stdout:  os.Stdout,
-		Stderr:  os.Stderr,
-		Version: version,
-		Audio:   true,
+		Args:      os.Args[1:],
+		Environ:   os.Environ(),
+		Stdout:    os.Stdout,
+		Stderr:    os.Stderr,
+		Version:   version,
+		Audio:     true,
+		Transcode: true,
 		Migrations: append(auth.Migrations(),
 			catalogscan.ScanMigration(), catalogscan.AvailabilityMigration(),
 			catalogscan.UploadMigration(), catalogscan.MemberCatalogMigration(),
@@ -63,6 +65,19 @@ func main() {
 			if err != nil {
 				return nil, nil, err
 			}
+			transcodeSvc, err := transcode.NewService(transcode.Options{
+				CacheDir:          cfg.Bootstrap.CacheDir,
+				FFmpegPath:        cfg.Bootstrap.FFmpegPath,
+				FFprobePath:       cfg.Bootstrap.FFprobePath,
+				Enabled:           cfg.Runtime.TranscodeEnabled,
+				ConfiguredMaxJobs: cfg.Runtime.TranscodeMaxJobs,
+				CacheMaxBytes:     cfg.Runtime.TranscodeCacheMaxBytes,
+				Logger:            logger,
+			})
+			if err != nil {
+				stopScan()
+				return nil, nil, err
+			}
 			uploads := catalogscan.StartUploads(ctx, scanner)
 			memberCatalog := catalogscan.NewMemberCatalog(store)
 			playHistory := playhistory.NewService(playhistory.ServiceOptions{Store: store})
@@ -72,9 +87,18 @@ func main() {
 				scanner.Register(mux, authHTTP.RequireAdmin)
 				uploads.Register(mux, authHTTP)
 				memberCatalog.Register(mux, authHTTP.RequireAuth, authHTTP.RequireAdmin)
-				original.Register(mux, scanner, authHTTP.RequireAuth)
+				original.Register(mux, original.Options{
+					Catalog:        scanner,
+					Transcoder:     transcodeSvc,
+					RequireAuth:    authHTTP.RequireAuth,
+					RevalidateAuth: authHTTP.RevalidateRequest,
+				})
+				transcodeSvc.RegisterAdmin(mux, authHTTP.RequireAdmin)
 				playHistory.Register(mux, authHTTP.RequireAuth)
-			}, stopScan, nil
+			}, func() {
+				transcodeSvc.Close()
+				stopScan()
+			}, nil
 		},
 	})
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"time"
 )
@@ -20,6 +21,7 @@ type RunOptions struct {
 	Stderr     io.Writer
 	Version    string
 	Audio      bool
+	Transcode  bool
 	Migrations []Migration
 	Setup      func(ctx context.Context, cfg *Config, store *Store, logger *Logger) (register func(mux *http.ServeMux), cleanup func(), err error)
 }
@@ -128,7 +130,9 @@ func RunWithOptions(ctx context.Context, opts RunOptions) error {
 		return fail(&RuntimeError{Code: "listen_failed", Message: "监听失败，请检查监听地址与端口是否已占用或无权限"})
 	}
 
-	// 入口装配决定原音能力；外部能力在 P1 阶段保持关闭。
+	// 入口装配决定原音与转码能力；外部能力在 P1 阶段保持关闭。
+	transcodeReady := opts.Transcode &&
+		EffectiveTranscodeMaxJobs(cfg.Runtime.TranscodeEnabled, cfg.Runtime.TranscodeMaxJobs, runtime.GOMAXPROCS(0)) > 0
 	handler := NewHTTPHandler(HTTPOptions{
 		DataDir: cfg.Bootstrap.DataDir,
 		DBDir:   filepath.Dir(cfg.Bootstrap.DBPath),
@@ -137,7 +141,7 @@ func RunWithOptions(ctx context.Context, opts RunOptions) error {
 		Capabilities: Capabilities{
 			Version:   opts.Version,
 			Audio:     opts.Audio,
-			Transcode: false,
+			Transcode: transcodeReady,
 			Relay:     false,
 		},
 		Register: registerRoutes,

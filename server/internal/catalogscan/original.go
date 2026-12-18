@@ -23,14 +23,28 @@ var (
 
 // OriginalAudio 持有已经核实的容器。整个 HTTP 响应都使用同一个文件描述符。
 type OriginalAudio struct {
-	Digest string
-	MIME   string
-	Size   int64
-	file   *os.File
-	info   os.FileInfo
+	TrackID string
+	Digest  string
+	MIME    string
+	Demuxer string
+	Size    int64
+	file    *os.File
+	info    os.FileInfo
 }
 
 func (a *OriginalAudio) Close() error { return a.file.Close() }
+
+// File 返回核准副本的只读文件句柄，供受控媒体工具经只读描述符读取。
+func (a *OriginalAudio) File() *os.File { return a.file }
+
+// Unchanged 核验已打开文件句柄当前版本是否仍与核验时完全一致。
+func (a *OriginalAudio) Unchanged() bool {
+	if a == nil || a.file == nil || a.info == nil {
+		return false
+	}
+	info, err := a.file.Stat()
+	return err == nil && sameAudioVersion(a.info, info)
+}
 
 func (a *OriginalAudio) Reader(ctx context.Context) io.ReadSeeker {
 	return io.NewSectionReader(verifiedAudioReader{ctx, a.file, a.info}, 0, a.Size)
@@ -80,7 +94,15 @@ func (c *Scanner) OpenOriginal(ctx context.Context, id string) (*OriginalAudio, 
 	if !ok {
 		return nil, ErrOriginalUnavailable
 	}
-	media := &OriginalAudio{Digest: copy.Digest, MIME: format.mime, Size: info.Size(), file: file, info: info}
+	media := &OriginalAudio{
+		TrackID: id,
+		Digest:  copy.Digest,
+		MIME:    format.mime,
+		Demuxer: format.demuxer,
+		Size:    info.Size(),
+		file:    file,
+		info:    info,
+	}
 	file = nil
 	return media, nil
 }
