@@ -135,7 +135,9 @@ python3 scripts/contract/generate.py
 - 使用 JDK 21 和 Android SDK Platform 35，按需设置 JAVA_HOME 和 ANDROID_HOME。Kotlin 可显式指定 KOTLIN_LIB 为 Gradle 8.11.1 发行包的 lib 目录，未指定时优先 PATH 的 kotlinc，再查本地 Gradle 8.11.1 缓存。模拟器验证另需 SDK platform-tools 和 build-tools/35.0.1。
 - 只复查 TypeScript 时可运行 `tsc --strict --target es2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --noEmit admin/contract/*.ts`。
 
-实测 macOS arm64、Python 3.15.2、Go 1.26.12、Node.js 22.23.4、TypeScript 5.9.3、Kotlin 2.0.20、OpenJDK 21.0.13.1（新入口复验用 21.0.5）、D8 8.6.2-dev、ADB 37.0.3 和 Android 15（API 35）模拟器。脚本编译临时 DEX，通过 dalvikvm 和 Android 自带的 org.json 从 10.0.2.2 访问宿主机回环端口，结束后清理设备上的样例。两端依次核对缺省能力、增加未知字段的响应、503 not_ready、恢复、原音开启和导入开启。新增字段用真实成功结果扩展后经 HTTP 回放，其他场景下两端直接请求该场景共用的 Go 实例。输出顺序为 API 版本、程序版本、原音、转码、导入，失败时输出状态和业务码。
+实测 macOS arm64、Python 3.15.2、Go 1.26.12、Node.js 22.23.4、TypeScript 5.9.3、Kotlin 2.0.20、OpenJDK 21.0.13.1（新入口复验用 21.0.5）、D8 8.6.2-dev、ADB 37.0.3 和 Android 15（API 35）模拟器。脚本编译临时 DEX，通过 dalvikvm 和 Android 自带的 org.json 从 10.0.2.2 访问宿主机回环端口，结束后清理设备上的样例。两端核对缺省能力、503 not_ready、恢复、原音、转码和导入开关。用真实响应修改字段后经 HTTP 回放，确认两端忽略未知字段，拒绝缺失必填字段、字段类型错误、非法可选字段、状态码或追踪号不一致的错误响应。服务端回归在 200、503、恢复三个阶段核对追踪与防缓存头。输出顺序为 API 版本、程序版本、原音、转码、导入，失败时输出状态和业务码。
+
+PATH 同时有 ffmpeg 和 ffprobe 时，样例启动 `-sample -jobs 1` 的 Go 服务验证转码开关。CI 在跨端检查前准备这两个工具。本轮本地用离线容器提供音频工具，两端直接读到 `transcode=true`，实际编码另由媒体套件验证。缺少工具时脚本明确提示该场景只做 HTTP 回放。
 
 另用隔离的无界面 Chrome 159.0.8154.108 验证同源读取。使用上述 tsc 命令，将 `--allowImportingTsExtensions --noEmit` 换为 `--rewriteRelativeImportExtensions --outDir tmp/web`。在临时静态页中以模块方式导入 `sample.js` 的 `sample`，将同源 `/v1/info` 转发到 Go 回环端口并保留追踪头。临时移走隔离数据目录后再恢复，`await sample("/v1/info")` 的结果依次为 `v1 p0 false false false`、`503 not_ready`、`v1 p0 false false false`。这项手工验证未纳入 CI。未覆盖 Android 真机和完整应用。
 

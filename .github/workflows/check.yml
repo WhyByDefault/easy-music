@@ -27,6 +27,12 @@ jobs:
           echo "$RUNNER_TEMP/sqlc-bin" >> "$GITHUB_PATH"
       - name: 校验文档、构建并实测本机服务
         run: ./scripts/check.sh
+      - name: 准备音频实验工具
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg
+          ffmpeg -version
+          ffprobe -version
       - name: 严格检查 TypeScript、编译 Kotlin 并运行 Web 契约样例
         run: |
           curl -fsSL --retry 3 https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz -o "$RUNNER_TEMP/typescript.tgz"
@@ -36,12 +42,6 @@ jobs:
           export PATH="$RUNNER_TEMP/typescript/bin:$PATH"
           export JAVA_HOME="$JAVA_HOME_21_X64"
           ./scripts/local.sh --contract --smoke
-      - name: 准备音频实验工具
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y ffmpeg
-          ffmpeg -version
-          ffprobe -version
       - name: 合成媒体回归
         run: PYTHONPATH=scripts/p0 python3 -m unittest discover -s scripts/media -v
 
