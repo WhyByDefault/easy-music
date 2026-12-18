@@ -1,19 +1,84 @@
-# Deployment plan
+# Deployment Guide & Configuration
 
-[简体中文](README.zh-CN.md) · [Music migration](../docs/guides/migration.md)
+[简体中文](README.zh-CN.md) · [Music migration](../docs/guides/migration.md) · [JSON config example](config.example.json) · [Env example](easymusic.env.example)
 
-**No image or binary has been published from this repository.** These are planning requirements. Tested installation commands and a Compose template will follow the packaging experiment.
+**No image or prebuilt binary has been published from this repository yet.** This document covers the P1-01 production server entrypoint, configuration reference, and storage boundaries; full business APIs and container releases will follow in later tasks.
+
+## Prerequisites
 
 | Prepare | Intended use |
 | --- | --- |
-| A Linux host, amd64 or arm64 | One Go process serving the API and the embedded admin console |
+| A Linux host, amd64 or arm64 (macOS also supported for local development) | One pure Go process (`CGO_ENABLED=0`) serving the API and the embedded admin console |
 | A persistent local data directory | SQLite with WAL, settings, uploads, imports and managed metadata. Do not put the database on SMB or NFS |
-| Read-only music folders | Existing local or mounted music, including NAS shares |
+| Read-only music folders | Existing local or mounted music, including NAS shares, isolated from data and backup directories |
 | Separate writable storage | Temporary files, bounded transcoding cache and backup destination |
-| FFmpeg and ffprobe | Included in the planned image. Bare-metal installs will need a separate installation |
+| FFmpeg and ffprobe | Included in the planned image; bare-metal installs can place them on `PATH` or specify explicit paths |
 
 One CPU core and 1 GB of memory remain an unverified validation target. In P0, 20 simultaneous original WAV streams passed an isolated 5-minute baseline on a 2-core, 2 GB Linux arm64 VM with zero errors, while 1C/1GB, multi-track rotation, combined scan/transcode load, native amd64 hardware, and NAS mounts are still unverified (see [P0-12 review](../docs/development/p0-decision.md)). No production capacity claim is made yet.
 
-Administrators will create all accounts after initial setup. AudioRelay is optional. No external database, vendor login or analytics service is required by the design. Program updates remain under operator control.
+## Configuration Precedence & Reference
 
-The default backup will include the database, business settings, covers, lyrics and metadata. A full backup also includes managed uploads and imports. Back up read-only music folders and deployment secrets separately. Test restores in an isolated location before replacing live data.
+Settings are resolved in strict descending order: **`EASYMUSIC_*` environment variables > JSON config file (`-config` or `EASYMUSIC_CONFIG`) > persistent DB settings > built-in defaults**.
+
+1. Phase 1 resolves listen address, data root, database path, directory isolation boundaries, and explicit audio tool paths **before creating or opening the database**.
+2. Any value supplied via environment variables or the JSON config file is **deployment-locked (read-only)**. Unknown CLI flags, unknown JSON fields, unknown `EASYMUSIC_*` env vars, invalid ports, unwritable directories, or overlapping/nested directories (checked after resolving symlinks) fail safely without creating a database.
+3. Sensitive settings, raw filesystem paths, credentials, URLs, and query strings are never echoed to structured diagnostics or HTTP error responses.
+
+| Environment Variable | JSON Key | DB Setting Key | Default | Lock & Validation |
+| --- | --- | --- | --- | --- |
+| `EASYMUSIC_CONFIG` (or `-config`) | — | — | empty | Optional JSON config file path (`-config` takes precedence over `EASYMUSIC_CONFIG`) |
+| `EASYMUSIC_LISTEN_HOST` | `listenHost` | — | `127.0.0.1` | Deployment-locked; valid IP or `localhost` |
+| `EASYMUSIC_PORT` | `port` | — | `8080` | Deployment-locked; `0`–`65535` (`0` picks an ephemeral port) |
+| `EASYMUSIC_DATA_DIR` | `dataDir` | — | **required** | Deployment-locked; existing writable local directory |
+| `EASYMUSIC_DB_PATH` | `dbPath` | — | `<dataDir>/easymusic.db` | Deployment-locked; regular file on a writable local filesystem (symlinks rejected) |
+| `EASYMUSIC_ALLOWED_SOURCE_ROOTS` | `allowedSourceRoots` | — | `[]` | Deployment-locked; `:`-separated in env on Unix; must exist and be separate from data/db/backup dirs |
+| `EASYMUSIC_BACKUP_DIR` | `backupDir` | — | empty | Deployment-locked; when set, must exist, be writable, and be separate from data/db/source dirs |
+| `EASYMUSIC_CACHE_DIR` | `cacheDir` | — | `<dataDir>/cache` | Deployment-locked; custom path must exist, be writable, and be isolated from sources/backup |
+| `EASYMUSIC_TEMP_DIR` | `tempDir` | — | `<dataDir>/temp` | Deployment-locked; custom path must exist, be writable, and be isolated from sources/backup/cache |
+| `EASYMUSIC_FFMPEG_PATH` | `ffmpegPath` | — | `ffmpeg` | Deployment-locked; verified via `LookPath` on startup when explicitly configured |
+| `EASYMUSIC_FFPROBE_PATH` | `ffprobePath` | — | `ffprobe` | Deployment-locked; verified via `LookPath` on startup when explicitly configured |
+| `EASYMUSIC_LOG_LEVEL` | `logLevel` | — | `info` | Deployment-locked; `debug`, `info`, `warn`, `error` |
+| `EASYMUSIC_SHUTDOWN_TIMEOUT_SECONDS` | `shutdownTimeoutSeconds` | — | `10` | Deployment-locked; graceful shutdown timeout (`1`–`300` seconds) |
+| `EASYMUSIC_TRANSCODE_ENABLED` | `transcodeEnabled` | `transcode.enabled` | `false` | Mutable (locked if set via env/file); boolean |
+| `EASYMUSIC_TRANSCODE_MAX_JOBS` | `transcodeMaxJobs` | `transcode.max_jobs` | `1` | Mutable (locked if set via env/file); `0`–`8` |
+| `EASYMUSIC_TRANSCODE_CACHE_MAX_BYTES` | `transcodeCacheMaxBytes` | `transcode.cache_max_bytes` | `536870912` (512 MiB) | Mutable (locked if set via env/file); non-negative integer |
+| `EASYMUSIC_DEFAULT_QUALITY` | `defaultQuality` | `streaming.default_quality` | `original` | Mutable (locked if set via env/file); `original`, `256`, `128`, `64` |
+| `EASYMUSIC_SCAN_MAX_CONCURRENCY` | `scanMaxConcurrency` | `scan.max_concurrency` | `2` | Mutable (locked if set via env/file); `1`–`8` |
+
+## Local Filesystem Detection Boundaries
+
+SQLite WAL requires same-host local file locking. Startup automatically rejects recognized network filesystems:
+- **Linux**: automatically detects and rejects `NFS`, `SMB`/`SMB2`, `CIFS`, `NCP`, and `AFS`.
+- **macOS**: automatically detects and rejects `nfs`, `smbfs`, `cifs`, `afpfs`, `webdav`, and `ftp`.
+- **Unverifiable mounts**: FUSE layers, container volume drivers hiding remote storage, or platforms other than Linux/macOS cannot be reliably auto-detected. Operators must manually verify that `EASYMUSIC_DATA_DIR` and `EASYMUSIC_DB_PATH` reside on local host storage before deploying.
+
+## Build, First-Run Ready, and Restart Commands
+
+Build the pure Go binary and start from an empty isolated directory:
+
+```sh
+# 1. Pure Go build (no C compiler or CGO required)
+(cd server && CGO_ENABLED=0 go build -trimpath -o bin/easymusic ./cmd/easymusic)
+
+# 2. First start from an empty data directory (Option A: env vars)
+DATA_DIR="$(mktemp -d)"
+EASYMUSIC_DATA_DIR="$DATA_DIR" EASYMUSIC_PORT=8080 server/bin/easymusic
+
+# Or start with a JSON config file (Option B: copy deploy/config.example.json and edit paths)
+# server/bin/easymusic -config /path/to/config.json
+```
+
+Once ready, the process prints its bound address (e.g., `127.0.0.1:8080`) on the first line of stdout and emits JSON structured diagnostics to stderr. Verify readiness and capabilities from another terminal:
+
+```sh
+curl -i http://127.0.0.1:8080/v1/health
+curl -i http://127.0.0.1:8080/v1/info
+```
+
+Send `Ctrl+C` (`SIGINT`) or `SIGTERM` for graceful shutdown: the server stops accepting new requests, drains in-flight work within the configured timeout, closes SQLite cleanly, and releases the port. Starting again with the same `DATA_DIR` reopens the existing database without rebuilding it, and refuses to touch P0 experimental databases, unknown databases, or databases from a newer schema version.
+
+## Accounts, Backups, and Recovery
+
+Administrators will create all accounts after initial setup. AudioRelay is optional (all external capabilities are disabled in P1). No external database, vendor login, or analytics service is required by the design. Program updates remain under operator control.
+
+The default backup includes the database, business settings, covers, lyrics, and metadata. A full backup also includes managed uploads and imports. Back up read-only music folders and deployment secrets separately. Before applying schema upgrades, the server atomically publishes and integrity-checks a pre-upgrade snapshot; any real production data migration or live restore requires documenting impact and rollback steps for human review first.

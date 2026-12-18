@@ -1,0 +1,21 @@
+{
+  "listenHost": "127.0.0.1",
+  "port": 8080,
+  "dataDir": "/var/lib/easymusic/data",
+  "dbPath": "/var/lib/easymusic/data/easymusic.db",
+  "allowedSourceRoots": [
+    "/mnt/music"
+  ],
+  "backupDir": "/var/backups/easymusic",
+  "cacheDir": "",
+  "tempDir": "",
+  "ffmpegPath": "ffmpeg",
+  "ffprobePath": "ffprobe",
+  "logLevel": "info",
+  "shutdownTimeoutSeconds": 10,
+  "transcodeEnabled": false,
+  "transcodeMaxJobs": 1,
+  "transcodeCacheMaxBytes": 536870912,
+  "defaultQuality": "original",
+  "scanMaxConcurrency": 2
+}

@@ -1,0 +1,146 @@
+package platform
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+// Run 执行正式 EasyMusic 服务的完整生命周期：
+// 首轮配置与边界校验 -> 纯 Go SQLite 存储校验与迁移 -> 二阶段配置合并 -> 监听就绪 -> 限时优雅退出。
+func Run(ctx context.Context, args []string, environ []string, stdout, stderr io.Writer, version string) error {
+	startTime := time.Now()
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+
+	bootLogger, _ := NewLogger(stderr, "info")
+
+	fail := func(err error) error {
+		code, detail := FormatSanitizedError(err)
+		bootLogger.StartupFailed(code, detail)
+		return err
+	}
+
+	// 1. 首轮配置与存储隔离边界解析（校验失败不建库、不写数据目录）
+	loader, err := LoadBootstrap(LoadOptions{
+		Args:    args,
+		Environ: environ,
+	})
+	if err != nil {
+		return fail(err)
+	}
+
+	logger, err := NewLogger(stderr, loader.Bootstrap.LogLevel)
+	if err != nil {
+		return fail(err)
+	}
+	bootLogger = logger
+
+	// 2. 打开或创建正式纯 Go SQLite 存储，核验标识、版本与连接参数
+	openCtx, cancelOpen := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelOpen()
+	store, err := OpenStore(openCtx, StoreOptions{
+		Path:   loader.Bootstrap.DBPath,
+		Logger: logger,
+	})
+	if err != nil {
+		return fail(err)
+	}
+
+	closeStore := func(timeout time.Duration) {
+		cctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		_ = store.Close(cctx)
+	}
+
+	// 3. 第二阶段合并库内可变运行配置
+	dbSettings, err := store.Settings(openCtx)
+	if err != nil {
+		closeStore(5 * time.Second)
+		return fail(&StoreError{Code: "store_read_failed", Message: "读取持久化配置失败", cause: err})
+	}
+	cfg, err := loader.Resolve(dbSettings)
+	if err != nil {
+		closeStore(5 * time.Second)
+		return fail(err)
+	}
+
+	// 4. 绑定监听地址，端口占用或权限不足时安全退出
+	listenAddr := net.JoinHostPort(cfg.Bootstrap.ListenHost, strconv.Itoa(cfg.Bootstrap.Port))
+	listener, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		closeStore(5 * time.Second)
+		return fail(&ConfigError{Code: "listen_failed", Message: "监听失败，请检查监听地址与端口是否已占用或无权限"})
+	}
+
+	// P1-01 尚未挂载音频串流与转码端点，能力按实际可用性如实公布；外部能力在 P1 阶段保持关闭。
+	handler := NewHTTPHandler(HTTPOptions{
+		DataDir: cfg.Bootstrap.DataDir,
+		Store:   store,
+		Logger:  logger,
+		Capabilities: Capabilities{
+			Version:   version,
+			Audio:     false,
+			Transcode: false,
+			Relay:     false,
+		},
+	})
+
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       30 * time.Second,
+	}
+
+	serveErr := make(chan error, 1)
+	go func() {
+		err := srv.Serve(listener)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErr <- err
+			return
+		}
+		serveErr <- nil
+	}()
+
+	tcpAddr, _ := listener.Addr().(*net.TCPAddr)
+	boundPort := cfg.Bootstrap.Port
+	if tcpAddr != nil {
+		boundPort = tcpAddr.Port
+	}
+	logger.ServerReady(boundPort, store.SchemaVersion(), time.Since(startTime), store.MigrationDuration())
+	_, _ = fmt.Fprintln(stdout, listener.Addr().String())
+
+	select {
+	case err := <-serveErr:
+		closeStore(cfg.Bootstrap.ShutdownTimeout)
+		if err != nil {
+			logger.ServerShutdown("serve_error", 0)
+			return &ConfigError{Code: "serve_error", Message: "HTTP 服务异常退出"}
+		}
+		return nil
+	case <-ctx.Done():
+		shutdownStart := time.Now()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.Bootstrap.ShutdownTimeout)
+		defer cancel()
+
+		httpErr := srv.Shutdown(shutdownCtx)
+		storeErr := store.Close(shutdownCtx)
+		if httpErr != nil || storeErr != nil {
+			logger.ServerShutdown("shutdown_timeout", time.Since(shutdownStart))
+			return &ConfigError{Code: "shutdown_timeout", Message: "服务优雅退出超时"}
+		}
+		logger.ServerShutdown("ok", time.Since(shutdownStart))
+		return nil
+	}
+}

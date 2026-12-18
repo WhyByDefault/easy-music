@@ -189,9 +189,30 @@ PATH 同时有 ffmpeg 和 ffprobe 时，样例启动 `-sample -jobs 1` 的 Go �
 
 历史 V09 另用隔离的无界面 Chrome 159.0.8154.108 验证同源读取。使用上述 tsc 命令，将 `--allowImportingTsExtensions --noEmit` 换为 `--rewriteRelativeImportExtensions --outDir tmp/web`。在临时静态页中以模块方式导入 `sample.js` 的 `sample`，将同源 `/v1/info` 转发到 Go 回环端口并保留追踪头。临时移走隔离数据目录后再恢复，`await sample("/v1/info")` 的结果依次为 `v1 p0 false false false`、`503 not_ready`、`v1 p0 false false false`。这项手工验证未纳入 CI。未覆盖 Android 真机和完整应用。
 
+## P1-01 · 正式服务启动与存储恢复
+
+正式服务端入口位于 `server/cmd/easymusic`，由 `server/internal/platform` 承载两阶段配置解析（`EASYMUSIC_*` > JSON 配置文件 > 数据库持久化设置 > 默认值）、纯 Go SQLite 连接池与有界可取消单写者队列（[ADR 0008](../adr/0008-sqlite-driver.md)，独立应用标识 `1162691650`）、版本化迁移与升级前原子快照，以及结构化 JSON 脱敏诊断日志。完整配置表、目录隔离规则与双语示例见[部署说明](../../deploy/README.zh-CN.md)与 [Deployment Guide](../../deploy/README.md)。
+
+```sh
+# 纯 Go 构建（不含 CGO 与 P0 实验入口）
+(cd server && CGO_ENABLED=0 go build -trimpath -o bin/easymusic ./cmd/easymusic)
+
+# 首次从空目录启动并检查就绪与能力响应
+DATA_DIR="$(mktemp -d)"
+EASYMUSIC_DATA_DIR="$DATA_DIR" EASYMUSIC_PORT=8080 server/bin/easymusic
+# 另开终端核对：curl -i http://127.0.0.1:8080/v1/health && curl -i http://127.0.0.1:8080/v1/info
+
+# Ctrl+C / SIGTERM 优雅退出后，复用同一 DATA_DIR 重启
+EASYMUSIC_DATA_DIR="$DATA_DIR" EASYMUSIC_PORT=8080 server/bin/easymusic
+
+# 专项单测、竞态与端到端回归（均已接入 ./scripts/check.sh 与 scripts/checks/race.sh）
+./scripts/local.sh sh -c 'cd server && CGO_ENABLED=1 go test -v -race ./internal/platform'
+./scripts/local.sh sh -c 'EASYMUSIC_BINARY=server/bin/easymusic GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p1 -v'
+```
+
 ## 本地检查环境
 
-已有 Go、sqlc 可放在项目 tmp/tools/go/bin 和 tmp/tools 或使用 PATH。执行 `./scripts/local.sh` 检查工具并创建项目缓存，再用 `./scripts/local.sh ./scripts/check.sh` 和 `./scripts/local.sh sh scripts/checks/race.sh` 分别运行常规与竞态检查。脚本不安装工具。[生成检查](../../scripts/checks/generated.sh)核对 sqlc 的 001–005 上行 SQL 清单，在临时副本对照曲库与历史两个完整目录，失败时在 server 运行 sqlc generate 并审读差异。
+已有 Go、sqlc 可放在项目 tmp/tools/go/bin 和 tmp/tools 或使用 PATH。执行 `./scripts/local.sh` 检查工具并创建项目缓存，再用 `./scripts/local.sh ./scripts/check.sh` 和 `./scripts/local.sh sh scripts/checks/race.sh` 分别运行常规与竞态检查。脚本不安装工具。[生成检查](../../scripts/checks/generated.sh)核对各模块上行 SQL 清单（含 P0 实验 `001`–`005` 与 P1 `platform` 独立基线 `001_platform`），在临时副本对照 `catalog`、`history` 与 `platform` 三个生成目录，失败时在 server 运行 sqlc generate 并审读差异。
 
 [曲库查询](../../server/internal/catalog/sql/queries.sql)包括来源绑定、扫描批量关联、手工下架、导入任务登记与复用、歌词补全和追加歌单。两模块共享建表输入，仅生成各自用到的模型。FTS、逐行读取及可用性聚合仍使用显式 SQL。隔离副本移除 003 或分别修改两个模块的生成文件均被拒绝，未修改 v5 结构和迁移脚本。
 

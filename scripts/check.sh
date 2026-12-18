@@ -13,8 +13,10 @@ python3 -m unittest discover -s scripts/contract -v
     go vet ./...
     CGO_ENABLED=1 go vet -tags sqlite_cgo,sqlite_fts5 ./...
     go test ./...
+    CGO_ENABLED=0 go build -trimpath -o bin/easymusic ./cmd/easymusic
     CGO_ENABLED=0 go build -trimpath -o bin/p0 ./cmd/p0
 )
+EASYMUSIC_BINARY=server/bin/easymusic GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p1 -v
 P0_BINARY=server/bin/p0 GOMAXPROCS=2 GOMEMLIMIT=512MiB python3 -m unittest discover -s scripts/p0 -v
 (
     cd server

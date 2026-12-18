@@ -1,19 +1,84 @@
-# 部署规划
+# 部署规划与启动配置
 
-[English](README.md) · [旧版音乐迁移](../docs/guides/migration.zh-CN.md)
+[English](README.md) · [旧版音乐迁移](../docs/guides/migration.zh-CN.md) · [JSON 配置示例](config.example.json) · [环境变量示例](easymusic.env.example)
 
-**当前新仓库没有已发布的镜像或服务端程序。** 以下是准备条件。容器验证完成后再提供实测命令和 Compose 模板。
+**当前新仓库没有已发布的镜像或预编译程序。** 以下是 P1-01 已实现的正式服务端最小启动、配置表和存储边界；完整业务接口与容器发布将在后续任务逐步交付。
+
+## 准备条件
 
 | 需要准备 | 计划用途 |
 | --- | --- |
-| Linux amd64 或 arm64 主机 | 一个 Go 进程对外提供 API 和内嵌管理后台 |
+| Linux amd64 或 arm64 主机（当前本地开发亦支持 macOS） | 一个纯 Go 进程（`CGO_ENABLED=0`）对外提供 API 和内嵌管理后台 |
 | 本地持久化目录 | SQLite WAL、业务设置、上传、导入和受管元数据。数据库不可放 SMB 或 NFS |
-| 只读音乐目录 | 本地收藏或已挂载的 NAS 共享目录 |
+| 只读音乐目录 | 本地收藏或已挂载的 NAS 共享目录，须与数据目录及备份目录相互隔离 |
 | 独立可写空间 | 临时文件、有容量限制的转码缓存和备份位置 |
-| FFmpeg 与 ffprobe | 计划随容器提供，裸机用户另行安装 |
+| FFmpeg 与 ffprobe | 计划随容器提供，裸机用户可放到 `PATH` 或通过配置显式指定路径 |
 
 1 核 1 GB 基础运行目标尚未实测。P0 已在 2 核 2 GB Linux arm64 虚拟机完成 20 路 5 分钟单曲原音 WAV 隔离基线（零错误、零网络卡顿），但 1C/1G、多曲轮换、扫描/转码组合负载、原生 amd64 硬件与真实 NAS 仍未验证（见 [P0-12 结项复核](../docs/development/p0-decision.md)），当前不作生产容量承诺。
 
-首次初始化后由管理员建号，AudioRelay 可选。设计上不需要独立数据库、官方账号或遥测服务。程序更新由部署者控制。
+## 配置优先级与配置表
 
-默认备份包含数据库、业务配置、封面、歌词和元数据。完整备份再加受管上传和导入音频。只读来源和部署密钥另行保管。覆盖真实数据前先隔离试恢复。
+配置从高到低按 **环境变量 `EASYMUSIC_*` > JSON 配置文件（`-config` 或 `EASYMUSIC_CONFIG`） > 数据库持久化设置 > 内建默认值** 合并：
+
+1. 首轮解析先确定监听地址、数据根目录、数据库路径、目录隔离边界及显式音频工具路径，**校验通过前不创建或修改数据库**。
+2. 环境变量和配置文件中的值均为**部署锁定只读项**；未知参数、未知 JSON 字段、未知 `EASYMUSIC_*` 变量、无效端口、不可写目录或解析符号链接后互相重叠/嵌套的路径一律安全失败退出。
+3. 敏感配置、原始路径、凭据和查询参数不会写入结构化诊断日志或 HTTP 错误响应。
+
+| 环境变量 | JSON 键 | 库内设置键 | 默认值 | 锁定规则与说明 |
+| --- | --- | --- | --- | --- |
+| `EASYMUSIC_CONFIG`（或 `-config`） | — | — | 空 | 可选 JSON 配置文件路径；`-config` 优先于 `EASYMUSIC_CONFIG` |
+| `EASYMUSIC_LISTEN_HOST` | `listenHost` | — | `127.0.0.1` | 部署锁定；合法 IP 或 `localhost` |
+| `EASYMUSIC_PORT` | `port` | — | `8080` | 部署锁定；`0`–`65535`，`0` 表示系统分配临时端口 |
+| `EASYMUSIC_DATA_DIR` | `dataDir` | — | **必填** | 部署锁定；须为已存在且可写的本地目录 |
+| `EASYMUSIC_DB_PATH` | `dbPath` | — | `<dataDir>/easymusic.db` | 部署锁定；普通文件路径，父目录须为可写本地文件系统，拒绝符号链接 |
+| `EASYMUSIC_ALLOWED_SOURCE_ROOTS` | `allowedSourceRoots` | — | `[]` | 部署锁定；环境变量在 Unix 下用 `:` 分隔，须存在且与数据/数据库/备份目录互不嵌套 |
+| `EASYMUSIC_BACKUP_DIR` | `backupDir` | — | 空 | 部署锁定；若配置，须存在、可写且与数据/数据库/来源目录隔离 |
+| `EASYMUSIC_CACHE_DIR` | `cacheDir` | — | `<dataDir>/cache` | 部署锁定；自定义外部路径时须存在、可写且不与来源/备份重叠 |
+| `EASYMUSIC_TEMP_DIR` | `tempDir` | — | `<dataDir>/temp` | 部署锁定；自定义外部路径时须存在、可写且不与来源/备份/缓存重叠 |
+| `EASYMUSIC_FFMPEG_PATH` | `ffmpegPath` | — | `ffmpeg` | 部署锁定；显式指定时启动阶段即通过 `LookPath` 核验可执行 |
+| `EASYMUSIC_FFPROBE_PATH` | `ffprobePath` | — | `ffprobe` | 部署锁定；显式指定时启动阶段即通过 `LookPath` 核验可执行 |
+| `EASYMUSIC_LOG_LEVEL` | `logLevel` | — | `info` | 部署锁定；`debug`、`info`、`warn`、`error` |
+| `EASYMUSIC_SHUTDOWN_TIMEOUT_SECONDS` | `shutdownTimeoutSeconds` | — | `10` | 部署锁定；优雅退出收尾超时（`1`–`300` 秒） |
+| `EASYMUSIC_TRANSCODE_ENABLED` | `transcodeEnabled` | `transcode.enabled` | `false` | 可变（env/file 设置时锁定）；布尔值 |
+| `EASYMUSIC_TRANSCODE_MAX_JOBS` | `transcodeMaxJobs` | `transcode.max_jobs` | `1` | 可变（env/file 设置时锁定）；`0`–`8` |
+| `EASYMUSIC_TRANSCODE_CACHE_MAX_BYTES` | `transcodeCacheMaxBytes` | `transcode.cache_max_bytes` | `536870912`（512 MiB） | 可变（env/file 设置时锁定）；非负整数 |
+| `EASYMUSIC_DEFAULT_QUALITY` | `defaultQuality` | `streaming.default_quality` | `original` | 可变（env/file 设置时锁定）；`original`、`256`、`128`、`64` |
+| `EASYMUSIC_SCAN_MAX_CONCURRENCY` | `scanMaxConcurrency` | `scan.max_concurrency` | `2` | 可变（env/file 设置时锁定）；`1`–`8` |
+
+## 本地文件系统核验边界
+
+SQLite WAL 依赖同主机本地文件锁。服务启动时会自动拒绝已识别的网络文件系统：
+- **Linux**：自动检测并拒绝 `NFS`、`SMB`/`SMB2`、`CIFS`、`NCP`、`AFS`。
+- **macOS**：自动检测并拒绝 `nfs`、`smbfs`、`cifs`、`afpfs`、`webdav`、`ftp`。
+- **无法自动判定的挂载**：经由 FUSE、容器卷驱动隐藏底层介质的网络盘，或非 Linux/macOS 平台，程序无法可靠识别。部署者须在上线前人工核对 `EASYMUSIC_DATA_DIR` 与 `EASYMUSIC_DB_PATH` 均挂载在宿主机本地存储上。
+
+## 构建、首次就绪与重启命令
+
+在仓库根目录执行纯 Go 构建并从空目录启动（示例使用隔离临时目录，不触碰真实数据）：
+
+```sh
+# 1. 纯 Go 构建（不依赖 C 编译器与 CGO）
+(cd server && CGO_ENABLED=0 go build -trimpath -o bin/easymusic ./cmd/easymusic)
+
+# 2. 从空目录首次启动（方式 A：环境变量）
+DATA_DIR="$(mktemp -d)"
+EASYMUSIC_DATA_DIR="$DATA_DIR" EASYMUSIC_PORT=8080 server/bin/easymusic
+
+# 或使用配置文件启动（方式 B：复制 deploy/config.example.json 并替换真实目录）
+# server/bin/easymusic -config /path/to/config.json
+```
+
+服务就绪后会在标准输出首行打印实际监听地址（如 `127.0.0.1:8080`），并在标准错误输出 JSON 结构化诊断日志。另开终端检查就绪与能力响应：
+
+```sh
+curl -i http://127.0.0.1:8080/v1/health
+curl -i http://127.0.0.1:8080/v1/info
+```
+
+向进程发送 `Ctrl+C`（`SIGINT`）或 `SIGTERM` 将停止接收新请求、限时收尾并释放端口。保持相同 `DATA_DIR` 再次执行启动命令即可无损重启复用既有数据库（不会重建库结构，且会拒绝接管 P0 实验库、未知库或更高版本数据库）。
+
+## 账号、备份与恢复说明
+
+首次初始化后由管理员建号，AudioRelay 可选（P1 阶段关闭全部外部能力）。设计上不需要独立数据库、官方账号或遥测服务。程序更新由部署者控制。
+
+默认备份包含数据库、业务配置、封面、歌词和元数据。完整备份再加受管上传和导入音频。只读来源和部署密钥另行保管。正式升级前会在隔离快照目录原子生成升级前快照并核验完整性；任何实际持久数据迁移或覆盖恢复前，须先列出影响与回滚步骤并经人工深审。

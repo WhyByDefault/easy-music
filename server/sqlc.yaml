@@ -25,3 +25,14 @@ sql:
         emit_json_tags: true
         emit_empty_slices: true
         omit_unused_structs: true
+  - engine: sqlite
+    schema:
+      - internal/platform/sql/001_platform.up.sql
+    queries: internal/platform/sql/queries.sql
+    gen:
+      go:
+        package: queries
+        out: internal/platform/queries
+        emit_json_tags: true
+        emit_empty_slices: true
+        omit_unused_structs: true
