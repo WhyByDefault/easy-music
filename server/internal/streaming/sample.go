@@ -2,9 +2,7 @@
 package streaming
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yongchangsong/easy-music/server/internal/httpapi"
 )
 
 type sample struct {
@@ -65,22 +65,15 @@ func (s *sample) open() (*os.File, os.FileInfo, error) {
 	return f, info, nil
 }
 
-func failure(w http.ResponseWriter, status int, code, detail string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]any{"status": status, "code": code, "detail": detail, "requestId": w.Header().Get("X-Request-Id")})
-}
-
 func (s *sample) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("X-Request-Id", rand.Text())
+	httpapi.Begin(w)
 	w.Header().Set("Cache-Control", "private, no-store")
 	if r.Header.Get("X-P0-Member") != "demo" {
-		failure(w, 401, "unauthorized", "需要实验成员身份")
+		httpapi.Failure(w, 401, "unauthorized", "需要实验成员身份")
 		return
 	}
 	if r.PathValue("id") != "1" {
-		failure(w, 404, "unknown_track", "曲目不存在")
+		httpapi.Failure(w, 404, "unknown_track", "曲目不存在")
 		return
 	}
 	if !s.available(w) {
@@ -88,18 +81,20 @@ func (s *sample) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f, _, err := s.open()
 	if err != nil {
-		failure(w, 503, "unavailable", "原音暂不可用")
+		httpapi.Failure(w, 503, "unavailable", "原音暂不可用")
 		return
 	}
 	defer f.Close()
 	params, e := url.ParseQuery(r.URL.RawQuery)
 	q := params.Get("quality")
 	if e != nil || len(params["quality"]) > 1 || params.Has("quality") && q != "original" && q != "64" && q != "128" && q != "256" {
-		failure(w, 400, "invalid_quality", "音质无效")
+		httpapi.Failure(w, 400, "invalid_quality", "音质无效")
 		return
 	}
 	rate, _ := strconv.Atoi(q)
-	if rate > 0 && (s.rate == 0 || s.rate > rate*1000) {
+	// 兼容 AAC 同档实测码率允许高出目标 1%，仅对目标值做整数运算。
+	target := rate * 1000
+	if target > 0 && (!s.options.AAC || s.rate > target+target/100) {
 		s.deliver(w, r, q)
 		return
 	}
@@ -115,10 +110,10 @@ func (s *sample) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *sample) available(w http.ResponseWriter) bool {
 	if _, err := os.Lstat(s.delisted); err == nil {
-		failure(w, 410, "delisted", "曲目已下架")
+		httpapi.Failure(w, 410, "delisted", "曲目已下架")
 		return false
 	} else if !errors.Is(err, os.ErrNotExist) {
-		failure(w, 503, "unavailable", "无法核实曲目状态")
+		httpapi.Failure(w, 503, "unavailable", "无法核实曲目状态")
 		return false
 	}
 	return true
@@ -135,7 +130,7 @@ func serve(w http.ResponseWriter, r *http.Request, f io.ReadSeeker, size int64) 
 		out.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
 		return
 	}
-	http.ServeContent(out, r, "original.wav", time.Time{}, f)
+	http.ServeContent(out, r, "", time.Time{}, f)
 }
 
 // 标准库处理区间裁切与总读取量。额外限制段数，拒绝空段和零长度后缀。
@@ -175,11 +170,11 @@ func (w *audioResponse) WriteHeader(code int) {
 	switch code {
 	case http.StatusRequestedRangeNotSatisfiable:
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", w.size))
-		failure(w.ResponseWriter, code, "invalid_range", "无效的字节范围")
+		httpapi.Failure(w.ResponseWriter, code, "invalid_range", "无效的字节范围")
 	case http.StatusPreconditionFailed:
-		failure(w.ResponseWriter, code, "precondition_failed", "原音已变更")
+		httpapi.Failure(w.ResponseWriter, code, "precondition_failed", "原音已变更")
 	default:
-		failure(w.ResponseWriter, code, "stream_failed", "读取原音失败")
+		httpapi.Failure(w.ResponseWriter, code, "stream_failed", "读取原音失败")
 	}
 }
 

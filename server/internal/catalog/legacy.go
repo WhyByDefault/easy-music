@@ -12,6 +12,8 @@ import (
 	"os"
 	"sync"
 	"syscall"
+
+	"github.com/yongchangsong/easy-music/server/internal/catalog/queries"
 )
 
 type legacy struct {
@@ -85,12 +87,11 @@ func (l *legacy) scan(parent context.Context, action, token string) (any, error)
 	}
 	info := before.Sys().(*syscall.Stat_t)
 	source := fmt.Sprintf("%d:%d", info.Dev, info.Ino)
-	var bound string
-	err = l.db.QueryRowContext(ctx, "SELECT identity FROM legacy_source").Scan(&bound)
+	bound, err := queries.New(l.db).LegacyIdentity(ctx)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	stats, files, err := inspect(ctx, l.dir, old)
+	stats, files, err := l.inspect(ctx, l.dir, old)
 	after, e := os.Lstat(l.dir)
 	if err != nil || e != nil || !os.SameFile(before, after) || ctx.Err() != nil {
 		return nil, unavailable
@@ -106,7 +107,7 @@ func (l *legacy) scan(parent context.Context, action, token string) (any, error)
 		return nil, err
 	}
 	if action == "preview" {
-		if stats.Errors == 0 && len(files) > 0 {
+		if bound == "" && stats.Errors == 0 && len(files) > 0 {
 			l.token = rand.Text()
 			l.manifest = string(batch)
 			l.source = source
@@ -157,24 +158,21 @@ func (l *legacy) apply(ctx context.Context, batch, source string, full bool) err
 		return err
 	}
 	defer tx.Rollback()
+	q := queries.New(tx)
 	if full {
-		if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO legacy_source VALUES (?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))", source); err != nil {
+		if err = q.BindSource(ctx, source); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "DELETE FROM locations"); err != nil {
+		if err = q.ClearLocations(ctx); err != nil {
 			return err
 		}
-	} else if _, err = tx.ExecContext(ctx, "UPDATE locations SET seen=0 WHERE seen=1 AND path NOT IN (SELECT value->>'Path' FROM json_each(?))", batch); err != nil {
+	} else if err = q.MarkUnseen(ctx, batch); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO media(id) SELECT value->>'Track' FROM json_each(?)`, batch); err != nil {
+	if err = q.AddScannedMedia(ctx, batch); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO locations(path,digest,track,lyrics,title)
- SELECT value->>'Path',value->>'Digest',value->>'Track',value->>'Lyrics',value->>'Title' FROM json_each(?) WHERE true
- ON CONFLICT(path) DO UPDATE SET digest=excluded.digest,track=excluded.track,lyrics=excluded.lyrics,seen=1
- WHERE digest<>excluded.digest OR lyrics<>excluded.lyrics OR seen=0`, batch)
-	if err != nil {
+	if err = q.SaveLocations(ctx, batch); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -185,19 +183,35 @@ func (l *legacy) list(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := l.db.QueryContext(r.Context(), `SELECT id,count(path),coalesce(max(CASE WHEN seen THEN lyrics END),''),
- CASE WHEN manual THEN 'manual' WHEN count(path)=0 THEN 'missing' ELSE 'active' END
- FROM media LEFT JOIN (SELECT track,path,lyrics,seen FROM locations UNION ALL SELECT track,'import',lyrics,1 FROM imported) ON id=track GROUP BY id ORDER BY id LIMIT ? OFFSET ?`, limit, offset)
+	// 增量未见的路径不计副本，但只有全量清理关联后才能判定缺失。
+	rows, err := l.db.QueryContext(r.Context(), `SELECT id,count(path) FILTER (WHERE seen=1),
+ coalesce(max(l.lyrics) FILTER (WHERE seen=1),''),i.lyrics,manual,count(path)>0
+ FROM media LEFT JOIN locations l ON l.track=id LEFT JOIN imported i ON i.track=id
+ GROUP BY id ORDER BY id LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []any{}
 	for rows.Next() {
-		var id, lyrics, status string
+		var id, lyrics string
+		var imported sql.NullString
+		var manual, linked bool
 		var copies int
-		if err = rows.Scan(&id, &copies, &lyrics, &status); err != nil {
+		if err = rows.Scan(&id, &copies, &lyrics, &imported, &manual, &linked); err != nil {
 			return nil, err
+		}
+		if imported.Valid && l.present(id) {
+			copies++
+		}
+		if copies > 0 && lyrics == "" {
+			lyrics = imported.String
+		}
+		status := "active"
+		if manual {
+			status = "manual"
+		} else if !linked && copies == 0 {
+			status = "missing"
 		}
 		items = append(items, map[string]any{"id": id, "copies": copies, "lyrics": lyrics, "status": status})
 	}
@@ -213,11 +227,11 @@ func (l *legacy) delist(r *http.Request) (any, error) {
 		return nil, invalid
 	}
 	return l.write(r.Context(), func() (any, error) {
-		res, err := l.db.ExecContext(r.Context(), "UPDATE media SET manual=1 WHERE id=?", id)
+		n, err := queries.New(l.db).DelistMedia(r.Context(), id)
 		if err != nil {
 			return nil, err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		if n == 0 {
 			return nil, missing
 		}
 		return map[string]bool{"ok": true}, nil

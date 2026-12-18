@@ -5,8 +5,8 @@ import re
 import statistics
 import sys
 
+from bench_search import FUZZY
 from test_drivers import SEED
-
 from test_search import CASES
 
 
@@ -20,7 +20,7 @@ def latency(value):
 
 
 def validate(mode, rows):
-    size = len(CASES) + 5
+    size = len(CASES) + len(FUZZY) + 5
     inputs = rows if mode == "drivers" else rows[::size]
     hashes = {row.get("sha256", "") for row in inputs}
     require(len(hashes) == 1 and re.fullmatch("[a-f0-9]{64}", next(iter(hashes))), "输入摘要缺失或变化")
@@ -50,11 +50,26 @@ def validate(mode, rows):
         require([r["offset"] for r in group[1:4]] == [0, 50000, 99980], "分页不完整")
         for row in group[1:-1]:
             require(row["n"] == 100 and row["errors"] == 0 and latency(row["p95"]), "计时失败")
-        for row, (kind, hits) in zip(group[4:-1], queries):
+        for row, (kind, hits) in zip(group[4:4 + len(queries)], queries):
             require(row["kind"] == kind and row["ordered"] == 100 and row["extra"] == 0
                     and row["hits"] == hits == row["expected"], "查询缺失或结果不符")
+
+        for row, (word, count, total, _) in zip(group[4 + len(queries):-1], FUZZY):
+            require(row["fuzzy"] == word and row["candidates"] == count and row["total"] == total
+                    and row["ordered"] == 100, "近似检索候选规模、结果或排序不符")
+
+
+def measurements(stream):
+    for line in stream:
+        if not line.startswith("{"):
+            continue
+        row = json.loads(line)
+        # 驱动回归的拒绝请求会向标准错误输出诊断，合并日志时须与采样分开。
+        if set(row) == {"requestId", "status", "code"} and row["status"] in (400, 401, 404, 409):
+            continue
+        yield row
 
 
 if __name__ == "__main__":
     with open(sys.argv[2], encoding="utf-8") as stream:
-        validate(sys.argv[1], [json.loads(line) for line in stream if line.startswith("{")])
+        validate(sys.argv[1], list(measurements(stream)))

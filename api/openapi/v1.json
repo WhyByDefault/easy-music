@@ -7,13 +7,31 @@
         "operationId": "serviceInfo",
         "description": "公开服务说明。能力缺失按关闭处理。版本可显示，错误仅显示 detail。",
         "responses": {
-          "200": {"description":"可用", "content":{"application/json":{"schema":{"$ref":"#/components/schemas/ServiceInfo"}}}},
-          "503": {"description":"暂不可用", "content":{"application/json":{"schema":{"$ref":"#/components/schemas/Problem"}}}}
+          "200": {
+            "description": "可用",
+            "headers": {
+              "X-Request-Id": {"$ref":"#/components/headers/RequestId"},
+              "Cache-Control": {"$ref":"#/components/headers/NoStore"}
+            },
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/ServiceInfo"}}}
+          },
+          "503": {
+            "description": "暂不可用",
+            "headers": {
+              "X-Request-Id": {"$ref":"#/components/headers/RequestId"},
+              "Cache-Control": {"$ref":"#/components/headers/NoStore"}
+            },
+            "content": {"application/json":{"schema":{"$ref":"#/components/schemas/Problem"}}}
+          }
         }
       }
     }
   },
   "components": {
+    "headers": {
+      "RequestId": {"required":true,"description":"服务端生成的追踪号，错误时与正文 requestId 一致","schema":{"type":"string","minLength":1}},
+      "NoStore": {"required":true,"schema":{"type":"string","const":"no-store"}}
+    },
     "schemas": {
       "ServiceInfo": {
         "type": "object",

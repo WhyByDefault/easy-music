@@ -8,6 +8,29 @@
 
 脚本检查文档、任务依赖，运行 Go 静态检查、测试和构建，再在临时目录启动真实服务。CI 使用同一入口。新增文件也参与检查，交付前另查 `git status --short --untracked-files=all`。旧版对照只允许独立副本。
 
+## 2026-12-18 本地复验
+
+本次以 `6ce0898` 加未提交的 AAC、HTTP 和工程检查整改为准。V05、V08 的首轮本仓执行 SHA 未核实，历史实现分别见 `4cf8d7a`、`59de741` 和 `3a6f113`、`a295fc2`。V09 的历史记录对应 `be13b7e`、`5a68da4`，跨端入口在 `a094e1b` 纳入仓库。下表均为本轮实测，旧版数据保留在相应章节。
+
+- 服务端源码摘要为 `d17cf498bf7dc4c831940343327aab047ebdbe5e35e6f3cc5d47bfd1865d9263`。在根目录用 `git ls-files --cached --others --exclude-standard server | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256` 核对，包含未跟踪源码。
+- V05、V07、V08 的 Linux arm64 纯 Go 服务 SHA-256 为 `b1cb588b5df8273b739532afe39e1efe765698b5521a72ece1450f0724f70a88`。V09 的 macOS arm64 服务为 `0214a91e0a3a5fa091a87d2c4ac5e7ce216540d32a756e8a081fd7b03d7a5a7e`。构建使用 Go 1.26.12。本地常规和竞态入口见文末，专项命令见各节。
+- 常规检查运行文档、脚本、生成漂移、Go 静态检查、双驱动构建及回环测试。媒体、真实交接、跨端消费、竞态和 Linux 基准单独运行。所有持久化测试只使用新建临时库或其隔离副本。
+
+| 场景 | 本轮证据 | 判定 |
+| --- | --- | --- |
+| V01 启动 | [启动](../../scripts/p0/test_bootstrap.py)、[路由](../../scripts/p0/test_http.py)及就绪恢复通过，未重做干净克隆实验 | 通过（本机回归） |
+| V02 驱动 | [两架构、两驱动、三轮](drivers.md)及 sqlc 生成检查通过 | 通过 |
+| V03 历史 | [并发回放与重启](../../scripts/p0/test_history.py)通过，新增删除与事件写入竞争，核对互斥结果、重启回读和外键 | 通过 |
+| V04 检索 | [十万条检索](search.md)结果与排序通过，高频词九组分页 P95 有七组超过 100 ms | 通过（功能） / 失败（分页参考值） |
+| V05 扫描 | [重扫与取消](../../scripts/media/test_scan.py)保留源文件、身份与有效副本，旧标题失效 | 通过 |
+| V06 原音 | [范围与续传](../../scripts/p0/test_audio.py)逐字节一致，重叠超限回到完整响应 | 通过 |
+| V07 转码 | [媒体回归](../../scripts/media/test_transcode.py)及三轮独立冷缓存实测，见下表 | 通过 |
+| V08 交接 | [真实交接](../../scripts/relay/real.py)和[模拟故障](../../scripts/media/test_import.py)分别通过 | 通过 |
+| V09 契约 | [兼容性负例](../../scripts/contract/test_compatibility.py)、[工具检查](../../scripts/contract/test_tools.py)、[两端样例](../../scripts/contract/smoke.py)通过 | 通过 |
+| V10–V12 | 交付形态、持续负载与驱动决策仍按后续任务执行 | 未验证 |
+
+真实旧库、NAS、Android 真机和本次改动的远程 CI 未验证。商业音源不适用，本阶段只使用合成插件。P0-12 还需评审空挂载与真实空来源的区分、坏歌词降级、检索成本、歌单过滤后分页、曲库与导入任务及历史的职责划分、跨模块只读投影和事务协调、生成模型归属及生产诊断。
+
 ## V01 · 本机启动
 
 按 ADR 0001 使用 Go 标准库 HTTP、信号处理及命令行解析，无需第三方框架。P0 仅用于隔离实验，勿连接真实曲库。单独构建和启动可执行以下命令。
@@ -18,6 +41,12 @@ server/bin/p0 -data "$(mktemp -d)" -port 8080
 ```
 
 另开终端运行 `curl -i http://127.0.0.1:8080/v1/health`，预期见[健康契约](../../api/openapi/README.md)。用 Ctrl+C 或 SIGTERM 退出。必填 `-data` 指向现有可写目录，端口默认 8080，0 表示自动选取，标准输出首行给出实际回环地址。无效参数、不可写目录和端口占用会报错退出，不回显输入。
+
+[路由回归](../../scripts/p0/test_http.py)覆盖未注册路径、错误方法、Allow 与 HEAD。请求失败时按响应头 `X-Request-Id` 关联标准错误的 JSON 行，仅记录 `requestId`、`status` 和 `code`。参数错误、模拟交接失败和来源失联的脱敏检查见[导入测试](../../scripts/media/test_import.py)。
+
+启动时先校验参数和目录，再检查启用的样本与所需工具，随后才执行可写探针、打开或新建实验库、生成服务说明并监听。需值参数可用 `-参数 值` 或 `-参数=值`。缺值或空值会提示参数名，路径以短横线开头时用等号形式。即使未启用 `-sample`，也要求 `-jobs` 为 0–3、`-cache-bytes` 非负。
+
+显式指定的 `-source` 和 `-legacy` 必须存在，解析符号链接后分别与 `-data` 比较，拒绝同目录及双向嵌套。省略 `-source` 时仍从数据目录读取合成样本。`-store new` 要求空目录，与 `-sample` 合用时请把样本放在独立目录，例如在两个同级目录中准备空的 `data` 和含 `original.wav` 的 `samples`，运行 `server/bin/p0 -data data -store new -sample -source samples -port 0`。样本检查失败后可修正配置再用原空目录重试。
 
 [启动测试](../../scripts/p0/test_bootstrap.py)从创建进程前计至首次成功健康响应。macOS 27 arm64、10 核 24 GiB、本地磁盘、Go 1.26.12、Python 3.15.2，空目录，GOMAXPROCS=2、GOMEMLIMIT=512MiB（软约束，无系统硬配额），未清文件缓存。8a817b3 的首轮原始记录如下。
 
@@ -37,6 +66,8 @@ port=50885 ready_ms=5.632
 
 [合成与续传示例](../../scripts/p0/test_audio.py)生成单个 30 秒、48 kHz、双声道 16 位 PCM WAV，5,760,044 字节，文件 SHA-256 为 `c3d79352f17ba1fa3e028926196c5f772fb648060d04322ba89bf618bb42e056`。从原文件定位读取，不调用转码进程。完整 GET、HEAD、普通、开放、后缀和多段请求通过。读到 123,457 字节主动断开，使用原 ETag 续传得 206，旧 ETag 得 200，分别追加与覆盖后逐字节一致。修复零长度后缀与超过 8 段时误返 206，复验均为 416。未授权、未知、文件失联和已下架分别为 401、404、503、410。
 
+后续回归逐段核对 WAV 和 AAC 的 MIME、范围与字节。重叠请求 `Range: bytes=0-,0-0` 比原文件多读一个字节，服务忽略范围并返回完整 200。
+
 本机回环 6 客户端同时发起完整 GET，首字节时间含建连，每轮第一个客户端收到 1 字节后主动断开，其余 5 个完成且摘要一致，非预期中断 0。首轮随全套检查，后两轮单跑 test_concurrent。原始毫秒值如下。
 
 ```text
@@ -47,7 +78,7 @@ port=50885 ready_ms=5.632
 
 缓存未清，计时不含启动阶段生成摘要的成本。未验证 NAS、持续播放和 20 路标准配额，结果不能用于容量承诺。
 
-审查复验覆盖原始 HEAD 响应头后零字节、符号链接拒绝和 If-Match 不匹配的 412 JSON 错误。完整下载与两次恢复结果均由 wave 解析并读出 1,440,000 个双声道 PCM 帧。使用 Go 构建依赖清单核对未引入 os/exec，未验证硬件音频输出。
+审查复验覆盖原始 HEAD 响应头后零字节、符号链接拒绝和 If-Match 不匹配的 412 JSON 错误。完整下载与两次恢复结果均由 wave 解析并读出 1,440,000 个双声道 PCM 帧。V06 早期原音实验（扫描和转码接入前）的构建依赖中没有 `os/exec`。现有服务用它执行指纹校验、探测与编码，原音直传请求仍不启动编码进程。未验证硬件音频输出。
 
 ## V02 · 驱动对照
 
@@ -79,9 +110,25 @@ port=50885 ready_ms=5.632
 
 [接口](../../api/openapi/README.md)和[回归](../../scripts/media/test_scan.py)仅供临时单来源。当时新建 v4 实验库，旧实验库不执行迁移。构建后在 PATH 提供 FFmpeg，运行 `PYTHONPATH=scripts/p0 python3 -m unittest discover -s scripts/media -v`。本组在 Linux arm64、Go 1.26.12、FFmpeg 7.1.6 上实测。3 份单声道 1 秒样本（两份 FLAC、一份 MP3）得到两个身份，首次解析 3 次，无变更增量 0 次。增量仍读文件摘要和同名 LRC。预览失败不发确认凭据，断挂、空目录、坏文件和取消均保留上次结果。每轮核对相对路径与 SHA-256。未验证真实旧库、网络挂载及大型目录，单请求限时 10 秒。
 
+本轮复验在仓库根目录使用已缓存模块及包含 Python 3、FFmpeg 和 ffprobe 的本地实验镜像。指定一个未占用的输出路径，V08 联调沿用该路径作为 P0_BINARY。
+
+```sh
+./scripts/local.sh env GOOS=linux GOARCH=arm64 CGO_ENABLED=0 GOPROXY=off \
+  go -C server build -o ../tmp/p0-media-arm64 ./cmd/p0
+docker run --rm --pull never --network none -w /work \
+  -v "$PWD/scripts:/work/scripts:ro" -v "$PWD/tmp/p0-media-arm64:/work/p0:ro" \
+  -e P0_BINARY=/work/p0 -e PYTHONPATH=scripts/p0:scripts/media \
+  -e GOMAXPROCS=2 -e GOMEMLIMIT=512MiB easy-p0-lab:local \
+  python3 -m unittest discover -s scripts/media -v
+```
+
+纯 Go 版 33 项通过，另在相同镜像内使用 `CGO_ENABLED=1` 和 `-tags sqlite_cgo,sqlite_fts5` 构建，运行 `python3 -m unittest test_scan test_import -v`，23 项通过。暂存隔离、扫描取消、编码期间清空和下架、跨成员复用五项另重复三轮，均通过。
+
 ## V07 · 同档复用
 
-沿用 V05 Linux 环境及命令，[测试](../../scripts/media/test_transcode.py)通过包装器记录实际 exec 进程号。启动用 `-sample -jobs 1`，并发数可设 0–3，默认 0 禁用。可选 `-source` 指定独立样本目录，`-aac` 读取 original.m4a，`-ffmpeg`、`-ffprobe` 指定工具路径。仅限 5 分钟内的合成输入。默认内存 LRU 8 MiB，`-cache-bytes` 可调整，单件超限只交付本次等待者。校验完成后才响应，重启不复用缓存。
+沿用 V05 Linux 环境及命令，[测试](../../scripts/media/test_transcode.py)通过包装器记录实际 exec 进程号。启动用 `-sample -jobs 1`，并发数可设 0–3，默认 0 禁用。`-aac` 读取 original.m4a。默认从 PATH 查找 ffmpeg 和 ffprobe。`-ffmpeg` 同时指定旧目录扫描、外部导入指纹校验和转码用的工具，`-ffprobe` 指定探测工具。开启扫描或外部导入时会预检显式指定的 FFmpeg，使用默认值时按需查找。启用样本转码会在启动时检查 FFmpeg 并探测样本。仅限 5 分钟内的合成输入。默认内存 LRU 8 MiB，`-cache-bytes` 可调整，单件超限只交付本次等待者。校验完成后才响应，重启不复用缓存。
+
+同档直传复验使用 V06 的 30 秒方波。Linux arm64、FFmpeg 7.1.6 下，64、128、256 kbps 的首条音频流实测分别为 64,259、128,136、240,666 bps。最大正偏差约 0.40%，采用 1% 单侧余量，与产物测试的 ±20% 码率断言分开。三档在 `-jobs 0` 和 `-jobs 1` 下均直接返回源字节，编码次数为零。另用受控的源探测码率覆盖精确边界，超过上限 1 bps 时分别返回 409 和实际降档产物。清缓存成功时从连接直接核对 204 无正文、追踪号和禁止缓存头。
 
 V06 的 30 秒 WAV 与三档 AAC 全部解码，时长偏差在 0.1 秒内。低码率兼容 AAC 按原始字节直传。六路冷请求 128 kbps，单路取消，其余五路和重播一致，每轮只启动一次编码。失败重试、下架、LRU 和在读清空通过。Go 1.26.12，FFmpeg 7.1.6，GOMAXPROCS=2、GOMEMLIMIT=512MiB，无硬配额，未清文件缓存。每 5 ms 读取 Linux VmHWM，短峰可能漏采。以下为三轮进程峰值与首字节时间，含回环建连，不含设备播放延迟。
 
@@ -91,14 +138,22 @@ V06 的 30 秒 WAV 与三档 AAC 全部解码，时长偏差在 0.1 秒内。低
 | 8724 | 54972 | 611.76、611.49、611.84、611.38、611.42 |
 | 8840 | 55108 | 599.56、599.37、599.54、599.77、599.96 |
 
-上表为 6b4cb94 初版，复测用 `GOMAXPROCS=2 GOMEMLIMIT=512MiB PYTHONPATH=scripts/p0:scripts/media python3 -m unittest test_transcode.Transcode.test_sharing`。审查后增加六路全部成功、截断文件重试、等待期间下架及普通 M4A 降档。校验增加整段包数核对，冷启动耗时应重新测量。
+上表为 6b4cb94 初版，复测用 `GOMAXPROCS=2 GOMEMLIMIT=512MiB PYTHONPATH=scripts/p0:scripts/media python3 -m unittest test_transcode.Transcode.test_sharing`。审查后增加六路全部成功、截断文件重试、等待期间下架及普通 M4A 降档。自 `00bf0a0` 起校验整段包数。2026-12-18 用本轮 Linux 二进制在断网容器中连续执行上述命令三次，每次新进程和空转码缓存，沿用相同输入、软约束与 5 ms 采样间隔。
+
+| 轮次 | Go KiB | FFmpeg KiB | ffprobe KiB | 五路首字节 ms |
+| ---: | ---: | ---: | ---: | --- |
+| 1 | 10064 | 54876 | 44352 | 602.25、602.45、602.34、602.10、602.00 |
+| 2 | 10928 | 54856 | 30312 | 596.62、596.81、597.09、596.92、596.80 |
+| 3 | 10140 | 54732 | 41348 | 596.76、596.80、596.96、597.34、597.06 |
+
+每轮同时发起六路，编码开始后一路取消，其余五路与重播字节一致。每轮共一次编码、一次产物探测。首字节含产物校验，不含服务启动时的源文件探测。ffprobe 列仅采样产物进程，其生命周期短，采样值可能低于真实峰值。未同机交替运行旧版，不能用两表差值推算包数校验的独立开销。
 
 ## V08 · 外部导入
 
-当前新建 v5 隔离库，不升级旧实验数据。默认关闭，`-relay-port` 仅限同一回环内的隔离服务。凭据通过 AUDIORELAY_API_KEY 注入。每次选一项，按成员、标题和候选键记录任务，按指纹去重，每位成员一张实验歌单。仅精确匹配合成标题，音频上限 16 MiB、UTF-8 歌词上限 64 KiB。失败后以原选择重试，过期需重选。
+当前新建 v5 隔离库，不升级旧实验数据。默认关闭，`-relay-port` 仅限同一回环内的隔离服务。端口省略或设为 0 时只提供本地匹配。端口非零时，程序入口读取 `AUDIORELAY_API_KEY` 并传给 AudioRelay 客户端。音频子进程不继承该变量。每次选一项，按成员、标题和候选键记录任务，按指纹去重，每位成员一张实验歌单。仅精确匹配合成标题，音频上限 16 MiB、UTF-8 歌词上限 64 KiB。失败后以原选择重试，过期需重选。
 
-- 真实联调通过。Linux arm64 服务与 amd64 模拟运行的 AudioRelay b7657b5 共用隔离网络。使用[合成插件](../../scripts/relay/synthetic.py)，不接第三方源。准备本地含 Python 3 和 FFmpeg 7.1.6 的实验镜像，构建 Linux 服务后执行 `LAB_IMAGE=easy-p0-lab:local P0_BINARY=server/bin/p0 RELAY_IMAGE=ghcr.io/yongchangsong/audiorelay@sha256:11034e0ff70943cfc9766f60f437292bc5ba9fd40191076e68e3c88d0e773b58 ./scripts/relay/check.sh`。镜像须已在本地。两种角色、搜索、清单解析、异步任务、HTTP WAV 和有无 LRC、重启关闭扩展后的文本匹配及歌单顺序通过。
-- 模拟故障通过。沿用 V05 测试命令，[回归](../../scripts/media/test_import.py)覆盖候选过期、文件截断、服务重启后复用任务、重复追加和下架保护。未验证外部商业音源、跨主机网络及生产账号。
+- 真实联调通过。Linux arm64 服务与 amd64 模拟运行的 AudioRelay b7657b5 共用隔离网络。使用[合成插件](../../scripts/relay/synthetic.py)，不接第三方源。准备本地含 Python 3 和 FFmpeg 7.1.6 的实验镜像，构建 Linux 服务后执行 `LAB_IMAGE=easy-p0-lab:local P0_BINARY=tmp/p0-media-arm64 RELAY_IMAGE=ghcr.io/yongchangsong/audiorelay@sha256:11034e0ff70943cfc9766f60f437292bc5ba9fd40191076e68e3c88d0e773b58 ./scripts/relay/check.sh`。镜像须已在本地。两种角色、搜索、清单解析、异步任务、HTTP WAV 和有无 LRC、重启关闭扩展后的文本匹配及歌单顺序通过。
+- 模拟故障通过。沿用 V05 测试命令，[回归](../../scripts/media/test_import.py)覆盖候选过期、文件截断、持续运行超时、丢回执、模拟上游丢失任务、服务重启后跨成员复用、指纹不符、重复追加和下架保护。用[受控工具](../../scripts/media/tool_gate.py)暂停下一次指纹校验或编码，确认暂存期间扫描隔离、失败清理、清缓存与下架。未验证外部商业音源、跨主机网络及生产账号。
 
 ## V09 · 服务能力契约
 
@@ -112,23 +167,30 @@ python3 scripts/contract/generate.py
 ./scripts/check.sh
 ```
 
-检查入口会比较生成物，在隔离副本中删除必填字段、更改类型、新增可选字段、制造生成物漂移，再构建并实测 Go 服务。CI 另跑 [TypeScript 样例](../../admin/contract/sample.ts)。本机使用 Node.js 22.23.4 的内置 TypeScript 支持和 fetch，类型检查另用已有的 TypeScript 5.9.3。
+检查入口会比较生成物，在隔离副本中删除必填字段、更改类型、新增可选字段、制造生成物漂移，再构建并实测 Go 服务。CI 随后运行与本地相同的跨端检查。静态检查无需服务或设备，HTTP 验证使用前面构建的 `server/bin/p0`。
 
 ```sh
-tsc --strict --target es2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --noEmit admin/contract/*.ts
-PYTHONPATH=scripts/p0 python3 scripts/contract/smoke.py
+./scripts/local.sh --contract
+./scripts/local.sh --contract --smoke
+./scripts/local.sh --contract --android emulator-5584
 ```
 
-同时验证 [Kotlin 样例](../../android/contract/Sample.kt)时，启动本机 Android 模拟器，设置 ANDROID_HOME 指向 SDK、KOTLIN_LIB 指向已有 Gradle 8.11.1 发行包的 lib 目录（含 Kotlin 2.0.20 编译器和标准库）。将 JDK 21、SDK platform-tools 及 build-tools/35.0.1 加入 PATH，安装环境须已有 platforms/android-35。以下序列号替换为 `adb devices` 中的目标模拟器。
+- 默认严格检查 [TypeScript](../../admin/contract/sample.ts) 并编译 [Kotlin](../../android/contract/Sample.kt) 到临时 JAR。加 `--smoke` 后再运行 Node.js 样例。加 `--android` 时编译临时 DEX 并运行两端样例，用 `adb devices` 中的本机模拟器序列号替换示例。
+- 入口只选用已有工具。Node.js 使用 22.18 以上的 22.x 或 24+，优先 PATH，再查 fnm 与 CI 缓存。TypeScript 使用 5.9.3，可将该版本发行包解到 `tmp/tools/typescript`（含 `bin/tsc`），或在 PATH 提供 tsc。优先项目目录，版本不符直接失败。CI 先查 RUNNER_TEMP 和 RUNNER_TOOL_CACHE 中的 `typescript-5.9.3.tgz`，缺失或校验失败再下载。所有归档在解压前核对固定 SHA-256。临时 runner 不保证跨任务缓存。
+- 要求 java、javac 均为 JDK 21，显式 JAVA_HOME 优先。SDK 依次读取 ANDROID_HOME、ANDROID_SDK_ROOT，未指定时查 macOS 的 Library/Android/sdk 或 Linux 的 Android/Sdk、Android/sdk 及常见系统路径。显式路径无效或缺 Platform 35 时退出。
+- Kotlin 接受 2.0.20 起的 2.x 稳定版，复现版本为 2.0.20。可显式指定 KOTLIN_LIB 为 Gradle 8.11.1 发行包的 lib 目录，未指定时优先 PATH 的 kotlinc，再查本地 Gradle 8.11.1 缓存。模拟器验证另需 SDK platform-tools 和 build-tools/35.0.1。
+- 只复查 TypeScript 时可运行 `tsc --strict --target es2022 --module esnext --moduleResolution bundler --allowImportingTsExtensions --noEmit admin/contract/*.ts`。
 
-```sh
-PYTHONPATH=scripts/p0 python3 scripts/contract/smoke.py --android emulator-5584
-```
+实测 macOS arm64、Python 3.15.2、Go 1.26.12、Node.js 22.23.4、TypeScript 5.9.3、Kotlin 2.0.20、OpenJDK 21.0.13.1（新入口复验用 21.0.5）、D8 8.6.2-dev、ADB 37.0.3 和 Android 15（API 35）模拟器。脚本编译临时 DEX，通过 dalvikvm 和 Android 自带的 org.json 从 10.0.2.2 访问宿主机回环端口，结束后清理设备上的样例。两端核对缺省能力、503 not_ready、恢复、原音、转码和导入开关。用真实响应修改字段后经 HTTP 回放，确认两端忽略未知字段，拒绝缺失必填字段、字段类型错误、非法可选字段、状态码或追踪号不一致的错误响应。服务端回归在 200、503、恢复三个阶段核对追踪与防缓存头。输出顺序为 API 版本、程序版本、原音、转码、导入，失败时输出状态和业务码。
 
-实测 macOS arm64、Python 3.15.2、Go 1.26.12、OpenJDK 21.0.13.1、D8 8.6.2-dev、ADB 37.0.3 和 Android 15（API 35）模拟器。脚本编译临时 DEX，通过 dalvikvm 和 Android 自带的 org.json 从 10.0.2.2 访问宿主机回环端口，结束后清理设备上的样例。两端依次核对缺省能力、增加未知字段的响应、503 not_ready、恢复、原音开启和导入开启。新增字段用真实成功结果扩展后经 HTTP 回放，其他场景下两端直接请求该场景共用的 Go 实例。输出顺序为 API 版本、程序版本、原音、转码、导入，失败时输出状态和业务码。
+PATH 同时有 ffmpeg 和 ffprobe 时，样例启动 `-sample -jobs 1` 的 Go 服务验证转码开关。CI 在跨端检查前准备这两个工具。本轮本地用离线容器提供音频工具，两端直接读到 `transcode=true`，实际编码另由媒体套件验证。缺少工具时脚本明确提示该场景只做 HTTP 回放。
 
-另用隔离的无界面 Chrome 159.0.8154.108 验证同源读取。使用上述 tsc 命令，将 `--allowImportingTsExtensions --noEmit` 换为 `--rewriteRelativeImportExtensions --outDir tmp/web`。在临时静态页中以模块方式导入 `sample.js` 的 `sample`，将同源 `/v1/info` 转发到 Go 回环端口并保留追踪头。临时移走隔离数据目录后再恢复，`await sample("/v1/info")` 的结果依次为 `v1 p0 false false false`、`503 not_ready`、`v1 p0 false false false`。这项手工验证未纳入 CI。未覆盖 Android 真机和完整应用。
+历史 V09 另用隔离的无界面 Chrome 159.0.8154.108 验证同源读取。使用上述 tsc 命令，将 `--allowImportingTsExtensions --noEmit` 换为 `--rewriteRelativeImportExtensions --outDir tmp/web`。在临时静态页中以模块方式导入 `sample.js` 的 `sample`，将同源 `/v1/info` 转发到 Go 回环端口并保留追踪头。临时移走隔离数据目录后再恢复，`await sample("/v1/info")` 的结果依次为 `v1 p0 false false false`、`503 not_ready`、`v1 p0 false false false`。这项手工验证未纳入 CI。未覆盖 Android 真机和完整应用。
 
 ## 本地检查环境
 
-已有 Go、sqlc 可放在项目 tmp/tools/go/bin 和 tmp/tools 或使用 PATH。执行 `./scripts/local.sh` 检查工具并创建项目缓存，再用 `./scripts/local.sh ./scripts/check.sh` 和 `./scripts/local.sh sh scripts/checks/race.sh` 分别运行常规与竞态检查。脚本不安装工具。生成检查在临时副本对照曲库与历史两个完整目录，失败时在 server 运行 sqlc generate 并审读差异。
+已有 Go、sqlc 可放在项目 tmp/tools/go/bin 和 tmp/tools 或使用 PATH。执行 `./scripts/local.sh` 检查工具并创建项目缓存，再用 `./scripts/local.sh ./scripts/check.sh` 和 `./scripts/local.sh sh scripts/checks/race.sh` 分别运行常规与竞态检查。脚本不安装工具。[生成检查](../../scripts/checks/generated.sh)核对 sqlc 的 001–005 上行 SQL 清单，在临时副本对照曲库与历史两个完整目录，失败时在 server 运行 sqlc generate 并审读差异。
+
+[曲库查询](../../server/internal/catalog/sql/queries.sql)包括来源绑定、扫描批量关联、手工下架、导入任务登记与复用、歌词补全和追加歌单。两模块共享建表输入，仅生成各自用到的模型。FTS、逐行读取及可用性聚合仍使用显式 SQL。隔离副本移除 003 或分别修改两个模块的生成文件均被拒绝，未修改 v5 结构和迁移脚本。
+
+[驱动](../../scripts/p0/linux-drivers.sh)和[检索](../../scripts/p0/linux-search.sh)基准退出时输出已有采样并清理本次临时目录。调用方需在目录外保留标准输出、标准错误和退出码，仅完整三轮且退出码为 0 时采信。[清理回归](../../scripts/checks/test_benchmark_cleanup.py)在 macOS 和 Linux 模拟正常结束、构建失败、测量失败和 TERM 中断，原有文件均保留。强制断电或 SIGKILL 无法触发退出清理。

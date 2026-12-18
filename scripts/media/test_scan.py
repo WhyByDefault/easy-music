@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from service import Service, request
+from tool_gate import ToolGate
 
 
 def tone(path, hz=440):
@@ -31,11 +32,13 @@ class Scan(unittest.TestCase):
         self.copy = self.root / ".easymusic/imports/song.flac"
         self.copy.parent.mkdir()
         shutil.copyfile(self.source, self.copy)
+        self.gate = ToolGate(self.data.parent)
         self.server = self.start("new")
         self.addCleanup(lambda: self.server.__exit__())
 
     def start(self, mode):
-        return Service(self.data, 0, "-store", mode, "-legacy", self.root).__enter__()
+        return Service(self.data, 0, "-store", mode, "-legacy", self.root,
+                       "-ffmpeg", self.gate.tool).__enter__()
 
     def scan(self, action, data=None, status=200):
         before = manifest(self.root)
@@ -65,6 +68,63 @@ class Scan(unittest.TestCase):
         token = self.scan("preview")["token"]
         self.assertTrue(token)
         return self.scan("confirm", {"token": token})
+
+    def test_reserved_directories_and_bound_preview(self):
+        for name in ("covers", "staging", "external-staging"):
+            for parent in (self.root, self.root / ".easymusic", self.root / "Artist"):
+                tone(parent / name / "song.wav")
+        self.assertEqual(self.confirm()["files"], 5)
+        for restart in (False, True):
+            if restart:
+                self.server.__exit__()
+                self.server = self.start("open")
+            preview = self.scan("preview")
+            self.assertEqual(preview["files"], 5)
+            self.assertFalse(preview["token"])
+            self.scan("confirm", {"token": preview["token"]}, 409)
+
+    def test_incremental_titles_and_copies(self):
+        self.copy.unlink()
+        tone(self.root / "keeper.wav", 600)
+        self.source.with_suffix(".lrc").write_text("z")
+        self.confirm()
+        item = self.server.call("POST", "imports/add", {"title": "song", "append": True})
+        path = self.source
+        for title in ("second", "third", "song"):
+            old = path.stem
+            path = path.rename(self.root / (title + ".flac"))
+            path.with_suffix(".lrc").write_text("a")
+            self.scan("incremental")
+            self.assertIn(dict(id=item["id"], copies=1, lyrics="a", status="active"), self.tracks())
+            result = self.server.call("POST", "imports/preview", {"titles": [old, title, old]})
+            self.assertEqual([v["matched"] for v in result["items"]], [False, True, False])
+            self.server.call("POST", "imports/add", {"title": old}, 409)
+            current = self.server.call("POST", "imports/add", {"title": title, "append": True})
+            self.assertEqual((current["id"], current["lyrics"]), (item["id"], "a"))
+        path.unlink()
+        self.scan("incremental")
+        self.assertIn(dict(id=item["id"], copies=0, lyrics="", status="active"), self.tracks())
+        self.assertEqual(self.server.call("GET", "imports/playlist")["items"], [])
+        self.server.call("POST", "imports/add", {"title": "song"}, 409)
+        tone(path)
+        self.scan("incremental")
+        self.assertEqual(self.server.call("GET", "imports/playlist")["items"],
+                         [dict(id=item["id"], title="song")])
+
+    def test_title_ambiguity_uses_distinct_visible_tracks(self):
+        self.confirm()
+        item = self.server.call("POST", "imports/add", {"title": "song"})
+        other = self.root / "Artist/song.wav"
+        tone(other, 740)
+        self.scan("incremental")
+        preview = self.server.call("POST", "imports/preview", {"titles": ["song"]})
+        self.assertFalse(preview["items"][0]["matched"])
+        self.server.call("POST", "imports/add", {"title": "song"}, 409)
+        other.rename(other.with_name("other.wav"))
+        self.scan("incremental")
+        self.assertEqual(self.server.call("POST", "imports/add", {"title": "song"}), item)
+        self.scan("tracks/" + item["id"] + "/delist")
+        self.server.call("POST", "imports/add", {"title": "song"}, 410)
 
     def test_identity(self):
         stale = self.scan("preview")["token"]
@@ -103,7 +163,9 @@ class Scan(unittest.TestCase):
         tone(self.root / "keeper.wav", 600)
         self.source.unlink()
         self.scan("incremental")
-        self.assertIn(initial[0], self.tracks())
+        # 增量仅更新可见副本数，完整扫描前仍保留上架状态和身份。
+        self.assertEqual(initial[0]["status"], "active")
+        self.assertIn(dict(initial[0], copies=0), self.tracks())
         self.scan("full")
         self.assertIn(dict(initial[0], copies=0, status="missing"), self.tracks())
         tone(self.source)
@@ -118,16 +180,16 @@ class Scan(unittest.TestCase):
 
     def test_cancel(self):
         from concurrent.futures import ThreadPoolExecutor
-        import time
         self.confirm()
         initial = self.tracks()
         self.copy.unlink()
         for i in range(20):
             shutil.copyfile(self.source, self.root / f"{i}.flac")
         with ThreadPoolExecutor(1) as pool:
-            pending = pool.submit(self.scan, "full", status=503)
-            time.sleep(0.08)
-            self.scan("cancel")
+            with self.gate.pause() as wait:
+                pending = pool.submit(self.scan, "full", status=503)
+                wait()
+                self.scan("cancel")
             pending.result()
         self.assertEqual(initial, self.tracks())
 
@@ -150,6 +212,7 @@ class Scan(unittest.TestCase):
         (self.root / "new.lrc").write_text("a")
         self.scan("incremental")
         self.assertEqual(self.tracks()[0]["lyrics"], "a")
+        self.assertEqual(self.tracks()[0]["copies"], 2)
         initial = self.tracks()
         self.root.rename(self.root.with_name("old"))
         tone(self.root / "replacement.wav")

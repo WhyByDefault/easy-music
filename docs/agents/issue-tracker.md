@@ -8,16 +8,22 @@
 
 ## 读写与依赖
 
-- 用 `gh issue list --state all` 查重，用 `gh issue view <编号> --json title,body,labels,comments,blockedBy` 读取任务。P0 任务统一归入 `P0` 里程碑。分诊遵循[标签表](triage-labels.md)。
+- 新建前用 `gh issue list --state all` 查重，用 `gh issue view <编号> --json title,body,labels,comments,blockedBy` 读取任务。P0 任务统一归入 `P0` 里程碑。分诊遵循[标签表](triage-labels.md)。
 - 用 `gh issue create --title "…" --body-file <文件>` 按前置顺序发布，正文链接对应版本的规格。需要父子关系时用 `--parent`。创建时使用 `--blocked-by` 关联直接前置，已有票用 `gh issue edit <编号> --add-blocked-by <前置编号>`。仅原生依赖不可用时在正文列出阻塞编号。
-- 原生依赖以 GitHub 回读为准。只有全部前置已关闭才可开始。完成时核对验收和证据，先用 `gh issue comment` 说明结果，再用 `gh issue close` 关闭。标签不代表完成。
+- 原生依赖以 GitHub 回读为准。只有全部前置已关闭才可开始。依赖结果截断时先补齐。标签不代表完成。
 
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.** PR 用于代码审查。
 
-## 批量处理
+## 单票与批量
 
-每次选票重新读取 P0 全部开放票，按编号升序筛选 ready-for-agent 且全部原生前置已关闭的任务。依赖结果截断时先补齐。需要额外授权的任务记录原因，先做可独立执行的下一张。中断恢复时回读远端提交、CI、评论和关闭状态，仅补缺失步骤。
+- **单票**。用户指定一张 Issue 或要求只做一张时，只处理该票。已指定编号就直接读取该票及其前置依赖。未指定编号时按下方选票规则选一次。遇到阻塞时保留进度并说明原因。完成后停止，不查询或启动下一张。
+- **批量**。仅在用户明确要求连续处理多张时启用。每完成一张，若仍有剩余名额，重新选票。遇到需额外授权的票，记录原因，在授权范围内继续可独立执行的任务。
+- **自动选票**。读取 P0 全部开放票，筛选带 ready-for-agent 且所有原生前置已关闭的票，取编号最小的一张。没有符合条件的票时停止。
 
-获授权推送 main 后，在干净的对应检出运行 `python3 scripts/checks/gate.py`。只有退出码为零才将输出的提交和 CI 链接附在验收评论中，回读确认后关票，再次核对状态并重新查询。失败先修复，超时或主干变化先核对，保持任务开放。
+## 执行、恢复与关票
+
+沿用用户指定的工作流。调用 `implement` 时逐票完成开发、测试、审查和修复。提交、推送和远端操作分别遵循实际授权。中断后先保留未提交改动，核对原票、分支、远端提交、CI、评论和关闭状态，沿用原来的单票或批量范围，只补缺失步骤。
+
+获授权推送 main 后，在干净的对应检出运行 `python3 scripts/checks/gate.py`。失败先修复，超时或主干变化先核对，保持任务开放。只有退出码为零且获授权时，才用 `gh issue comment` 将输出的提交、CI 链接和验收证据附到该票。回读确认评论后用 `gh issue close` 关闭，再核对关闭状态，按所选模式停止或继续。

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import selectors
+import socket
 import subprocess
 import time
 
@@ -22,9 +23,8 @@ def request(port, method, path, data=None, status=200, member="demo", connection
         result = json.loads(response.read())
         if response.status != status:
             raise AssertionError((path, response.status, result))
-        if path == "health" and (not response.getheader("X-Request-Id")
-                                 or response.getheader("Cache-Control") != "no-store"):
-            raise AssertionError("健康检查缺少追踪或防缓存头")
+        if not response.getheader("X-Request-Id") or response.getheader("Cache-Control") != "no-store":
+            raise AssertionError("JSON 响应缺少追踪或防缓存头")
         if status >= 400:
             if not (result["status"] == status and result["detail"] and result["code"]
                     and result["requestId"] == response.getheader("X-Request-Id")):
@@ -35,8 +35,22 @@ def request(port, method, path, data=None, status=200, member="demo", connection
             conn.close()
 
 
+def wire(port, method, path, member="demo"):
+    """直读至连接关闭，避免 HTTP 客户端自动忽略 HEAD 或 204 的非法正文。"""
+    message = (f"{method} /v1/{path} HTTP/1.1\r\nHost: localhost\r\nX-P0-Member: {member}\r\n"
+               "Authorization: Bearer private-header\r\nX-Request-Id: private-client-id\r\n"
+               "Connection: close\r\n\r\n")
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+        conn.sendall(message.encode())
+        with conn.makefile("rb") as raw:
+            status = int(raw.readline().split()[1])
+            headers = http.client.parse_headers(raw)
+            return status, headers, raw.read()
+
+
 class Service:
-    def __init__(self, directory, port=0, *args):
+    def __init__(self, directory, port=0, *args, stderr=None):
+        self.stderr = stderr
         self.directory = directory
         self.port = port
         self.args = args
@@ -45,7 +59,7 @@ class Service:
         start = time.monotonic_ns()
         self.process = subprocess.Popen(
             [BINARY, "-data", self.directory, "-port", str(self.port), *self.args],
-            stdout=subprocess.PIPE, text=True)
+            stdout=subprocess.PIPE, stderr=self.stderr, text=True)
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(self.process.stdout, selectors.EVENT_READ)

@@ -27,19 +27,18 @@ jobs:
           echo "$RUNNER_TEMP/sqlc-bin" >> "$GITHUB_PATH"
       - name: 校验文档、构建并实测本机服务
         run: ./scripts/check.sh
-      - name: 运行 TypeScript 契约样例
-        run: |
-          for bin in "$RUNNER_TOOL_CACHE"/node/22.*/x64/bin; do
-            if [ -x "$bin/node" ]; then export PATH="$bin:$PATH"; fi
-          done
-          node --version
-          PYTHONPATH=scripts/p0 python3 scripts/contract/smoke.py
       - name: 准备音频实验工具
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y ffmpeg
           ffmpeg -version
           ffprobe -version
+      - name: 严格检查 TypeScript、编译 Kotlin 并运行 Web 契约样例
+        run: |
+          sh scripts/contract/ci-typescript.sh
+          export PATH="$RUNNER_TEMP/typescript/bin:$PATH"
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          ./scripts/local.sh --contract --smoke
       - name: 合成媒体回归
         run: PYTHONPATH=scripts/p0 python3 -m unittest discover -s scripts/media -v
 

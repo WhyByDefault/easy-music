@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import threading
 import shutil
+import sqlite3
 import time
 import unittest
 
@@ -57,6 +58,38 @@ class History(unittest.TestCase):
                     restored.call("POST", "events", batch)
                     self.assertEqual(all_items(restored, "events"), batch)
                     self.assertEqual(all_items(restored, "events", "peer"), [event(1, 2)])
+
+    def test_delete_during_event(self):
+        with tempfile.TemporaryDirectory() as root:
+            gate = threading.Barrier(2, timeout=5)
+
+            def send(method, path, body=None):
+                with closing(http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)) as conn:
+                    gate.wait()
+                    conn.request(method, "/v1/" + path, body,
+                                 {"X-P0-Member": "demo", "Content-Type": "application/json"})
+                    response = conn.getresponse()
+                    return response.status, json.loads(response.read())
+
+            with Service(root, 0, "-store", "new") as server, ThreadPoolExecutor(2) as pool:
+                server.call("POST", "tracks", tracks(1))
+                delete = pool.submit(send, "DELETE", "tracks/1")
+                write = pool.submit(send, "POST", "events", json.dumps([event(1)]))
+                removed, recorded = delete.result(), write.result()
+                # 两种合法顺序均须可回读，禁止删除和事件同时成功。
+                if removed[0] == 200:
+                    self.assertEqual(removed[1], {"deleted": True})
+                    self.assertEqual((recorded[0], recorded[1]["code"]), (400, "invalid"))
+                    expected = []
+                else:
+                    self.assertEqual((removed[0], removed[1]["code"]), (409, "conflict"))
+                    self.assertEqual(recorded, (200, {"accepted": 1}))
+                    expected = [event(1)]
+            with Service(root, 0, "-store", "open") as restored:
+                self.assertEqual(all_items(restored, "events"), expected)
+                self.assertEqual(all_items(restored, "tracks"), tracks(len(expected)))
+            with closing(sqlite3.connect(Path(root, "p0.db").as_uri() + "?mode=ro", uri=True)) as db:
+                self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_lost_receipt_after_commit(self):
         # 不读取 POST 响应。用独立读者确认提交已可见后立即中断。

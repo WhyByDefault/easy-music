@@ -3,7 +3,6 @@ package streaming
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -15,12 +14,24 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/yongchangsong/easy-music/server/internal/httpapi"
 )
 
 type Options struct {
 	FFmpeg, Probe, Source string
 	Jobs, Bytes           int
 	AAC                   bool
+}
+
+func (o Options) ValidateLimits() error {
+	if o.Jobs < 0 || o.Jobs > 3 {
+		return errors.New("-jobs 超出范围 (0–3)")
+	}
+	if o.Bytes < 0 {
+		return errors.New("-cache-bytes 不能为负")
+	}
+	return nil
 }
 
 type mediaInfo struct {
@@ -161,9 +172,9 @@ func (s *sample) generate(q string, p *product) {
 }
 
 func (s *sample) clear(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("X-Request-Id", rand.Text())
+	httpapi.Begin(w)
 	if r.Header.Get("X-P0-Member") != "demo" {
-		failure(w, 401, "unauthorized", "需要实验成员身份")
+		httpapi.Failure(w, 401, "unauthorized", "需要实验成员身份")
 		return
 	}
 	s.cache.Lock()
@@ -174,8 +185,8 @@ func (s *sample) clear(w http.ResponseWriter, r *http.Request) {
 }
 
 func Register(mux *http.ServeMux, dir string, o Options) (func(), error) {
-	if o.Jobs < 0 || o.Jobs > 3 || o.Bytes < 0 {
-		return nil, errors.New("转码并发须为 0–3，容量不能为负")
+	if err := o.ValidateLimits(); err != nil {
+		return nil, err
 	}
 	if o.Source == "" {
 		o.Source = dir
@@ -219,12 +230,12 @@ func Register(mux *http.ServeMux, dir string, o Options) (func(), error) {
 
 func (s *sample) deliver(w http.ResponseWriter, r *http.Request, q string) {
 	if s.options.Jobs == 0 {
-		failure(w, 409, "transcode_disabled", "转码已关闭，请选择原音")
+		httpapi.Failure(w, 409, "transcode_disabled", "转码已关闭，请选择原音")
 		return
 	}
 	p, err := s.get(r.Context(), q)
 	if err != nil {
-		failure(w, 503, "transcode_failed", "转码失败，请重试")
+		httpapi.Failure(w, 503, "transcode_failed", "转码失败，请重试")
 		return
 	}
 	if !s.available(w) {

@@ -38,6 +38,22 @@ def stream(server, method="GET", track="1", member="demo", **headers):
         conn.close()
 
 
+def check_multipart(test, server, data, mime):
+    with stream(server, Range="bytes=0-21,100-180") as response:
+        test.assertEqual(response.status, 206)
+        body = response.read()
+        test.assertEqual(int(response.getheader("Content-Length")), len(body))
+        header = response.getheader("Content-Type")
+        msg = BytesParser(policy=default).parsebytes(f"Content-Type: {header}\r\n\r\n".encode() + body)
+        test.assertEqual(msg.get_content_type(), "multipart/byteranges")
+        parts = list(msg.iter_parts())
+        test.assertEqual(len(parts), 2)
+        for part, (lo, hi) in zip(parts, [(0, 21), (100, 180)]):
+            test.assertEqual(part["Content-Type"], mime)
+            test.assertEqual(part["Content-Range"], f"bytes {lo}-{hi}/{len(data)}")
+            test.assertEqual(part.get_payload(decode=True), data[lo:hi+1])
+
+
 class Audio(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -92,21 +108,18 @@ class Audio(unittest.TestCase):
                              ("-80", self.size - 80, self.size - 1)]:
             with stream(self.server, Range="bytes=" + span) as response:
                 self.assertEqual(response.status, 206)
+                self.assertEqual(response.getheader("Content-Type"), "audio/wav")
                 self.assertEqual(response.getheader("Content-Range"), f"bytes {lo}-{hi}/{self.size}")
                 self.assertEqual(int(response.getheader("Content-Length")), hi - lo + 1)
                 self.assertEqual(response.read(), self.original[lo:hi+1])
-        with stream(self.server, Range="bytes=0-21,100-180") as response:
-            self.assertEqual(response.status, 206)
-            body = response.read()
-            self.assertEqual(int(response.getheader("Content-Length")), len(body))
-            header = response.getheader("Content-Type")
-            msg = BytesParser(policy=default).parsebytes(f"Content-Type: {header}\r\n\r\n".encode() + body)
-            self.assertEqual(msg.get_content_type(), "multipart/byteranges")
-            parts = list(msg.iter_parts())
-            self.assertEqual(len(parts), 2)
-            for part, (lo, hi) in zip(parts, [(0, 21), (100, 180)]):
-                self.assertEqual(part["Content-Range"], f"bytes {lo}-{hi}/{self.size}")
-                self.assertEqual(part.get_payload(decode=True), self.original[lo:hi+1])
+        check_multipart(self, self.server, self.original, "audio/wav")
+
+    def test_overlapping_ranges_exceed_size(self):
+        with stream(self.server, Range="bytes=0-,0-0") as response:
+            self.assertEqual(response.status, 200)
+            self.assertIsNone(response.getheader("Content-Range"))
+            self.assertEqual(response.getheader("Content-Type"), "audio/wav")
+            self.assertEqual(response.read(), self.original)
 
     def assert_denied(self, status, code, **kwargs):
         with stream(self.server, **kwargs) as response:

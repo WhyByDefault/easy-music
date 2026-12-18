@@ -3,19 +3,3 @@
 //   sqlc v1.31.1
 
 package queries
-
-type PlayEvent struct {
-	Member   string `json:"member"`
-	EventID  int64  `json:"event_id"`
-	TrackID  int64  `json:"track_id"`
-	PlayedAt string `json:"played_at"`
-}
-
-type Track struct {
-	ID    int64  `json:"id"`
-	Title string `json:"title"`
-}
-
-type TrackTerm struct {
-	Title string `json:"title"`
-}
