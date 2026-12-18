@@ -19,6 +19,10 @@ server/bin/p0 -data "$(mktemp -d)" -port 8080
 
 另开终端运行 `curl -i http://127.0.0.1:8080/v1/health`，预期见[健康契约](../../api/openapi/README.md)。用 Ctrl+C 或 SIGTERM 退出。必填 `-data` 指向现有可写目录，端口默认 8080，0 表示自动选取，标准输出首行给出实际回环地址。无效参数、不可写目录和端口占用会报错退出，不回显输入。
 
+启动时先校验参数和目录，再检查启用的样本与所需工具，随后才执行可写探针、打开或新建实验库、生成服务说明并监听。需值参数可用 `-参数 值` 或 `-参数=值`。缺值或空值会提示参数名，路径以短横线开头时用等号形式。即使未启用 `-sample`，也要求 `-jobs` 为 0–3、`-cache-bytes` 非负。
+
+显式指定的 `-source` 和 `-legacy` 必须存在，解析符号链接后分别与 `-data` 比较，拒绝同目录及双向嵌套。省略 `-source` 时仍从数据目录读取合成样本。`-store new` 要求空目录，与 `-sample` 合用时请把样本放在独立目录，例如在两个同级目录中准备空的 `data` 和含 `original.wav` 的 `samples`，运行 `server/bin/p0 -data data -store new -sample -source samples -port 0`。样本检查失败后可修正配置再用原空目录重试。
+
 [启动测试](../../scripts/p0/test_bootstrap.py)从创建进程前计至首次成功健康响应。macOS 27 arm64、10 核 24 GiB、本地磁盘、Go 1.26.12、Python 3.15.2，空目录，GOMAXPROCS=2、GOMEMLIMIT=512MiB（软约束，无系统硬配额），未清文件缓存。8a817b3 的首轮原始记录如下。
 
 ```text
@@ -81,7 +85,7 @@ port=50885 ready_ms=5.632
 
 ## V07 · 同档复用
 
-沿用 V05 Linux 环境及命令，[测试](../../scripts/media/test_transcode.py)通过包装器记录实际 exec 进程号。启动用 `-sample -jobs 1`，并发数可设 0–3，默认 0 禁用。可选 `-source` 指定独立样本目录，`-aac` 读取 original.m4a，`-ffmpeg`、`-ffprobe` 指定工具路径。仅限 5 分钟内的合成输入。默认内存 LRU 8 MiB，`-cache-bytes` 可调整，单件超限只交付本次等待者。校验完成后才响应，重启不复用缓存。
+沿用 V05 Linux 环境及命令，[测试](../../scripts/media/test_transcode.py)通过包装器记录实际 exec 进程号。启动用 `-sample -jobs 1`，并发数可设 0–3，默认 0 禁用。`-aac` 读取 original.m4a。默认从 PATH 查找 ffmpeg 和 ffprobe。`-ffmpeg` 同时指定旧目录扫描、外部导入指纹校验和转码用的工具，`-ffprobe` 指定探测工具。开启扫描或外部导入时会预检显式指定的 FFmpeg，使用默认值时按需查找。启用样本转码会在启动时检查 FFmpeg 并探测样本。仅限 5 分钟内的合成输入。默认内存 LRU 8 MiB，`-cache-bytes` 可调整，单件超限只交付本次等待者。校验完成后才响应，重启不复用缓存。
 
 V06 的 30 秒 WAV 与三档 AAC 全部解码，时长偏差在 0.1 秒内。低码率兼容 AAC 按原始字节直传。六路冷请求 128 kbps，单路取消，其余五路和重播一致，每轮只启动一次编码。失败重试、下架、LRU 和在读清空通过。Go 1.26.12，FFmpeg 7.1.6，GOMAXPROCS=2、GOMEMLIMIT=512MiB，无硬配额，未清文件缓存。每 5 ms 读取 Linux VmHWM，短峰可能漏采。以下为三轮进程峰值与首字节时间，含回环建连，不含设备播放延迟。
 
@@ -95,7 +99,7 @@ V06 的 30 秒 WAV 与三档 AAC 全部解码，时长偏差在 0.1 秒内。低
 
 ## V08 · 外部导入
 
-当前新建 v5 隔离库，不升级旧实验数据。默认关闭，`-relay-port` 仅限同一回环内的隔离服务。凭据通过 AUDIORELAY_API_KEY 注入。每次选一项，按成员、标题和候选键记录任务，按指纹去重，每位成员一张实验歌单。仅精确匹配合成标题，音频上限 16 MiB、UTF-8 歌词上限 64 KiB。失败后以原选择重试，过期需重选。
+当前新建 v5 隔离库，不升级旧实验数据。默认关闭，`-relay-port` 仅限同一回环内的隔离服务。端口省略或设为 0 时只提供本地匹配。端口非零时，程序入口读取 `AUDIORELAY_API_KEY` 并传给 AudioRelay 客户端。音频子进程不继承该变量。每次选一项，按成员、标题和候选键记录任务，按指纹去重，每位成员一张实验歌单。仅精确匹配合成标题，音频上限 16 MiB、UTF-8 歌词上限 64 KiB。失败后以原选择重试，过期需重选。
 
 - 真实联调通过。Linux arm64 服务与 amd64 模拟运行的 AudioRelay b7657b5 共用隔离网络。使用[合成插件](../../scripts/relay/synthetic.py)，不接第三方源。准备本地含 Python 3 和 FFmpeg 7.1.6 的实验镜像，构建 Linux 服务后执行 `LAB_IMAGE=easy-p0-lab:local P0_BINARY=server/bin/p0 RELAY_IMAGE=ghcr.io/yongchangsong/audiorelay@sha256:11034e0ff70943cfc9766f60f437292bc5ba9fd40191076e68e3c88d0e773b58 ./scripts/relay/check.sh`。镜像须已在本地。两种角色、搜索、清单解析、异步任务、HTTP WAV 和有无 LRC、重启关闭扩展后的文本匹配及歌单顺序通过。
 - 模拟故障通过。沿用 V05 测试命令，[回归](../../scripts/media/test_import.py)覆盖候选过期、文件截断、服务重启后复用任务、重复追加和下架保护。未验证外部商业音源、跨主机网络及生产账号。

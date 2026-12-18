@@ -23,6 +23,16 @@ type Options struct {
 	AAC                   bool
 }
 
+func (o Options) ValidateLimits() error {
+	if o.Jobs < 0 || o.Jobs > 3 {
+		return errors.New("-jobs 超出范围 (0–3)")
+	}
+	if o.Bytes < 0 {
+		return errors.New("-cache-bytes 不能为负")
+	}
+	return nil
+}
+
 type mediaInfo struct {
 	Frames   string `json:"nb_frames"`
 	Packets  string `json:"nb_read_packets"`
@@ -174,8 +184,8 @@ func (s *sample) clear(w http.ResponseWriter, r *http.Request) {
 }
 
 func Register(mux *http.ServeMux, dir string, o Options) (func(), error) {
-	if o.Jobs < 0 || o.Jobs > 3 || o.Bytes < 0 {
-		return nil, errors.New("转码并发须为 0–3，容量不能为负")
+	if err := o.ValidateLimits(); err != nil {
+		return nil, err
 	}
 	if o.Source == "" {
 		o.Source = dir

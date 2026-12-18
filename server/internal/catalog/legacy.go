@@ -90,7 +90,7 @@ func (l *legacy) scan(parent context.Context, action, token string) (any, error)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	stats, files, err := inspect(ctx, l.dir, old)
+	stats, files, err := l.inspect(ctx, l.dir, old)
 	after, e := os.Lstat(l.dir)
 	if err != nil || e != nil || !os.SameFile(before, after) || ctx.Err() != nil {
 		return nil, unavailable
@@ -106,7 +106,7 @@ func (l *legacy) scan(parent context.Context, action, token string) (any, error)
 		return nil, err
 	}
 	if action == "preview" {
-		if stats.Errors == 0 && len(files) > 0 {
+		if bound == "" && stats.Errors == 0 && len(files) > 0 {
 			l.token = rand.Text()
 			l.manifest = string(batch)
 			l.source = source
@@ -185,19 +185,35 @@ func (l *legacy) list(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := l.db.QueryContext(r.Context(), `SELECT id,count(path),coalesce(max(CASE WHEN seen THEN lyrics END),''),
- CASE WHEN manual THEN 'manual' WHEN count(path)=0 THEN 'missing' ELSE 'active' END
- FROM media LEFT JOIN (SELECT track,path,lyrics,seen FROM locations UNION ALL SELECT track,'import',lyrics,1 FROM imported) ON id=track GROUP BY id ORDER BY id LIMIT ? OFFSET ?`, limit, offset)
+	// 增量未见的路径不计副本，但只有全量清理关联后才能判定缺失。
+	rows, err := l.db.QueryContext(r.Context(), `SELECT id,count(path) FILTER (WHERE seen=1),
+ coalesce(max(l.lyrics) FILTER (WHERE seen=1),''),i.lyrics,manual,count(path)>0
+ FROM media LEFT JOIN locations l ON l.track=id LEFT JOIN imported i ON i.track=id
+ GROUP BY id ORDER BY id LIMIT ? OFFSET ?`, limit, offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	items := []any{}
 	for rows.Next() {
-		var id, lyrics, status string
+		var id, lyrics string
+		var imported sql.NullString
+		var manual, linked bool
 		var copies int
-		if err = rows.Scan(&id, &copies, &lyrics, &status); err != nil {
+		if err = rows.Scan(&id, &copies, &lyrics, &imported, &manual, &linked); err != nil {
 			return nil, err
+		}
+		if imported.Valid && l.present(id) {
+			copies++
+		}
+		if copies > 0 && lyrics == "" {
+			lyrics = imported.String
+		}
+		status := "active"
+		if manual {
+			status = "manual"
+		} else if !linked && copies == 0 {
+			status = "missing"
 		}
 		items = append(items, map[string]any{"id": id, "copies": copies, "lyrics": lyrics, "status": status})
 	}

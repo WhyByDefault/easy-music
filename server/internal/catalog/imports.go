@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -18,7 +17,6 @@ import (
 type imports struct {
 	api
 	relay importer.Relay
-	dir   string
 	slot  chan struct{}
 }
 
@@ -29,8 +27,8 @@ var (
 	hidden      = problem{410, "delisted", "曲目已下架"}
 )
 
-func (a api) registerImports(mux *http.ServeMux, dir string, port int) {
-	i := imports{a, importer.Relay{Port: port, Key: os.Getenv("AUDIORELAY_API_KEY")}, dir, make(chan struct{}, 1)}
+func (a api) registerImports(mux *http.ServeMux, relay importer.Relay) {
+	i := imports{a, relay, make(chan struct{}, 1)}
 	mux.Handle("POST /v1/imports/search", endpoint(i.search))
 	mux.Handle("POST /v1/imports/preview", endpoint(i.preview))
 	mux.Handle("POST /v1/imports/add", endpoint(i.addItem))
@@ -63,6 +61,7 @@ func (i imports) preview(r *http.Request) (any, error) {
 	if !decode(r, &b) {
 		return nil, invalid
 	}
+	badTitles := invalid
 	if b.Input != "" {
 		if b.Titles != nil || !validTitle(b.Input) {
 			return nil, invalid
@@ -75,33 +74,25 @@ func (i imports) preview(r *http.Request) (any, error) {
 			return nil, interrupted
 		}
 		b.Titles = titles
+		badTitles = interrupted
 	}
 	if len(b.Titles) < 1 || len(b.Titles) > 50 {
-		return nil, invalid
+		return nil, badTitles
 	}
 	for _, t := range b.Titles {
 		if !validTitle(t) {
-			return nil, invalid
+			return nil, badTitles
 		}
 	}
-	batch, _ := json.Marshal(b.Titles)
-	rows, err := i.db.QueryContext(r.Context(), `SELECT j.value,count(DISTINCT m.id)
- FROM json_each(?) j LEFT JOIN available_titles t ON t.title=j.value
- LEFT JOIN media m ON m.id=t.track AND manual=0 GROUP BY j.key ORDER BY j.key`, string(batch))
+	found, err := i.matches(r.Context(), b.Titles)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	items := []any{}
-	for rows.Next() {
-		var title string
-		var n int
-		if err = rows.Scan(&title, &n); err != nil {
-			return nil, err
-		}
-		items = append(items, map[string]any{"title": title, "matched": n == 1})
+	items := make([]any, 0, len(b.Titles))
+	for _, title := range b.Titles {
+		items = append(items, map[string]any{"title": title, "matched": found[title].count == 1})
 	}
-	return map[string]any{"items": items}, rows.Err()
+	return map[string]any{"items": items}, nil
 }
 
 type selection struct {
@@ -120,98 +111,118 @@ func (i imports) addItem(r *http.Request) (any, error) {
 	case i.slot <- struct{}{}:
 		defer func() { <-i.slot }()
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, problem{503, "import_busy", "导入排队超时，请重试"}
 	}
 	member := r.Header.Get("X-P0-Member")
-	id, err := i.resolve(ctx, member, b)
-	if err != nil {
-		return nil, err
-	}
-	return i.write(ctx, func() (any, error) {
-		var manual bool
-		var lyrics string
-		if err := i.db.QueryRowContext(ctx, `SELECT manual,coalesce(imported.lyrics,(SELECT max(lyrics) FROM locations WHERE track=id),'')
- FROM media LEFT JOIN imported ON id=track WHERE id=? AND (track IS NOT NULL OR EXISTS(SELECT 1 FROM locations WHERE track=id))`, id).Scan(&manual, &lyrics); err != nil {
+	var task importTask
+	if b.Key != "" {
+		if i.relay.Port == 0 {
+			return nil, disabled
+		}
+		var err error
+		task, err = i.resolve(ctx, member, b)
+		if err != nil {
 			return nil, err
 		}
-		if manual {
-			return nil, hidden
-		}
-		if b.Append {
-			if _, err := i.db.ExecContext(ctx, "INSERT OR IGNORE INTO playlist_items(member,track,title) VALUES(?,?,?)", member, id, b.Title); err != nil {
+	}
+	return i.write(ctx, func() (any, error) {
+		if b.Key == "" {
+			// 与扫描写入串行，避免匹配成功后、追加前标题已失效。
+			found, err := i.matches(ctx, []string{b.Title})
+			if err != nil {
+				return nil, err
+			}
+			task.track, err = found[b.Title].selectTrack()
+			if err != nil {
 				return nil, err
 			}
 		}
-		return map[string]string{"id": id, "title": b.Title, "member": member, "lyrics": lyrics}, nil
+		return i.finish(ctx, member, b, task)
 	})
 }
 
-// 外部调用前保存任务号，交接失败保留它。仅上游明确过期或失败才换号。
-func (i imports) resolve(ctx context.Context, member string, b selection) (string, error) {
-	var id string
-	if b.Key == "" {
-		var n, total int
-		err := i.db.QueryRowContext(ctx, `SELECT coalesce(min(track) FILTER (WHERE manual=0),''),count(DISTINCT track) FILTER (WHERE manual=0), count(*)
- FROM available_titles JOIN media ON id=track WHERE title=?`, b.Title).Scan(&id, &n, &total)
-		if err != nil {
-			return "", err
-		}
-		if total > 0 && n == 0 {
-			return "", hidden
-		}
-		if n != 1 {
-			return "", expired
-		}
-		var managed bool
-		if err = i.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM imported WHERE track=?) AND NOT EXISTS(SELECT 1 FROM locations WHERE track=?)", id, id).Scan(&managed); err != nil {
-			return "", err
-		}
-		if managed && !i.present(id) {
-			return "", interrupted
-		}
-		return id, nil
-	}
-	if i.relay.Port == 0 {
-		return "", disabled
-	}
-	// 并发预览后别的成员可能已补齐同一候选。
-	err := i.db.QueryRowContext(ctx, "SELECT track FROM import_tasks WHERE title=? AND candidate=? AND track IS NOT NULL LIMIT 1", b.Title, b.Key).Scan(&id)
-	if err == nil {
-		if !i.present(id) {
-			return "", interrupted
-		}
-		return id, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return "", err
-	}
-	var job string
-	_, err = i.write(ctx, func() (any, error) {
-		return i.db.ExecContext(ctx, "INSERT OR IGNORE INTO import_tasks(member,title,candidate,job) VALUES(?,?,?,?)", member, b.Title, b.Key, rand.Text())
-	})
+type importTask struct {
+	owner, job, track string
+}
+
+// 正式入库独立提交。最终状态核验、复用登记与可选追加共享一个短事务。
+func (i imports) finish(ctx context.Context, member string, b selection, task importTask) (any, error) {
+	tx, err := i.db.BeginTx(ctx, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	err = i.db.QueryRowContext(ctx, "SELECT job,coalesce(track,'') FROM import_tasks WHERE member=? AND title=? AND candidate=?", member, b.Title, b.Key).Scan(&job, &id)
-	if err != nil || id != "" {
-		return id, err
+	defer tx.Rollback()
+	var manual bool
+	var lyrics string
+	err = tx.QueryRowContext(ctx, `SELECT manual,
+ coalesce(nullif((SELECT max(lyrics) FROM locations WHERE track=id AND seen=1),''),imported.lyrics,'')
+ FROM media LEFT JOIN imported ON id=track WHERE id=?`, task.track).Scan(&manual, &lyrics)
+	if err != nil {
+		return nil, err
 	}
-	audio, lyrics, err := i.relay.Fetch(ctx, job, b.Title, b.Key, max(1, b.Page))
-	if errors.Is(err, importer.ErrExpired) {
+	if manual {
+		return nil, hidden
+	}
+	if b.Key != "" && task.owner != member {
+		// v5 的 job 唯一。复用项记录本地引用和首次命中的上游号，不提交伪造的下载任务。
+		_, err = tx.ExecContext(ctx, `INSERT INTO import_tasks(member,title,candidate,job,track)
+ VALUES(?,?,?,?,?) ON CONFLICT(member,title,candidate) DO UPDATE SET job=excluded.job,track=excluded.track
+ WHERE import_tasks.track IS NULL`, member, b.Title, b.Key, "reuse:"+member+":"+task.job, task.track)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if b.Append {
+		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO playlist_items(member,track,title) VALUES(?,?,?)", member, task.track, b.Title); err != nil {
+			return nil, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return map[string]string{"id": task.track, "title": b.Title, "member": member, "lyrics": lyrics}, nil
+}
+
+// 按候选复用真实上游任务。已入库的文件丢失后，仍以原指纹约束重新交接。
+func (i imports) resolve(ctx context.Context, member string, b selection) (importTask, error) {
+	var task importTask
+	var manual bool
+	// 首选已完成的任务。即使是另一成员在丢回执后重试，也先按原号查询。
+	err := i.db.QueryRowContext(ctx, `SELECT member,job,coalesce(track,''),coalesce(manual,0)
+ FROM import_tasks LEFT JOIN media ON track=id WHERE title=? AND candidate=? AND job NOT GLOB 'reuse:*'
+ ORDER BY track IS NULL,member<>?,member LIMIT 1`, b.Title, b.Key, member).Scan(&task.owner, &task.job, &task.track, &manual)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		task.owner, task.job = member, rand.Text()
 		_, err = i.write(ctx, func() (any, error) {
-			return i.db.ExecContext(ctx, "UPDATE import_tasks SET job=? WHERE job=?", rand.Text(), job)
+			return i.db.ExecContext(ctx, "INSERT INTO import_tasks(member,title,candidate,job) VALUES(?,?,?,?)", member, b.Title, b.Key, task.job)
 		})
 		if err != nil {
-			return "", err
+			return task, err
 		}
-		return "", expired
+	case err != nil:
+		return task, err
+	case manual:
+		return task, hidden
+	case task.track != "" && i.present(task.track):
+		return task, nil
+	}
+	audio, lyrics, err := i.relay.Fetch(ctx, task.job, b.Title, b.Key, max(1, b.Page))
+	if errors.Is(err, importer.ErrExpired) {
+		_, err = i.write(ctx, func() (any, error) {
+			return i.db.ExecContext(ctx, "UPDATE import_tasks SET job=? WHERE job=?", rand.Text(), task.job)
+		})
+		if err != nil {
+			return task, err
+		}
+		return task, expired
 	}
 	if err != nil {
-		return "", interrupted
+		return task, interrupted
 	}
-	id, created, err := i.accept(ctx, audio)
+	id, created, err := i.accept(ctx, audio, task.track)
 	if err != nil {
-		return "", interrupted
+		return task, interrupted
 	}
 	_, err = i.write(ctx, func() (any, error) {
 		tx, e := i.db.BeginTx(ctx, nil)
@@ -222,10 +233,11 @@ func (i imports) resolve(ctx context.Context, member string, b selection) (strin
 		if _, e = tx.ExecContext(ctx, "INSERT OR IGNORE INTO media(id) VALUES(?)", id); e != nil {
 			return nil, e
 		}
-		if _, e = tx.ExecContext(ctx, "INSERT OR IGNORE INTO imported(track,lyrics) VALUES(?,?)", id, lyrics); e != nil {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO imported(track,lyrics) VALUES(?,?)
+ ON CONFLICT(track) DO UPDATE SET lyrics=excluded.lyrics WHERE imported.lyrics='' AND excluded.lyrics<>''`, id, lyrics); e != nil {
 			return nil, e
 		}
-		if _, e = tx.ExecContext(ctx, "UPDATE import_tasks SET track=? WHERE job=?", id, job); e != nil {
+		if _, e = tx.ExecContext(ctx, "UPDATE import_tasks SET track=? WHERE job=?", id, task.job); e != nil {
 			return nil, e
 		}
 		return nil, tx.Commit()
@@ -236,15 +248,16 @@ func (i imports) resolve(ctx context.Context, member string, b selection) (strin
 		check, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		if i.db.QueryRowContext(check, "SELECT count(*) FROM imported WHERE track=?", id).Scan(&refs) == nil && refs == 0 {
-			os.Remove(filepath.Join(i.dir, id+".audio"))
+			os.Remove(filepath.Join(i.dataDir, id+".audio"))
 		}
 	}
-	return id, err
+	task.track = id
+	return task, err
 }
 
 // 暂存永远位于隔离数据目录，校验后按主音频指纹发布，不覆盖已存在的文件。
-func (i imports) accept(ctx context.Context, audio []byte) (string, bool, error) {
-	f, err := os.CreateTemp(i.dir, ".stage-*")
+func (i imports) accept(ctx context.Context, audio []byte, expected string) (string, bool, error) {
+	f, err := os.CreateTemp(i.dataDir, ".stage-*")
 	if err != nil {
 		return "", false, err
 	}
@@ -256,11 +269,14 @@ func (i imports) accept(ctx context.Context, audio []byte) (string, bool, error)
 	if _, err = f.Seek(0, 0); err != nil {
 		return "", false, err
 	}
-	id, err := Fingerprint(ctx, f)
+	id, err := i.fingerprint(ctx, f)
 	if err != nil {
 		return "", false, err
 	}
-	target := filepath.Join(i.dir, id+".audio")
+	if expected != "" && id != expected {
+		return "", false, invalid
+	}
+	target := filepath.Join(i.dataDir, id+".audio")
 	if err = os.Link(f.Name(), target); errors.Is(err, os.ErrExist) {
 		info, e := os.Lstat(target)
 		if e != nil || !info.Mode().IsRegular() {
@@ -271,38 +287,11 @@ func (i imports) accept(ctx context.Context, audio []byte) (string, bool, error)
 			return "", false, e
 		}
 		defer existing.Close()
-		other, e := Fingerprint(ctx, existing)
+		other, e := i.fingerprint(ctx, existing)
 		if e != nil || other != id {
 			return "", false, invalid
 		}
 		return id, false, nil
 	}
 	return id, err == nil, err
-}
-
-func (i imports) playlist(r *http.Request) (any, error) {
-	_, limit, offset, err := page(r)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := i.db.QueryContext(r.Context(), `SELECT track,title FROM playlist_items JOIN media ON id=track
- WHERE member=? AND manual=0 AND EXISTS(SELECT 1 FROM available_titles t WHERE t.track=media.id) ORDER BY position LIMIT ? OFFSET ?`, r.Header.Get("X-P0-Member"), limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []any{}
-	for rows.Next() {
-		var id, t string
-		if err = rows.Scan(&id, &t); err != nil {
-			return nil, err
-		}
-		items = append(items, map[string]string{"id": id, "title": t})
-	}
-	return map[string]any{"items": items}, rows.Err()
-}
-
-func (i imports) present(id string) bool {
-	info, err := os.Lstat(filepath.Join(i.dir, id+".audio"))
-	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }

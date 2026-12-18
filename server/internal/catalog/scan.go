@@ -31,8 +31,8 @@ type report struct {
 }
 
 // 仅处理隔离样本。复制主音频压缩包计算指纹，另一路完整解码验证，忽略封面和标签。
-func Fingerprint(ctx context.Context, f *os.File) (string, error) {
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-v", "error", "-xerror", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-map", "0:a:0", "-c:a", "copy", "-f", "hash", "-hash", "sha256", "pipe:1", "-map", "0:a:0", "-f", "null", "-")
+func (a api) fingerprint(ctx context.Context, f *os.File) (string, error) {
+	cmd := exec.CommandContext(ctx, a.ffmpeg, "-v", "error", "-xerror", "-protocol_whitelist", "pipe", "-i", "pipe:0", "-map", "0:a:0", "-c:a", "copy", "-f", "hash", "-hash", "sha256", "pipe:1", "-map", "0:a:0", "-f", "null", "-")
 	cmd.Stdin = f
 	b, err := cmd.Output()
 	id, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "SHA256=")
@@ -43,7 +43,7 @@ func Fingerprint(ctx context.Context, f *os.File) (string, error) {
 	return id, nil
 }
 
-func readLocation(ctx context.Context, root *os.Root, name string, previous location) (location, bool, error) {
+func (a api) readLocation(ctx context.Context, root *os.Root, name string, previous location) (location, bool, error) {
 	item := location{Path: name, Title: strings.TrimSuffix(path.Base(name), path.Ext(name))}
 	f, err := root.Open(name)
 	if err != nil {
@@ -60,7 +60,7 @@ func readLocation(ctx context.Context, root *os.Root, name string, previous loca
 		if _, err = f.Seek(0, 0); err != nil {
 			return item, true, err
 		}
-		item.Track, err = Fingerprint(ctx, f)
+		item.Track, err = a.fingerprint(ctx, f)
 		if err != nil {
 			return item, true, err
 		}
@@ -83,7 +83,7 @@ func readLocation(ctx context.Context, root *os.Root, name string, previous loca
 	return item, parsed, nil
 }
 
-func inspect(ctx context.Context, dir string, old map[string]location) (report, []location, error) {
+func (a api) inspect(ctx context.Context, dir string, old map[string]location) (report, []location, error) {
 	stats := report{Warning: "旧版手工下架状态无法从文件恢复"}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -107,7 +107,8 @@ func inspect(ctx context.Context, dir string, old map[string]location) (report, 
 				(path.Dir(name) == ".easymusic" && d.Name() != "imports" && d.Name() != "uploads") {
 				return fs.SkipDir
 			}
-			switch d.Name() {
+			// 旧版根目录保留区按相对路径排除，普通专辑内允许同名目录。
+			switch name {
 			case "staging", "external-staging", "covers":
 				return fs.SkipDir
 			}
@@ -126,7 +127,7 @@ func inspect(ctx context.Context, dir string, old map[string]location) (report, 
 			return nil
 		}
 		stats.Files++
-		item, parsed, e := readLocation(ctx, root, name, old[name])
+		item, parsed, e := a.readLocation(ctx, root, name, old[name])
 		if parsed {
 			stats.Parsed++
 		}

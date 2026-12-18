@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -18,13 +17,20 @@ import (
 
 	"github.com/yongchangsong/easy-music/server/internal/catalog/queries"
 	"github.com/yongchangsong/easy-music/server/internal/history"
+	"github.com/yongchangsong/easy-music/server/internal/importer"
 )
 
+type Options struct {
+	DataDir, LegacyDir, FFmpeg string
+	Relay                      importer.Relay
+}
+
 type api struct {
-	db       *sql.DB
-	snapshot string
-	writer   chan struct{}
-	wait     *atomic.Int64
+	db      *sql.DB
+	dataDir string
+	ffmpeg  string
+	writer  chan struct{}
+	wait    *atomic.Int64
 }
 
 type problem struct {
@@ -76,11 +82,11 @@ func (fn endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(result)
 }
 
-func Register(mux *http.ServeMux, db *sql.DB, dir, legacyDir string, relayPort int) {
-	a := api{db, filepath.Join(dir, "snapshot.db"), make(chan struct{}, 1), new(atomic.Int64)}
-	a.registerImports(mux, dir, relayPort)
-	if legacyDir != "" {
-		a.registerLegacy(mux, legacyDir)
+func Register(mux *http.ServeMux, db *sql.DB, o Options) {
+	a := api{db: db, dataDir: o.DataDir, ffmpeg: o.FFmpeg, writer: make(chan struct{}, 1), wait: new(atomic.Int64)}
+	a.registerImports(mux, o.Relay)
+	if o.LegacyDir != "" {
+		a.registerLegacy(mux, o.LegacyDir)
 	}
 	mux.Handle("GET /v1/search", endpoint(a.search))
 	mux.Handle("PUT /v1/search/documents", endpoint(a.index))

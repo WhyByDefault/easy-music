@@ -116,7 +116,7 @@ func (a api) insertTracks(ctx context.Context, rows []queries.Track) (any, error
 
 // 快照写入独立临时文件，成功后用硬链接发布，绝不替换已有备份。
 func (a api) publishSnapshot(ctx context.Context) (any, error) {
-	f, err := os.CreateTemp(filepath.Dir(a.snapshot), ".snapshot-*")
+	f, err := os.CreateTemp(a.dataDir, ".snapshot-*")
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +127,7 @@ func (a api) publishSnapshot(ctx context.Context) (any, error) {
 	if _, err = a.db.ExecContext(ctx, "VACUUM INTO ?", f.Name()); err != nil {
 		return nil, err
 	}
-	if err = os.Link(f.Name(), a.snapshot); errors.Is(err, os.ErrExist) {
+	if err = os.Link(f.Name(), filepath.Join(a.dataDir, "snapshot.db")); errors.Is(err, os.ErrExist) {
 		return nil, conflict
 	}
 	return map[string]bool{"saved": true}, err

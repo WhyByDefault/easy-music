@@ -12,9 +12,11 @@
 
 仅监听 IPv4 回环地址。无生产账号或真实数据。GET `/v1/health` 每次检查数据目录能否创建并移除临时探针，禁止缓存，成功返回 200 和 `{"ready":true}`。失去可写性返回 503 和 `{"ready":false,"status":503,"code":"not_ready","detail":"数据目录不可写","requestId":"…"}`，恢复可写后自动恢复。响应头 `X-Request-Id` 标识本次请求。配置或初始探针失败时退出，不对外监听。
 
+启动时即使未启用 `-sample`，也要求 `-jobs` 在 0–3 之间、`-cache-bytes` 非负。显式指定的 `-source` 和 `-legacy` 各自须与 `-data` 指向不同的现有目录，解析符号链接后也不得互相包含。参数、目录隔离或启用的样本检查失败时，`-store new` 不创建实验库，不发布服务能力。
+
 ### V06 原音样本
 
-仅 `-sample` 开启合成 WAV 实验。GET 或 HEAD `/v1/audio/{id}` 须带模拟成员头 `X-P0-Member: demo`。只有 ID 1 对应数据目录内的普通文件 `original.wav`，路径不可从请求指定。启动时读取一次内容摘要，测试期间只读且保持样本不变，更换文件后需重启。模拟身份仅供隔离环境。
+仅 `-sample` 开启合成 WAV 实验。GET 或 HEAD `/v1/audio/{id}` 须带模拟成员头 `X-P0-Member: demo`。只有 ID 1 对应普通文件 `original.wav`。默认从 `-data` 读取，显式指定 `-source` 时只从该目录读取。请求不能指定路径。启动时读取一次内容摘要，测试期间只读且保持样本不变，更换文件后需重启。模拟身份仅供隔离环境。
 
 - 完整响应为 200 audio/wav，带 Content-Length、Accept-Ranges 和以 SHA-256 标记的强 ETag。HEAD 忽略 Range 并且不发送正文。If-Match 校验失败返回 412。条件续传 If-Range 不匹配返回完整 200，客户端覆盖已有片段。
 - Range 使用 bytes，单段 206 含 Content-Range，多段 206 为 multipart/byteranges。每次最多 8 段，总读取量至多为文件大小，重叠导致总量超限时忽略范围并返回完整文件。无可用区间或段数超限返回 416，Content-Range 为 `bytes */总长`。
@@ -28,6 +30,8 @@
 
 显式指定 `-store new|open -legacy <隔离来源>`。模拟管理员 demo 在 /v1/legacy 下 POST preview 读取 files、unique、duplicates、unsupported、errors、parsed、warning 和 token。仅无错误的非空来源允许 POST confirm 携带 JSON 字段 token，内容已变或未预览返回 409。确认后 POST incremental 复用未变音频，仅更新和新增，POST full 成功后才清理缺失关联。失联、空源或解析异常时写入请求返回 503，POST cancel 可取消正在解析的扫描。GET tracks 按 id 分页（limit 默认 20，最多 100，offset 默认 0），items 含 id、copies、lyrics 和 status（active、missing、manual）。POST tracks/{id}/delist 手工下架。变更成功返回统计或 ok。禁止传入媒体路径。findings 最多列 100 项，格式为原因和相对路径 SHA-256，以冒号分隔。已确认后只允许同一来源重扫，同路径换曲须全量，冲突返回 409。
 
+已确认来源再次预览只返回统计和空 token。排除根目录的 covers、staging、external-staging 及隐藏管理区的非正式目录，普通子目录内的同名目录仍参与扫描。copies 只计算最近一次成功扫描可见的路径和实际存在的受管音频。增量扫描看不到最后一个路径时可暂时出现 copies 为 0、status 为 active，仍须完整扫描成功才能按路径缺失下架。手工下架优先。
+
 ### V07 合成音质实验
 
 沿用 V06 身份、范围和下架规则。GET /v1/audio/1 可选 quality=original（默认）、64、128、256，其他值 400。响应 X-Quality 为实际档位，AAC 使用 audio/mp4。兼容且低于目标的 AAC 原音直接交付。未开启转码时需转码的请求返回 409 transcode_disabled，生成失败 503 transcode_failed。DELETE /v1/audio-cache 仅 demo 可用，成功 204，清空后在读请求可继续，先前在途产物不再入缓存。
@@ -36,11 +40,15 @@
 
 -store 模式下 demo、peer 各有一张私有实验歌单。/v1/imports 下 POST preview 传 titles（1–50 个合成标题）或 input（测试解析器输入），返回 items 的 title、matched。POST search 传 title，search 和 add 可传上游页码 page（默认 1，最大 100，每页最多 100 个候选），返回精确匹配候选的 title 和 key。POST add 传 title，可带 key 确认外部候选，可设 append 为 true 追加该项。无 key 时仅匹配本地。外部任务按成员、测试标题和候选键记录，重试复用上游任务，成功后返回 id、title、member 和 lyrics。GET playlist 按追加顺序返回本人 items，分页沿用 tracks。未启用扩展的外部请求 409，候选失效或歧义 409，手工下架 410，交接失败 502。原始候选句柄、路径及凭据不返回。
 
+预览和无 key 的添加只匹配当前可用、未手工下架的唯一指纹。已移走的旧路径不参与标题匹配和歌词选择，重名多曲须重新选择。歌单在分页前跳过不可用曲目，恢复后沿用原顺序。客户端标题列表无效返回 400 invalid，上游解析结果为空、超过 50 项或标题无效返回 502 transfer_failed。添加请求等待导入槽超时返回 503 import_busy，可稍后重试。
+
+带 key 添加时，相同标题和候选键共用上游任务，丢回执先查询原任务。成功复用也登记发起成员，即使没有追加歌单。受管音频丢失且没有其他副本时，无 key 添加返回 502，使用原候选重试可重新交接。恢复必须匹配原指纹，任务过期或失败返回 409 select_again。有效本地同名歌词优先，后续同指纹交接只补全空的外部歌词。
+
 ### V09 服务说明
 
 [OpenAPI 3.1.0 契约](v1.json)覆盖匿名 GET `/v1/info`。与健康检查共用可写探针、追踪头和禁止缓存策略。客户端可展示 API 版本 `apiVersion` 与程序版本 `version`，根据开关显示对应入口。开关只反映配置，访问具体资源仍需通过身份与权限校验。
 
-- 默认返回 200 和 `{"apiVersion":"v1","version":"p0","audio":false}`。开启 `-sample` 后 `audio` 为真并返回 `transcode`，其值取决于 `-jobs` 是否为正。开启 `-store` 后返回 `relay`，其值取决于是否配置 `-relay-port`，不探测上游。
+- 默认返回 200 和 `{"apiVersion":"v1","version":"p0","audio":false}`。开启 `-sample` 后 `audio` 为真并返回 `transcode`，其值取决于 `-jobs` 是否为正。开启 `-store` 后返回 `relay`，其值取决于 `-relay-port` 是否非零，不探测上游。
 - 缺失可选开关视为关闭，忽略未知字段。必需字段缺失或类型不符时应拒绝响应。
 - 目录失去可写性返回 503 和 `{"status":503,"code":"not_ready","detail":"数据目录不可写","requestId":"…"}`。仅 `detail` 可直接作为用户提示。程序按状态和业务码处理错误，诊断时核对 `requestId` 与响应头 `X-Request-Id`。
 
