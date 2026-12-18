@@ -385,33 +385,6 @@ func (q *Queries) NextQueuedScan(ctx context.Context) (string, error) {
 	return id, err
 }
 
-const previewEmptySource = `-- name: PreviewEmptySource :one
-WITH requested AS (SELECT CAST(?1 AS TEXT) AS source_id),
-     affected AS (
-    SELECT track_id,count(*) AS copies FROM catalog_copies
-    WHERE source_id=(SELECT source_id FROM requested) GROUP BY track_id
-)
-SELECT CAST(coalesce(sum(copies),0) AS INTEGER) AS copies, count(*) AS tracks,
-       count(*) FILTER (WHERE NOT EXISTS (
-           SELECT 1 FROM catalog_copies c WHERE c.track_id=affected.track_id
-             AND c.source_id<>(SELECT source_id FROM requested)
-       )) AS tracks_without_other_copies
-FROM affected
-`
-
-type PreviewEmptySourceRow struct {
-	Copies                   int64
-	Tracks                   int64
-	TracksWithoutOtherCopies int64
-}
-
-func (q *Queries) PreviewEmptySource(ctx context.Context, sourceID string) (PreviewEmptySourceRow, error) {
-	row := q.db.QueryRowContext(ctx, previewEmptySource, sourceID)
-	var i PreviewEmptySourceRow
-	err := row.Scan(&i.Copies, &i.Tracks, &i.TracksWithoutOtherCopies)
-	return i, err
-}
-
 const publishCopies = `-- name: PublishCopies :exec
 INSERT INTO catalog_copies(source_id,path,file_key,digest,track_id,embedded,metadata)
 SELECT ?1,path,file_key,digest,track_id,embedded,metadata FROM catalog_scan_files

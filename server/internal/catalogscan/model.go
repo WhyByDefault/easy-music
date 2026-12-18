@@ -21,8 +21,9 @@ type scanJob struct {
 }
 
 type emptyScan struct {
-	Snapshot string      `json:"snapshot"`
-	Impact   emptyImpact `json:"impact"`
+	Snapshot   string      `json:"snapshot"`
+	Impact     emptyImpact `json:"impact"`
+	ImpactHash string      `json:"impactHash"`
 }
 
 type emptyImpact struct {

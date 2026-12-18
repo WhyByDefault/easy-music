@@ -8,7 +8,7 @@ import tempfile
 import time
 import unittest
 
-from test_auth import http_call
+from test_auth import http_call, parse_set_cookies
 from test_bootstrap import EasyMusicProcess
 
 
@@ -336,11 +336,54 @@ class CatalogTest(unittest.TestCase):
         original.rename(self.root / original.name)
         fresh = self.wait(self.scan(sid, "full"))
         self.catalog("POST", confirm, 409)
-        self.assertEqual(self.catalog("POST", f"/scans/{fresh['id']}/confirm-empty", 200)["state"], "completed")
+        path = f"/v1/admin/catalog/scans/{fresh['id']}/confirm-empty"
+        origin = f"http://127.0.0.1:{self.port}"
+        status, _, raw, set_cookies = http_call(self.port, "POST", "/v1/auth/login", {
+            "username": "owner", "password": "isolated-test-password!", "transport": "cookie",
+        }, {"Origin": origin})
+        self.assertEqual(status, 200)
+        csrf = json.loads(raw)["csrfToken"]
+        cookies, _ = parse_set_cookies(set_cookies)
+        headers = {"Origin": origin, "Content-Type": "application/json"}
+        status, _, _, _ = http_call(self.port, "POST", path, headers=headers, cookies=cookies)
+        self.assertEqual(status, 403)
+        self.assertEqual(len(self.catalog("GET", copies, 200)["items"]), 1)
+        status, _, raw, _ = http_call(
+            self.port, "POST", path, headers={**headers, "X-CSRF-Token": csrf}, cookies=cookies)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["state"], "completed")
         self.assertEqual(self.catalog("GET", copies, 200)["items"], [])
         (self.root / original.name).rename(original)
         self.assertEqual(self.wait(self.scan(sid, "full"))["state"], "completed")
         self.assertEqual(self.tracks(), [before])
+
+    def test_empty_confirmation_rejects_changed_affected_tracks_with_same_counts(self):
+        import shutil
+
+        self.require_media()
+        source, alternate = self.allowed / "library", self.allowed / "alternate"
+        source.mkdir()
+        alternate.mkdir()
+        first, second = source / "first.flac", source / "second.flac"
+        self.encode(first, "flac")
+        self.encode(second, "flac", 620)
+        other = alternate / "copy.flac"
+        shutil.copyfile(first, other)
+        self.start()
+        primary = self.wait(self.register(source))
+        backup = self.wait(self.register(alternate))
+        first.rename(self.root / first.name)
+        second.rename(self.root / second.name)
+        preview = self.wait(self.scan(primary["sourceId"], "full"))
+        impact = preview["emptyImpact"]
+        self.assertEqual((impact["copies"], impact["tracks"], impact["tracksWithoutOtherCopies"]), (2, 2, 1))
+
+        # 数量相同，但另源保护的已从第一首换成第二首。
+        shutil.copyfile(self.root / second.name, other)
+        self.assertEqual(self.wait(self.scan(backup["sourceId"], "full"))["state"], "completed")
+        path = f"/scans/{preview['id']}/confirm-empty"
+        self.assertEqual(self.catalog("POST", path, 409)["code"], "stale_empty_confirmation")
+        self.assertEqual(sorted(track["copies"] for track in self.tracks()), [1, 2])
 
     def test_manual_and_missing_availability_survive_rescan_and_restart(self):
         import shutil
@@ -408,6 +451,7 @@ class CatalogTest(unittest.TestCase):
         self.assertGreater(restored["restoredAt"], restored["delistedAt"])
 
         original.rename(self.root / original.name)
+        self.assertEqual(self.catalog("POST", resource + "/restore", 409)["code"], "no_available_copy")
         self.wait(self.scan(first["sourceId"], "full"))
         missing = self.catalog("GET", resource + "/availability", 200)
         self.assertEqual((missing["status"], missing["copies"]), ("missing", 0))

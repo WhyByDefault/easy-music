@@ -86,19 +86,6 @@ SELECT EXISTS(SELECT 1 FROM catalog_scans WHERE source_id=? AND state IN ('queue
 -- name: LatestSourceScan :one
 SELECT id FROM catalog_scans WHERE source_id=? ORDER BY seq DESC LIMIT 1;
 
--- name: PreviewEmptySource :one
-WITH requested AS (SELECT CAST(sqlc.arg(source_id) AS TEXT) AS source_id),
-     affected AS (
-    SELECT track_id,count(*) AS copies FROM catalog_copies
-    WHERE source_id=(SELECT source_id FROM requested) GROUP BY track_id
-)
-SELECT CAST(coalesce(sum(copies),0) AS INTEGER) AS copies, count(*) AS tracks,
-       count(*) FILTER (WHERE NOT EXISTS (
-           SELECT 1 FROM catalog_copies c WHERE c.track_id=affected.track_id
-             AND c.source_id<>(SELECT source_id FROM requested)
-       )) AS tracks_without_other_copies
-FROM affected;
-
 -- name: UpdateScanState :exec
 UPDATE catalog_scans SET state=? WHERE id=?;
 

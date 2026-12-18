@@ -48,10 +48,10 @@ func (c *Scanner) delist(ctx context.Context, id string) (queries.ReadTrackAvail
 
 func (c *Scanner) restore(ctx context.Context, id string) (queries.ReadTrackAvailabilityRow, error) {
 	track, err := c.availability(ctx, id)
-	if err != nil || track.Status == "active" {
+	if err != nil {
 		return track, err
 	}
-	if track.Status != "manual" {
+	if track.Status != "manual" && track.Status != "active" {
 		return track, errNoAvailableCopy
 	}
 	copy, err := c.findVerifiedCopy(ctx, id)
@@ -62,10 +62,10 @@ func (c *Scanner) restore(ctx context.Context, id string) (queries.ReadTrackAvai
 	err = c.store.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		q := queries.New(tx)
 		track, err = q.ReadTrackAvailability(ctx, id)
-		if err != nil || track.Status == "active" {
+		if err != nil {
 			return err
 		}
-		if track.Status != "manual" || track.DelistedAt != expectedDelisting {
+		if track.DelistedAt != expectedDelisting {
 			return errBusy
 		}
 		stillUsable, err := q.StillRestorableCopy(ctx, queries.StillRestorableCopyParams{
@@ -76,6 +76,12 @@ func (c *Scanner) restore(ctx context.Context, id string) (queries.ReadTrackAvai
 		}
 		if !stillUsable {
 			return errNoAvailableCopy
+		}
+		if track.Status == "active" {
+			return nil
+		}
+		if track.Status != "manual" {
+			return errBusy
 		}
 		if err := q.RestoreTrack(ctx, queries.RestoreTrackParams{TrackID: id, RestoredAt: sql.NullString{
 			String: time.Now().UTC().Format(time.RFC3339Nano), Valid: true,

@@ -624,11 +624,11 @@ func (c *Scanner) finish(ctx context.Context, job scanJob, reason string, publis
 		}
 		if why == "empty_source" {
 			expires := time.Now().UTC().Add(emptyConfirmationLifetime).Format(time.RFC3339Nano)
-			impact, err := previewEmpty(ctx, q, job.SourceID, expires)
+			preview, err := previewEmpty(ctx, tx, job.SourceID, job.Empty.Snapshot, expires)
 			if err != nil {
 				return err
 			}
-			job.Empty.Impact = impact
+			job.Empty = &preview
 		} else {
 			job.Empty = nil
 		}
