@@ -2,6 +2,7 @@
 # 仅编译契约样例，使用现有 Kotlin 编译器和 Android SDK。
 set -eu
 platform="${ANDROID_HOME:?}/platforms/android-35/android.jar"
+src_dir="${KOTLIN_SRC_DIR:-android/contract}"
 out=$(dirname "$1")
 target=$1
 mode=${2:-}
@@ -27,7 +28,7 @@ echo "$version" | awk '
     END { exit !ok }
 ' ||
     { echo "需要 Kotlin 2.x 稳定版，最低 2.0.20" >&2; exit 1; }
-compiler $runtime -classpath "$classpath" android/contract/*.kt -d "$out/client.jar"
+compiler $runtime -classpath "$classpath" "$src_dir"/*.kt -d "$out/client.jar"
 test -s "$out/client.jar"
 if [ "$mode" = --compile-only ]; then exit 0; fi
 d8 --min-api 34 --lib "$platform" --output "$target" "$out/client.jar" "$@"

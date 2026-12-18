@@ -5,35 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"time"
+
+	"github.com/yongchangsong/easy-music/server/internal/contract"
 )
-
-// ServiceInfo 对应 api/openapi/v1.json 的公开服务说明契约。
-type ServiceInfo struct {
-	APIVersion string `json:"apiVersion"`
-	Version    string `json:"version"`
-	Audio      bool   `json:"audio"`
-	Transcode  *bool  `json:"transcode,omitempty"`
-	Relay      *bool  `json:"relay,omitempty"`
-}
-
-// Problem 对应 api/openapi/v1.json 的统一脱敏错误响应。
-type Problem struct {
-	Status    int    `json:"status"`
-	Code      string `json:"code"`
-	Detail    string `json:"detail"`
-	RequestID string `json:"requestId"`
-}
-
-// HealthResponse 为 /v1/health 就绪时的最小响应。
-type HealthResponse struct {
-	Ready bool `json:"ready"`
-}
-
-// HealthProblem 为 /v1/health 503 响应，保留 ready=false 与标准 Problem 字段。
-type HealthProblem struct {
-	Problem
-	Ready bool `json:"ready"`
-}
 
 // Capabilities 描述当前实例真实可用的公开能力开关。
 type Capabilities struct {
@@ -66,7 +40,7 @@ func NewHTTPHandler(opts HTTPOptions) http.Handler {
 	}
 	transcode := opts.Capabilities.Transcode
 	relay := opts.Capabilities.Relay
-	infoPayload := ServiceInfo{
+	infoPayload := contract.ServiceInfo{
 		APIVersion: "v1",
 		Version:    version,
 		Audio:      opts.Capabilities.Audio,
@@ -74,7 +48,7 @@ func NewHTTPHandler(opts HTTPOptions) http.Handler {
 		Relay:      &relay,
 	}
 
-	mux.HandleFunc("GET /v1/health", readinessHandler(opts.DataDir, opts.DBDir, opts.Store, HealthResponse{Ready: true}, true))
+	mux.HandleFunc("GET /v1/health", readinessHandler(opts.DataDir, opts.DBDir, opts.Store, contract.HealthStatus{Ready: true}, true))
 	mux.HandleFunc("GET /v1/info", readinessHandler(opts.DataDir, opts.DBDir, opts.Store, infoPayload, false))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +107,7 @@ func writeNotReady(w http.ResponseWriter, method, requestID, detail string, heal
 	if dw, ok := w.(*diagnosticWriter); ok {
 		dw.errorCode = "not_ready"
 	}
-	prob := Problem{
+	prob := contract.Problem{
 		Status:    http.StatusServiceUnavailable,
 		Code:      "not_ready",
 		Detail:    detail,
@@ -146,7 +120,13 @@ func writeNotReady(w http.ResponseWriter, method, requestID, detail string, heal
 		return
 	}
 	if health {
-		_ = json.NewEncoder(w).Encode(HealthProblem{Problem: prob, Ready: false})
+		_ = json.NewEncoder(w).Encode(contract.HealthProblem{
+			Ready:     false,
+			Status:    prob.Status,
+			Code:      prob.Code,
+			Detail:    prob.Detail,
+			RequestID: prob.RequestID,
+		})
 		return
 	}
 	_ = json.NewEncoder(w).Encode(prob)
@@ -225,7 +205,7 @@ func (w *unmatchedWriter) writeProblem(status int, code, detail string) {
 	if w.method == http.MethodHead {
 		return
 	}
-	_ = json.NewEncoder(w.ResponseWriter).Encode(Problem{
+	_ = json.NewEncoder(w.ResponseWriter).Encode(contract.Problem{
 		Status:    status,
 		Code:      code,
 		Detail:    detail,

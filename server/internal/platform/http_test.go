@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yongchangsong/easy-music/server/internal/contract"
 )
 
 func TestHTTPHealthInfoReadinessAndNoExperimentalRoutes(t *testing.T) {
@@ -66,7 +68,7 @@ func TestHTTPHealthInfoReadinessAndNoExperimentalRoutes(t *testing.T) {
 	if trace == "" || trace == "client-forged-id" {
 		t.Fatalf("invalid X-Request-Id = %q", trace)
 	}
-	var health HealthResponse
+	var health contract.HealthStatus
 	if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil || !health.Ready {
 		t.Fatalf("health body = %s (err=%v)", rec.Body.String(), err)
 	}
@@ -75,7 +77,7 @@ func TestHTTPHealthInfoReadinessAndNoExperimentalRoutes(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("info status = %d, want 200", rec.Code)
 	}
-	var info ServiceInfo
+	var info contract.ServiceInfo
 	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
 		t.Fatalf("decode info: %v", err)
 	}
@@ -102,12 +104,18 @@ func TestHTTPHealthInfoReadinessAndNoExperimentalRoutes(t *testing.T) {
 		if r503.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s offline missing no-store", path)
 		}
-		var prob Problem
+		var prob contract.Problem
 		if err := json.Unmarshal(r503.Body.Bytes(), &prob); err != nil {
 			t.Fatalf("decode 503 problem: %v", err)
 		}
 		if prob.Status != 503 || prob.Code != "not_ready" || prob.RequestID != r503.Header().Get("X-Request-Id") || prob.Detail == "" {
 			t.Fatalf("unexpected 503 problem: %+v", prob)
+		}
+		if path == "/v1/health" {
+			var hp contract.HealthProblem
+			if err := json.Unmarshal(r503.Body.Bytes(), &hp); err != nil || hp.Ready {
+				t.Fatalf("unexpected health 503 body: %s (err=%v)", r503.Body.String(), err)
+			}
 		}
 		if strings.Contains(r503.Body.String(), root) {
 			t.Fatalf("503 leaked path: %s", r503.Body.String())
@@ -127,7 +135,7 @@ func TestHTTPHealthInfoReadinessAndNoExperimentalRoutes(t *testing.T) {
 		if r404.Code != http.StatusNotFound {
 			t.Fatalf("GET %s status = %d, want 404", p, r404.Code)
 		}
-		var prob Problem
+		var prob contract.Problem
 		if err := json.Unmarshal(r404.Body.Bytes(), &prob); err != nil || prob.Code != "not_found" || prob.RequestID != r404.Header().Get("X-Request-Id") {
 			t.Fatalf("GET %s unexpected 404 body: %s", p, r404.Body.String())
 		}

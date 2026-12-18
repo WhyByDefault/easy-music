@@ -8,6 +8,13 @@
 - 契约变化同时核对成功和失败样例、权限、必填字段、废弃策略和旧读者兼容性。生成结果通过固定命令重建。原生领域模型、缓存和播放状态由各端维护。
 - AudioRelay v1 属于外部协议，见[交接规则](../../docs/architecture/audiorelay.md)，前端不直接访问该服务。
 
+## 正式 v1 契约与生成检查（P1-02）
+
+- **唯一输入与基线**：[v1.json](v1.json) 仅声明已正式实现的接口（当前为公开 `GET /v1/health` 与 `GET /v1/info`，含 `HealthStatus`、`ServiceInfo`、`FieldError`、`Problem`、`HealthProblem`）；[v1.baseline.json](v1.baseline.json) 固定 v1 向下兼容底线，禁止通过修改基线放行破坏性改动。
+- **生成目标**：`python3 scripts/contract/generate.py --write` 同步生成正式 Go 传输类型 [server/internal/contract/wire.go](../../server/internal/contract/wire.go)（由 `server/internal/platform` 消费）、TypeScript 校验代码 [admin/contract/wire.ts](../../admin/contract/wire.ts)、Kotlin 数据类与读取器 [android/contract/Wire.kt](../../android/contract/Wire.kt)，以及过渡期兼容用的 [server/cmd/p0/wire.go](../../server/cmd/p0/wire.go)。生成物禁止手改。
+- **支持与拒绝边界**：生成器严格校验 OpenAPI 3.1.0，支持嵌套对象、多维嵌套数组、可选字段、字符串枚举、ISO 8601 UTC `date-time`、`int64`/浮点数边界、鉴权声明（`http` bearer 与 `apiKey` cookie/header）、游标分页参数与上限、逐项/原子批量请求与响应、二进制媒体（`audio/*`、`application/octet-stream`、`multipart/byteranges`）、`HEAD`/`204` 无正文约束及必需响应头（`X-Request-Id`、`Cache-Control: no-store`）。遇到不支持的组合关键字（如 `oneOf`）、`$ref` 同级约束、保留标识符、未知鉴权方案、路径参数失配、直接必填循环引用或破坏性变更时直接报错。
+- **复杂样例夹具隔离**：游标分页、多维数组、鉴权、批量与二进制媒体夹具位于 [scripts/contract/fixtures/complex_v1.json](../../scripts/contract/fixtures/complex_v1.json)，仅在临时目录生成并由 Go、TypeScript、Kotlin 编译器与回环测试消费，不进入正式 `easymusic` 构建产物。复现入口与实测记录见[P1-02 工程记录](../../docs/development/README.md#p1-02--三端校验正式接口契约)。
+
 ## P0 本机实验契约 v1
 
 仅监听 IPv4 回环地址。无生产账号或真实数据。GET `/v1/health` 每次检查数据目录能否创建并移除临时探针，禁止缓存，成功返回 200 和 `{"ready":true}`。失去可写性返回 503 和 `{"ready":false,"status":503,"code":"not_ready","detail":"数据目录不可写","requestId":"…"}`，恢复可写后自动恢复。响应头 `X-Request-Id` 标识本次请求。配置或初始探针失败时退出，不对外监听。

@@ -37,6 +37,37 @@ EASYMUSIC_DATA_DIR="$DATA_DIR" EASYMUSIC_PORT=8080 server/bin/easymusic
 | V02 · 纯 Go 库、连接参数、并发队列与故障恢复 | 同上（另验 `GOOS=linux GOARCH=amd64/arm64 CGO_ENABLED=0` 交叉构建） | `go list -deps` 不含 `mattn/go-sqlite3` 与 `cmd/p0`；逐连接核验 WAL/FULL/外键/5000 ms；核验回退脚本；P0 与高版本库（含未 checkpoint WAL）字节不变；并发读与短写交错记录等待/回压/取消，回滚无部分写；模拟升级失败与 `SIGKILL` 恢复 | `go test -v -race ./internal/platform` 全部通过；并发实测 `committed=5 failed=1 cancelled=1 backpressured=28 totalWaitMs=9.419 maxWaitMs=7.391`；升级失败前生成 `0600` 原子快照且可由 v1 回读，`SIGKILL` 重启精确回读 200 条已提交记录且 `integrity_check=ok` | 通过 |
 | 未覆盖边界 | 物理掉电、真实 SMB/NFS 挂载、原生 Linux `amd64`/`arm64` 裸机与远程 CI | 隔离本地验证之外的生产环境与底层硬件故障 | 本机以可注入文件系统检查覆盖网络文件系统拒绝分支，未做物理掉电、真实 NAS 挂载与远程 CI 实跑；后续在对应阶段与主干 CI 补验 | 未验证 |
 
+## P1-02 · 三端校验正式接口契约
+
+正式契约以 [api/openapi/v1.json](../../api/openapi/v1.json) 为唯一定义、[api/openapi/v1.baseline.json](../../api/openapi/v1.baseline.json) 为兼容底线，由 [scripts/contract/generate.py](../../scripts/contract/generate.py) 生成 [server/internal/contract/wire.go](../../server/internal/contract/wire.go)、[admin/contract/wire.ts](../../admin/contract/wire.ts)、[android/contract/Wire.kt](../../android/contract/Wire.kt)（过渡期同步生成 `server/cmd/p0/wire.go`）。`server/internal/platform` 直接使用 `server/internal/contract` 生成类型。复杂结构（嵌套对象、二维数组、鉴权、游标分页、逐项与原子批量、二进制媒体及 `HEAD`/`204` 响应头）放在隔离夹具 [scripts/contract/fixtures/complex_v1.json](../../scripts/contract/fixtures/complex_v1.json)，仅在临时目录生成和编译，不进入正式构建。
+
+```sh
+# 修改契约后重建三端传输类型，并校验无漂移与向下兼容
+./scripts/local.sh python3 scripts/contract/generate.py --write
+./scripts/local.sh python3 scripts/contract/generate.py
+
+# 运行生成、结构校验、破坏性变更负例、漂移及 Go 夹具编译回环测试（已纳入 ./scripts/check.sh）
+./scripts/local.sh python3 -m unittest discover -s scripts/contract -v
+
+# 仅静态校验 TypeScript 5.9.3 与 Kotlin 2.0.20（含正式契约与隔离复杂夹具）
+./scripts/local.sh --contract
+
+# 构建正式服务后执行 Go/TS/Kotlin 编译 + Node.js 跨端冒烟（含正式 easymusic 与复杂夹具）
+./scripts/local.sh ./scripts/check.sh
+./scripts/local.sh --contract --smoke
+
+# 连接本机 Android 15 模拟器（如 emulator-5554）同步实测 dalvikvm 与 Node.js 双端消费
+./scripts/local.sh --contract --android emulator-5554
+```
+
+### P1-02 实测记录（V03）
+
+| 场景 | 基线和环境 | 操作与预期 | 实际与证据 | 判定 |
+| --- | --- | --- | --- | --- |
+| V03 · 扩展生成、兼容负例与产物漂移 | `main`（`#15`），macOS arm64、Python 3.15.2、Go 1.26.12、sqlc v1.31.1 | 验证正式契约与复杂夹具（嵌套对象、二维数组、鉴权、可选字段、枚举、ISO UTC、游标、逐项/原子批量、二进制、响应头）；运行删字段、改类型/维度/格式、增必填项、收紧鉴权、新增必填参数、删响应头、状态码变化、非法结构与四目标漂移负例，并编译执行 Go 夹具回环测试 | `scripts/contract` 19 项单元测试全部通过；`go test ./internal/contract ./internal/platform` 与临时目录 Go 复杂夹具编译及往返测试全部通过 | 通过 |
+| V03 · 三端编译与正式服务 / 夹具实测 | 同上，另含 Node.js 22.23.4、TypeScript 5.9.3、OpenJDK 21.0.5、Kotlin 2.0.20、D8、Android 15（API 35 `echo_api35`）模拟器 | `tsc --strict` 与 `kotlinc` 编译正式契约与复杂夹具；在 Node.js（`127.0.0.1`）与 Android 15 模拟器（`10.0.2.2`）实测正式 `server/bin/easymusic` 的 `/v1/health`、`/v1/info`、200→503→200、404/405、旧读者忽略新增可选字段、`Problem.errors` 及状态码/追踪号/防缓存头不一致负例，并验证复杂夹具分页、批量、409 冲突与二进制 200/HEAD/206/416/204 | `./scripts/local.sh --contract --android emulator-5554` 退出码 0，Node.js 与 Android 15 模拟器 39 组正负例输出逐项一致，结束后清理设备临时产物并关闭模拟器 | 通过 |
+| 未覆盖边界 | 真实 Android 物理设备、带原生 FFmpeg 宿主的 P0 转码开关实跑与远程 CI | 真机网络栈、宿主音频工具及 GitHub Actions `ubuntu-latest` 实跑 | 本机以 Android 15 模拟器（API 35）覆盖 Kotlin/dalvikvm 运行时；宿主无原生 FFmpeg，P0 历史转码开关仅验 HTTP 回放；远程 CI 未运行 | 未验证 |
+
 ## P0 历史记录 · 2026-12-18 本地复验
 
 以下为 [P0 技术验证](../specs/p0.md)的复验记录与复现步骤，场景编号仅在 P0 内有效。阶段结论见 [P0-12 结项复核](p0-decision.md)。

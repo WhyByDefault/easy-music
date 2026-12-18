@@ -64,15 +64,36 @@ case "$*" in
     "--android "*) [ "$#" -eq 2 ] || fail "请提供模拟器序列号" ;;
     *) fail "用法：./scripts/local.sh --contract [--smoke | --android 模拟器序列号]" ;;
 esac
+
 tsc --strict --target es2022 --module esnext --moduleResolution bundler \
     --allowImportingTsExtensions --noEmit admin/contract/*.ts
-if [ "${1:-}" = --android ]; then
-    command -v adb >/dev/null && command -v d8 >/dev/null || fail "模拟器验证需要 adb 和 d8"
-    PYTHONPATH=scripts/p0 exec python3 scripts/contract/smoke.py "$@"
-fi
+
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
+
+# 复杂契约夹具仅在临时目录生成并校验 TS/Kotlin 编译，绝不进入正式构建目录。
+if [ -f admin/contract/sample.ts ] && [ -f scripts/contract/fixtures/complex_v1.json ]; then
+    mkdir -p "$out/fixture"
+    python3 scripts/contract/generate.py \
+        --spec scripts/contract/fixtures/complex_v1.json \
+        --baseline scripts/contract/fixtures/complex_v1.json \
+        --out-dir "$out/fixture" \
+        --fixture-layout \
+        --targets ts,kt \
+        --write
+    cp scripts/contract/fixtures/sample.ts "$out/fixture/sample.ts"
+    cp scripts/contract/fixtures/Sample.kt "$out/fixture/Sample.kt"
+    tsc --strict --target es2022 --module esnext --moduleResolution bundler \
+        --allowImportingTsExtensions --noEmit "$out/fixture"/*.ts
+    KOTLIN_SRC_DIR="$out/fixture" sh scripts/contract/android.sh "$out/fixture.jar" --compile-only
+fi
+
+if [ "${1:-}" = --android ]; then
+    command -v adb >/dev/null && command -v d8 >/dev/null || fail "模拟器验证需要 adb 和 d8"
+    PYTHONPATH=scripts/p0:scripts/p1 exec python3 scripts/contract/smoke.py "$@"
+fi
+
 sh scripts/contract/android.sh "$out/sample.jar" --compile-only
 if [ "${1:-}" = --smoke ]; then
-    PYTHONPATH=scripts/p0 python3 scripts/contract/smoke.py
+    PYTHONPATH=scripts/p0:scripts/p1 python3 scripts/contract/smoke.py
 fi
