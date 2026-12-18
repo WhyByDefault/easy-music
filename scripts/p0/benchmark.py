@@ -63,12 +63,14 @@ def phase(server, name, seconds, clients, count, digest, round_number):
     sample_errors = []
 
     def monitor():
+        next_sample = time.monotonic()
         while not stop.is_set() and server.process.poll() is None:
             try:
                 samples.append(resource(server.process.pid))
             except (OSError, ValueError, StopIteration) as error:
                 sample_errors.append(type(error).__name__)
-            stop.wait(1)
+            next_sample += 1
+            stop.wait(max(0, next_sample-time.monotonic()))
 
     def player(index):
         started.wait(timeout=15)

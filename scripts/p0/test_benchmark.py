@@ -93,6 +93,27 @@ class Benchmark(unittest.TestCase):
         self.assertEqual(len({r["sha256"] for r in rows}), 4)
         self.assertTrue(all(r["physicalFiles"] == 0 and r["seed"] == 20261218 for r in rows))
 
+    @unittest.skipUnless(sys.platform == "linux", "资源采样需要 Linux")
+    def test_slow_resource_reads_do_not_accumulate_sampling_drift(self):
+        # 在系统采样边界注入读取延迟，仍通过公开命令观察完整采样结果。
+        code = """
+import benchmark, time
+read_resource = benchmark.resource
+def slow_resource(pid):
+    time.sleep(.6)
+    return read_resource(pid)
+benchmark.resource = slow_resource
+raise SystemExit(benchmark.main())
+"""
+        result = subprocess.run([sys.executable, "-c", code, "run", "--seconds", "3",
+                                 "--idle-seconds", "3", "--rounds", "1", "--rows", "1000"],
+                                env=dict(os.environ, PYTHONPATH=str(SCRIPT.parent)),
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        records = [json.loads(line) for line in result.stdout.splitlines()]
+        for record in records:
+            self.assertGreaterEqual(len(record["resourceSamples"]), 3, record["phase"])
+
 
 if __name__ == "__main__":
     unittest.main()

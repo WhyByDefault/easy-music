@@ -6,7 +6,7 @@
 ./scripts/check.sh
 ```
 
-脚本检查文档、任务依赖，运行 Go 静态检查、测试和构建，再在临时目录启动真实服务。CI 使用同一入口。新增文件也参与检查，交付前另查 `git status --short --untracked-files=all`。旧版对照只允许独立副本。
+脚本检查文档、任务依赖，运行 Go 静态检查、测试和构建，再在临时目录启动真实服务。CI 使用同一入口。新增文件也参与检查，交付前另查 `git status --short --untracked-files=all`。性能实验只使用隔离合成数据。
 
 ## 2026-12-18 本地复验
 
@@ -28,7 +28,7 @@
 | V08 交接 | [真实交接](../../scripts/relay/real.py)和[模拟故障](../../scripts/media/test_import.py)分别通过 | 通过 |
 | V09 契约 | [兼容性负例](../../scripts/contract/test_compatibility.py)、[工具检查](../../scripts/contract/test_tools.py)、[两端样例](../../scripts/contract/smoke.py)通过 | 通过 |
 | V10 | [双架构打包与试听](package.md) | 见专项记录 |
-| V11 | [同等负载实验入口与证据](benchmark.md)，Java 对照与环境缺口单列 | 部分验证，不能判完整通过 |
+| V11 | [Go 性能实验入口与证据](benchmark.md)，超目标指标与环境缺口单列 | 部分验证，不能判完整通过 |
 | V12 | 驱动、性能预算和进入 P1 的决策仍待评审 | 未验证 |
 
 真实旧库、NAS、Android 真机和本次改动的远程 CI 未验证。商业音源不适用，本阶段只使用合成插件。P0-12 还需评审空挂载与真实空来源的区分、坏歌词降级、检索成本、歌单过滤后分页、曲库与导入任务及历史的职责划分、跨模块只读投影和事务协调、生成模型归属及生产诊断。
