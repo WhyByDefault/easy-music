@@ -118,7 +118,7 @@ def is_binary_schema(spec: dict) -> bool:
 
 def is_binary_media(media_type: str) -> bool:
     return (
-        media_type in {"application/octet-stream", "multipart/byteranges"}
+        media_type in {"application/octet-stream", "multipart/byteranges", "image/jpeg", "image/png"}
         or media_type.startswith("audio/")
     )
 

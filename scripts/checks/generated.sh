@@ -9,10 +9,11 @@ done
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 cp -R sqlc.yaml internal "$out/"
-for module in catalog history platform auth; do
-    mv "$out/internal/$module/queries" "$out/$module"
+outputs='catalog/queries history/queries platform/queries auth/queries catalogscan/queries'
+for output in $outputs; do
+    mv "$out/internal/$output" "$out/${output%/*}-${output##*/}"
 done
 (cd "$out" && sqlc generate)
-for module in catalog history platform auth; do
-    diff -ru "$out/$module" "$out/internal/$module/queries"
+for output in $outputs; do
+    diff -ru "$out/${output%/*}-${output##*/}" "$out/internal/$output"
 done

@@ -139,3 +139,110 @@ type AuditPage struct {
 	Items      []AuditSummary `json:"items"`
 	NextCursor *string        `json:"nextCursor,omitempty"`
 }
+
+type CreateCatalogSourceRequest struct {
+	Path  string  `json:"path"`
+	Probe *string `json:"probe,omitempty"`
+}
+
+type CatalogSource struct {
+	ID           string  `json:"id"`
+	LatestScanID *string `json:"latestScanId,omitempty"`
+}
+
+type CatalogSourcePage struct {
+	Items      []CatalogSource `json:"items"`
+	NextCursor *string         `json:"nextCursor,omitempty"`
+}
+
+type StartCatalogScanRequest struct {
+	Mode string `json:"mode"`
+}
+
+type CatalogScanFinding struct {
+	Code    string `json:"code"`
+	FileKey string `json:"fileKey"`
+}
+
+type CatalogScan struct {
+	ID             string               `json:"id"`
+	SourceID       string               `json:"sourceId"`
+	Mode           string               `json:"mode"`
+	State          string               `json:"state"`
+	Reason         *string              `json:"reason,omitempty"`
+	Checkpoint     *string              `json:"checkpoint,omitempty"`
+	Files          int64                `json:"files"`
+	Unique         int64                `json:"unique"`
+	Duplicates     int64                `json:"duplicates"`
+	Parsed         int64                `json:"parsed"`
+	Unsupported    int64                `json:"unsupported"`
+	Errors         int64                `json:"errors"`
+	LyricsWarnings int64                `json:"lyricsWarnings"`
+	Findings       []CatalogScanFinding `json:"findings"`
+}
+
+type CatalogText struct {
+	Value  string `json:"value"`
+	Source string `json:"source"`
+}
+
+type CatalogNames struct {
+	Value  []string `json:"value"`
+	Source string   `json:"source"`
+}
+
+type CatalogNumber struct {
+	Value  int64  `json:"value"`
+	Source string `json:"source"`
+}
+
+type CatalogMetadata struct {
+	Title        CatalogText    `json:"title"`
+	Artists      *CatalogNames  `json:"artists,omitempty"`
+	Album        *CatalogText   `json:"album,omitempty"`
+	AlbumArtists *CatalogNames  `json:"albumArtists,omitempty"`
+	Disc         *CatalogNumber `json:"disc,omitempty"`
+	Track        *CatalogNumber `json:"track,omitempty"`
+	Genre        *CatalogText   `json:"genre,omitempty"`
+	Lyrics       *CatalogLyrics `json:"lyrics,omitempty"`
+	Cover        *CatalogText   `json:"cover,omitempty"`
+}
+
+type CatalogTrack struct {
+	ID       string          `json:"id"`
+	Copies   int64           `json:"copies"`
+	Metadata CatalogMetadata `json:"metadata"`
+}
+
+type CatalogTrackPage struct {
+	Items      []CatalogTrack `json:"items"`
+	NextCursor *string        `json:"nextCursor,omitempty"`
+}
+
+type CatalogCopy struct {
+	SourceID string          `json:"sourceId"`
+	FileKey  string          `json:"fileKey"`
+	Metadata CatalogMetadata `json:"metadata"`
+}
+
+type CatalogCopyPage struct {
+	Items      []CatalogCopy `json:"items"`
+	NextCursor *string       `json:"nextCursor,omitempty"`
+}
+
+type CatalogLyricWord struct {
+	AtMs int64  `json:"atMs"`
+	Text string `json:"text"`
+}
+
+type CatalogLyricLine struct {
+	AtMs  int64              `json:"atMs"`
+	Text  string             `json:"text"`
+	Words []CatalogLyricWord `json:"words,omitempty"`
+}
+
+type CatalogLyrics struct {
+	Value  string             `json:"value"`
+	Source string             `json:"source"`
+	Lines  []CatalogLyricLine `json:"lines,omitempty"`
+}

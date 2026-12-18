@@ -15,6 +15,17 @@
 - **支持与拒绝边界**：生成器严格校验 OpenAPI 3.1.0，支持嵌套对象、多维嵌套数组、可选字段、字符串枚举、ISO 8601 UTC `date-time`、`int64`/浮点数边界、鉴权声明（`http` bearer 与 `apiKey` cookie/header）、游标分页参数与上限、逐项/原子批量请求与响应、二进制媒体（`audio/*`、`application/octet-stream`、`multipart/byteranges`）、`HEAD`/`204` 无正文约束及必需响应头（`X-Request-Id`、`Cache-Control: no-store`）。遇到不支持的组合关键字（如 `oneOf`）、`$ref` 同级约束、保留标识符、未知鉴权方案、路径参数失配、直接必填循环引用或破坏性变更时直接报错。
 - **复杂样例夹具隔离**：游标分页、多维数组、鉴权、批量与二进制媒体夹具位于 [scripts/contract/fixtures/complex_v1.json](../../scripts/contract/fixtures/complex_v1.json)，仅在临时目录生成并由 Go、TypeScript、Kotlin 编译器与回环测试消费，不进入正式 `easymusic` 构建产物。复现入口与实测记录见[P1-02 工程记录](../../docs/development/README.md#p1-02--三端校验正式接口契约)。
 
+## 正式曲库扫描
+
+来源登记和扫描接口位于 `/v1/admin/catalog`，沿用管理员会话与 Cookie 写请求的 CSRF 校验。请求和响应类型见 [OpenAPI v1](v1.json)。
+
+1. `POST /sources` 提交 `{"path":"/music/library","probe":".volume-id"}`，返回 202 和首次全扫任务。来源必须位于部署允许目录内，`probe` 是可选的相对文件位置。仅登记时需要提供来源路径。
+2. `POST /sources/{sourceId}/scans` 提交 `{"mode":"incremental"}` 或 `{"mode":"full"}`，返回 202。同源已有活跃任务返回 409。`GET /sources` 可分页回读来源 ID 及最近任务 ID。
+3. `GET /scans/{scanId}` 回读状态、计数、检查点摘要和至多 100 条脱敏问题。`POST /scans/{scanId}/cancel` 返回 202。后台任务独立于提交请求的生命周期。重启时会核对检查点中的输入摘要并尝试续跑，核对失败或尚无检查点时可重新提交。
+4. `GET /tracks` 和 `GET /tracks/{trackId}/copies` 支持 `limit` 与 `cursor`。元数据逐字段给出 `source`。LRC 同时返回原文本和结构化行，同一时间点的翻译保留为独立行。`GET /covers/{coverId}` 以 JPEG 或 PNG 字节返回当前可引用的封面。副本、诊断和检查点只返回文件摘要。
+
+完整扫描校验来源后才结算缺失。坏音频报告 `audio_error`，该轮保留旧关联并可发布有效项。坏 LRC 报告 `lyrics_warning`，歌词回落到内嵌值。已登记的非空来源突变为空时报告 `empty_source` 并保留关联。
+
 ## P0 本机实验契约 v1
 
 仅监听 IPv4 回环地址。无生产账号或真实数据。GET `/v1/health` 每次检查数据目录能否创建并移除临时探针，禁止缓存，成功返回 200 和 `{"ready":true}`。失去可写性返回 503 和 `{"ready":false,"status":503,"code":"not_ready","detail":"数据目录不可写","requestId":"…"}`，恢复可写后自动恢复。响应头 `X-Request-Id` 标识本次请求。配置或初始探针失败时退出，不对外监听。

@@ -22,14 +22,14 @@ jobs:
           mkdir sqlc-bin
           tar -xzf sqlc.tar.gz -C sqlc-bin sqlc
           echo "$RUNNER_TEMP/sqlc-bin" >> "$GITHUB_PATH"
-      - name: 校验文档、构建并实测本机服务
-        run: ./scripts/check.sh
       - name: 准备音频实验工具
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y ffmpeg
           ffmpeg -version
           ffprobe -version
+      - name: 校验文档、构建并实测本机服务
+        run: ./scripts/check.sh
       - name: 严格检查 TypeScript、编译 Kotlin 并运行 Web 契约样例
         run: |
           sh scripts/contract/ci-typescript.sh

@@ -114,6 +114,25 @@ GORACE=halt_on_error=1 EASYMUSIC_BINARY=server/bin/easymusic-member-race GOMAXPR
 | 安全与诊断复核 | 仓库源码、部署示例及正式服务 HTTP 回归 | 核对路由鉴权、资源归属、写事务复核、CSRF、日志和管理投影 | 只读复核覆盖正式入口与 P0 隔离边界、生成的客户端传输层和部署配置。V05、V06 专项及 Go 竞态检查通过 | 通过 |
 | 部署与界面 | HTTPS 反向代理、浏览器管理界面、Android 应用 | 在实际部署和界面上验证会话管理 | 本票覆盖服务端 API 和三端类型，界面与完整服务分别归入 P1-12、P1-14 和 P2 | 未验证 |
 
+## P1-05 · 扫描多来源曲库并提取元数据
+
+[扫描接口](../../api/openapi/README.md#正式曲库扫描)由正式扫描模块实现。源文件仅通过只读描述符传给媒体工具。首次登记提交全扫，后续扫描独立保存任务和检查点。增量按源文件摘要跳过音频解析，每次重新检查配套歌词和封面。中断时以当前来源及已保存候选的摘要为依据继续，无法核对时保留上次已发布的曲库。
+
+构建正式服务，并在 PATH 提供 FFmpeg 和 ffprobe 后执行专项回归。脚本只使用临时 SQLite 库及合成媒体。
+
+```sh
+./scripts/local.sh sh -c 'cd server && CGO_ENABLED=0 go build -o bin/easymusic ./cmd/easymusic'
+./scripts/local.sh python3 -m unittest discover -s scripts/p1 -p test_catalog.py -v
+./scripts/local.sh sh -c 'cd server && go test -race ./internal/catalogscan'
+```
+
+| 场景 | 实测环境 | 证据 | 判定 |
+| --- | --- | --- | --- |
+| V07 · 多来源扫描 | Linux arm64、FFmpeg 7.1.6、Go 1.26.12 | 四种音频、同名异曲、跨来源副本、改标签、移动、同路径换曲、音频摘要不变、探针和链接隔离。验证同源互斥、取消、强杀与检查点续跑 | 通过 |
+| V08 · 元数据 | 同上 | 艺人、专辑署名、碟序和曲序、内嵌封面、双语逐字时间戳。配套更新的解析次数为零，坏歌词回落，坏音频单列并保留既有关联，重启回读封面 | 通过 |
+| 数据库升级与回退 | macOS arm64，隔离 v2 SQLite 库 | 迁移至 v3 后保留持久化设置，以升级前快照回读 v2 设置 | 通过 |
+| 实际部署 | 真实 NAS、现有生产数据库、远程 CI | 使用隔离目录模拟挂载故障。实际部署、生产迁移和远程 CI 未执行 | 未验证 |
+
 ## P0 历史记录 · 2026-12-18 本地复验
 
 以下为 [P0 技术验证](../specs/p0.md)的复验记录与复现步骤，场景编号仅在 P0 内有效。阶段结论见 [P0-12 结项复核](p0-decision.md)。

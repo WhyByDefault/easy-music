@@ -229,7 +229,7 @@ class P1BootstrapTest(unittest.TestCase):
             self.assertTrue(db_path.is_file())
             with sqlite3.connect(db_path) as conn:
                 self.assertEqual(conn.execute("PRAGMA application_id").fetchone()[0], 1162691650)
-                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 2)
+                self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 3)
                 self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
                 conn.execute(
                     "INSERT INTO platform_settings (key, value, updated_at) VALUES (?, ?, ?)",

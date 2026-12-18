@@ -36,6 +36,17 @@ private fun readInt(v: Any?, minVal: Int?, maxVal: Int?): Int {
     return n
 }
 
+private fun readLong(v: Any?, minVal: Long?, maxVal: Long?): Long {
+    val n = when (v) {
+        is Int -> v.toLong()
+        is Long -> v
+        else -> throw ClassCastException("预期整数")
+    }
+    if (minVal != null && n < minVal) throw IllegalArgumentException("整数过小")
+    if (maxVal != null && n > maxVal) throw IllegalArgumentException("整数过大")
+    return n
+}
+
 private inline fun <T> readList(v: Any?, minItems: Int?, maxItems: Int?, parse: (Any?) -> T): List<T> {
     val arr = v as JSONArray
     if (minItems != null && arr.length() < minItems) throw IllegalArgumentException("数组元素过少")
@@ -297,4 +308,201 @@ data class AuditPage(
 fun readAuditPage(o: JSONObject) = AuditPage(
     readList(o.get("items"), null, null) { v0 -> readAuditSummary(v0 as JSONObject) },
     if (o.has("nextCursor")) readString(o.get("nextCursor"), 1, 19, null, null, false) else null
+)
+
+data class CreateCatalogSourceRequest(
+    val path: String,
+    val probe: String?,
+)
+fun readCreateCatalogSourceRequest(o: JSONObject) = CreateCatalogSourceRequest(
+    readString(o.get("path"), null, 4096, null, null, false),
+    if (o.has("probe")) readString(o.get("probe"), null, 1024, null, null, false) else null
+)
+
+data class CatalogSource(
+    val id: String,
+    val latestScanId: String?,
+)
+fun readCatalogSource(o: JSONObject) = CatalogSource(
+    readString(o.get("id"), null, 64, null, null, false),
+    if (o.has("latestScanId")) readString(o.get("latestScanId"), null, 64, null, null, false) else null
+)
+
+data class CatalogSourcePage(
+    val items: List<CatalogSource>,
+    val nextCursor: String?,
+)
+fun readCatalogSourcePage(o: JSONObject) = CatalogSourcePage(
+    readList(o.get("items"), null, 100) { v0 -> readCatalogSource(v0 as JSONObject) },
+    if (o.has("nextCursor")) readString(o.get("nextCursor"), null, 64, null, null, false) else null
+)
+
+data class StartCatalogScanRequest(
+    val mode: String,
+)
+fun readStartCatalogScanRequest(o: JSONObject) = StartCatalogScanRequest(
+    readString(o.get("mode"), null, null, setOf("full", "incremental"), null, false)
+)
+
+data class CatalogScanFinding(
+    val code: String,
+    val fileKey: String,
+)
+fun readCatalogScanFinding(o: JSONObject) = CatalogScanFinding(
+    readString(o.get("code"), null, 32, null, null, false),
+    readString(o.get("fileKey"), null, 64, null, null, false)
+)
+
+data class CatalogScan(
+    val id: String,
+    val sourceId: String,
+    val mode: String,
+    val state: String,
+    val reason: String?,
+    val checkpoint: String?,
+    val files: Long,
+    val unique: Long,
+    val duplicates: Long,
+    val parsed: Long,
+    val unsupported: Long,
+    val errors: Long,
+    val lyricsWarnings: Long,
+    val findings: List<CatalogScanFinding>,
+)
+fun readCatalogScan(o: JSONObject) = CatalogScan(
+    readString(o.get("id"), null, 64, null, null, false),
+    readString(o.get("sourceId"), null, 64, null, null, false),
+    readString(o.get("mode"), null, null, setOf("full", "incremental"), null, false),
+    readString(o.get("state"), null, null, setOf("queued", "running", "canceling", "canceled", "failed", "completed"), null, false),
+    if (o.has("reason")) readString(o.get("reason"), null, 32, null, null, false) else null,
+    if (o.has("checkpoint")) readString(o.get("checkpoint"), null, 64, null, null, false) else null,
+    readLong(o.get("files"), 0L, null),
+    readLong(o.get("unique"), 0L, null),
+    readLong(o.get("duplicates"), 0L, null),
+    readLong(o.get("parsed"), 0L, null),
+    readLong(o.get("unsupported"), 0L, null),
+    readLong(o.get("errors"), 0L, null),
+    readLong(o.get("lyricsWarnings"), 0L, null),
+    readList(o.get("findings"), null, 100) { v0 -> readCatalogScanFinding(v0 as JSONObject) }
+)
+
+data class CatalogText(
+    val value: String,
+    val source: String,
+)
+fun readCatalogText(o: JSONObject) = CatalogText(
+    readString(o.get("value"), null, 65536, null, null, false),
+    readString(o.get("source"), null, null, setOf("embedded", "sidecar", "filename"), null, false)
+)
+
+data class CatalogNames(
+    val value: List<String>,
+    val source: String,
+)
+fun readCatalogNames(o: JSONObject) = CatalogNames(
+    readList(o.get("value"), null, 64) { v0 -> readString(v0, null, 512, null, null, false) },
+    readString(o.get("source"), null, null, setOf("embedded", "sidecar", "filename"), null, false)
+)
+
+data class CatalogNumber(
+    val value: Long,
+    val source: String,
+)
+fun readCatalogNumber(o: JSONObject) = CatalogNumber(
+    readLong(o.get("value"), 0L, null),
+    readString(o.get("source"), null, null, setOf("embedded", "sidecar", "filename"), null, false)
+)
+
+data class CatalogMetadata(
+    val title: CatalogText,
+    val artists: CatalogNames?,
+    val album: CatalogText?,
+    val albumArtists: CatalogNames?,
+    val disc: CatalogNumber?,
+    val track: CatalogNumber?,
+    val genre: CatalogText?,
+    val lyrics: CatalogLyrics?,
+    val cover: CatalogText?,
+)
+fun readCatalogMetadata(o: JSONObject) = CatalogMetadata(
+    readCatalogText(o.get("title") as JSONObject),
+    if (o.has("artists")) readCatalogNames(o.get("artists") as JSONObject) else null,
+    if (o.has("album")) readCatalogText(o.get("album") as JSONObject) else null,
+    if (o.has("albumArtists")) readCatalogNames(o.get("albumArtists") as JSONObject) else null,
+    if (o.has("disc")) readCatalogNumber(o.get("disc") as JSONObject) else null,
+    if (o.has("track")) readCatalogNumber(o.get("track") as JSONObject) else null,
+    if (o.has("genre")) readCatalogText(o.get("genre") as JSONObject) else null,
+    if (o.has("lyrics")) readCatalogLyrics(o.get("lyrics") as JSONObject) else null,
+    if (o.has("cover")) readCatalogText(o.get("cover") as JSONObject) else null
+)
+
+data class CatalogTrack(
+    val id: String,
+    val copies: Long,
+    val metadata: CatalogMetadata,
+)
+fun readCatalogTrack(o: JSONObject) = CatalogTrack(
+    readString(o.get("id"), null, 64, null, null, false),
+    readLong(o.get("copies"), 0L, null),
+    readCatalogMetadata(o.get("metadata") as JSONObject)
+)
+
+data class CatalogTrackPage(
+    val items: List<CatalogTrack>,
+    val nextCursor: String?,
+)
+fun readCatalogTrackPage(o: JSONObject) = CatalogTrackPage(
+    readList(o.get("items"), null, 100) { v0 -> readCatalogTrack(v0 as JSONObject) },
+    if (o.has("nextCursor")) readString(o.get("nextCursor"), null, 64, null, null, false) else null
+)
+
+data class CatalogCopy(
+    val sourceId: String,
+    val fileKey: String,
+    val metadata: CatalogMetadata,
+)
+fun readCatalogCopy(o: JSONObject) = CatalogCopy(
+    readString(o.get("sourceId"), null, 64, null, null, false),
+    readString(o.get("fileKey"), null, 64, null, null, false),
+    readCatalogMetadata(o.get("metadata") as JSONObject)
+)
+
+data class CatalogCopyPage(
+    val items: List<CatalogCopy>,
+    val nextCursor: String?,
+)
+fun readCatalogCopyPage(o: JSONObject) = CatalogCopyPage(
+    readList(o.get("items"), null, 100) { v0 -> readCatalogCopy(v0 as JSONObject) },
+    if (o.has("nextCursor")) readString(o.get("nextCursor"), null, 64, null, null, false) else null
+)
+
+data class CatalogLyricWord(
+    val atMs: Long,
+    val text: String,
+)
+fun readCatalogLyricWord(o: JSONObject) = CatalogLyricWord(
+    readLong(o.get("atMs"), 0L, null),
+    readString(o.get("text"), null, 65536, null, null, false)
+)
+
+data class CatalogLyricLine(
+    val atMs: Long,
+    val text: String,
+    val words: List<CatalogLyricWord>?,
+)
+fun readCatalogLyricLine(o: JSONObject) = CatalogLyricLine(
+    readLong(o.get("atMs"), 0L, null),
+    readString(o.get("text"), null, 65536, null, null, false),
+    if (o.has("words")) readList(o.get("words"), null, 12000) { v0 -> readCatalogLyricWord(v0 as JSONObject) } else null
+)
+
+data class CatalogLyrics(
+    val value: String,
+    val source: String,
+    val lines: List<CatalogLyricLine>?,
+)
+fun readCatalogLyrics(o: JSONObject) = CatalogLyrics(
+    readString(o.get("value"), null, 65536, null, null, false),
+    readString(o.get("source"), null, null, setOf("embedded", "sidecar", "filename"), null, false),
+    if (o.has("lines")) readList(o.get("lines"), null, 12000) { v0 -> readCatalogLyricLine(v0 as JSONObject) } else null
 )

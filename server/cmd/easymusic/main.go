@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/yongchangsong/easy-music/server/internal/auth"
+	"github.com/yongchangsong/easy-music/server/internal/catalogscan"
 	"github.com/yongchangsong/easy-music/server/internal/platform"
 )
 
@@ -25,7 +26,7 @@ func main() {
 		Stdout:     os.Stdout,
 		Stderr:     os.Stderr,
 		Version:    version,
-		Migrations: auth.Migrations(),
+		Migrations: append(auth.Migrations(), catalogscan.ScanMigration()),
 		Setup: func(ctx context.Context, cfg *platform.Config, store *platform.Store, logger *platform.Logger) (func(mux *http.ServeMux), func(), error) {
 			authSvc, err := auth.NewService(ctx, auth.ServiceOptions{
 				Store:              store,
@@ -51,7 +52,14 @@ func main() {
 				Service:      authSvc,
 				CookieSecure: cfg.Bootstrap.CookieSecure,
 			})
-			return authHTTP.Register, nil, nil
+			scanner, stopScan, err := catalogscan.StartScanner(ctx, store, cfg, logger)
+			if err != nil {
+				return nil, nil, err
+			}
+			return func(mux *http.ServeMux) {
+				authHTTP.Register(mux)
+				scanner.Register(mux, authHTTP.RequireAdmin)
+			}, stopScan, nil
 		},
 	})
 	if err != nil {

@@ -398,3 +398,302 @@ export function readAuditPage(value: unknown): AuditPage {
   if (!isAuditPage(value)) throw Error("契约不匹配")
   return value
 }
+
+export interface CreateCatalogSourceRequest {
+  path: string
+  probe?: string
+}
+export function isCreateCatalogSourceRequest(value: unknown): value is CreateCatalogSourceRequest {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.path === "string" && o.path.length <= 4096) &&
+    (o.probe === undefined || (typeof o.probe === "string" && o.probe.length <= 1024))
+}
+export function readCreateCatalogSourceRequest(value: unknown): CreateCatalogSourceRequest {
+  if (!isCreateCatalogSourceRequest(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogSource {
+  id: string
+  latestScanId?: string
+}
+export function isCatalogSource(value: unknown): value is CatalogSource {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.id === "string" && o.id.length <= 64) &&
+    (o.latestScanId === undefined || (typeof o.latestScanId === "string" && o.latestScanId.length <= 64))
+}
+export function readCatalogSource(value: unknown): CatalogSource {
+  if (!isCatalogSource(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogSourcePage {
+  items: CatalogSource[]
+  nextCursor?: string
+}
+export function isCatalogSourcePage(value: unknown): value is CatalogSourcePage {
+  if (!isRecord(value)) return false
+  const o = value
+  return (Array.isArray(o.items) && o.items.length <= 100 && o.items.every((v0: unknown) => isCatalogSource(v0))) &&
+    (o.nextCursor === undefined || (typeof o.nextCursor === "string" && o.nextCursor.length <= 64))
+}
+export function readCatalogSourcePage(value: unknown): CatalogSourcePage {
+  if (!isCatalogSourcePage(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface StartCatalogScanRequest {
+  mode: "full" | "incremental"
+}
+export function isStartCatalogScanRequest(value: unknown): value is StartCatalogScanRequest {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.mode === "string" && (o.mode === "full" || o.mode === "incremental"))
+}
+export function readStartCatalogScanRequest(value: unknown): StartCatalogScanRequest {
+  if (!isStartCatalogScanRequest(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogScanFinding {
+  code: string
+  fileKey: string
+}
+export function isCatalogScanFinding(value: unknown): value is CatalogScanFinding {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.code === "string" && o.code.length <= 32) &&
+    (typeof o.fileKey === "string" && o.fileKey.length <= 64)
+}
+export function readCatalogScanFinding(value: unknown): CatalogScanFinding {
+  if (!isCatalogScanFinding(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogScan {
+  id: string
+  sourceId: string
+  mode: "full" | "incremental"
+  state: "queued" | "running" | "canceling" | "canceled" | "failed" | "completed"
+  reason?: string
+  checkpoint?: string
+  files: number
+  unique: number
+  duplicates: number
+  parsed: number
+  unsupported: number
+  errors: number
+  lyricsWarnings: number
+  findings: CatalogScanFinding[]
+}
+export function isCatalogScan(value: unknown): value is CatalogScan {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.id === "string" && o.id.length <= 64) &&
+    (typeof o.sourceId === "string" && o.sourceId.length <= 64) &&
+    (typeof o.mode === "string" && (o.mode === "full" || o.mode === "incremental")) &&
+    (typeof o.state === "string" && (o.state === "queued" || o.state === "running" || o.state === "canceling" || o.state === "canceled" || o.state === "failed" || o.state === "completed")) &&
+    (o.reason === undefined || (typeof o.reason === "string" && o.reason.length <= 32)) &&
+    (o.checkpoint === undefined || (typeof o.checkpoint === "string" && o.checkpoint.length <= 64)) &&
+    (typeof o.files === "number" && Number.isSafeInteger(o.files) && o.files >= 0) &&
+    (typeof o.unique === "number" && Number.isSafeInteger(o.unique) && o.unique >= 0) &&
+    (typeof o.duplicates === "number" && Number.isSafeInteger(o.duplicates) && o.duplicates >= 0) &&
+    (typeof o.parsed === "number" && Number.isSafeInteger(o.parsed) && o.parsed >= 0) &&
+    (typeof o.unsupported === "number" && Number.isSafeInteger(o.unsupported) && o.unsupported >= 0) &&
+    (typeof o.errors === "number" && Number.isSafeInteger(o.errors) && o.errors >= 0) &&
+    (typeof o.lyricsWarnings === "number" && Number.isSafeInteger(o.lyricsWarnings) && o.lyricsWarnings >= 0) &&
+    (Array.isArray(o.findings) && o.findings.length <= 100 && o.findings.every((v0: unknown) => isCatalogScanFinding(v0)))
+}
+export function readCatalogScan(value: unknown): CatalogScan {
+  if (!isCatalogScan(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogText {
+  value: string
+  source: "embedded" | "sidecar" | "filename"
+}
+export function isCatalogText(value: unknown): value is CatalogText {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.value === "string" && o.value.length <= 65536) &&
+    (typeof o.source === "string" && (o.source === "embedded" || o.source === "sidecar" || o.source === "filename"))
+}
+export function readCatalogText(value: unknown): CatalogText {
+  if (!isCatalogText(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogNames {
+  value: string[]
+  source: "embedded" | "sidecar" | "filename"
+}
+export function isCatalogNames(value: unknown): value is CatalogNames {
+  if (!isRecord(value)) return false
+  const o = value
+  return (Array.isArray(o.value) && o.value.length <= 64 && o.value.every((v0: unknown) => (typeof v0 === "string" && v0.length <= 512))) &&
+    (typeof o.source === "string" && (o.source === "embedded" || o.source === "sidecar" || o.source === "filename"))
+}
+export function readCatalogNames(value: unknown): CatalogNames {
+  if (!isCatalogNames(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogNumber {
+  value: number
+  source: "embedded" | "sidecar" | "filename"
+}
+export function isCatalogNumber(value: unknown): value is CatalogNumber {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.value === "number" && Number.isSafeInteger(o.value) && o.value >= 0) &&
+    (typeof o.source === "string" && (o.source === "embedded" || o.source === "sidecar" || o.source === "filename"))
+}
+export function readCatalogNumber(value: unknown): CatalogNumber {
+  if (!isCatalogNumber(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogMetadata {
+  title: CatalogText
+  artists?: CatalogNames
+  album?: CatalogText
+  albumArtists?: CatalogNames
+  disc?: CatalogNumber
+  track?: CatalogNumber
+  genre?: CatalogText
+  lyrics?: CatalogLyrics
+  cover?: CatalogText
+}
+export function isCatalogMetadata(value: unknown): value is CatalogMetadata {
+  if (!isRecord(value)) return false
+  const o = value
+  return isCatalogText(o.title) &&
+    (o.artists === undefined || isCatalogNames(o.artists)) &&
+    (o.album === undefined || isCatalogText(o.album)) &&
+    (o.albumArtists === undefined || isCatalogNames(o.albumArtists)) &&
+    (o.disc === undefined || isCatalogNumber(o.disc)) &&
+    (o.track === undefined || isCatalogNumber(o.track)) &&
+    (o.genre === undefined || isCatalogText(o.genre)) &&
+    (o.lyrics === undefined || isCatalogLyrics(o.lyrics)) &&
+    (o.cover === undefined || isCatalogText(o.cover))
+}
+export function readCatalogMetadata(value: unknown): CatalogMetadata {
+  if (!isCatalogMetadata(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogTrack {
+  id: string
+  copies: number
+  metadata: CatalogMetadata
+}
+export function isCatalogTrack(value: unknown): value is CatalogTrack {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.id === "string" && o.id.length <= 64) &&
+    (typeof o.copies === "number" && Number.isSafeInteger(o.copies) && o.copies >= 0) &&
+    isCatalogMetadata(o.metadata)
+}
+export function readCatalogTrack(value: unknown): CatalogTrack {
+  if (!isCatalogTrack(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogTrackPage {
+  items: CatalogTrack[]
+  nextCursor?: string
+}
+export function isCatalogTrackPage(value: unknown): value is CatalogTrackPage {
+  if (!isRecord(value)) return false
+  const o = value
+  return (Array.isArray(o.items) && o.items.length <= 100 && o.items.every((v0: unknown) => isCatalogTrack(v0))) &&
+    (o.nextCursor === undefined || (typeof o.nextCursor === "string" && o.nextCursor.length <= 64))
+}
+export function readCatalogTrackPage(value: unknown): CatalogTrackPage {
+  if (!isCatalogTrackPage(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogCopy {
+  sourceId: string
+  fileKey: string
+  metadata: CatalogMetadata
+}
+export function isCatalogCopy(value: unknown): value is CatalogCopy {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.sourceId === "string" && o.sourceId.length <= 64) &&
+    (typeof o.fileKey === "string" && o.fileKey.length <= 64) &&
+    isCatalogMetadata(o.metadata)
+}
+export function readCatalogCopy(value: unknown): CatalogCopy {
+  if (!isCatalogCopy(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogCopyPage {
+  items: CatalogCopy[]
+  nextCursor?: string
+}
+export function isCatalogCopyPage(value: unknown): value is CatalogCopyPage {
+  if (!isRecord(value)) return false
+  const o = value
+  return (Array.isArray(o.items) && o.items.length <= 100 && o.items.every((v0: unknown) => isCatalogCopy(v0))) &&
+    (o.nextCursor === undefined || (typeof o.nextCursor === "string" && o.nextCursor.length <= 64))
+}
+export function readCatalogCopyPage(value: unknown): CatalogCopyPage {
+  if (!isCatalogCopyPage(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogLyricWord {
+  atMs: number
+  text: string
+}
+export function isCatalogLyricWord(value: unknown): value is CatalogLyricWord {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.atMs === "number" && Number.isSafeInteger(o.atMs) && o.atMs >= 0) &&
+    (typeof o.text === "string" && o.text.length <= 65536)
+}
+export function readCatalogLyricWord(value: unknown): CatalogLyricWord {
+  if (!isCatalogLyricWord(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogLyricLine {
+  atMs: number
+  text: string
+  words?: CatalogLyricWord[]
+}
+export function isCatalogLyricLine(value: unknown): value is CatalogLyricLine {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.atMs === "number" && Number.isSafeInteger(o.atMs) && o.atMs >= 0) &&
+    (typeof o.text === "string" && o.text.length <= 65536) &&
+    (o.words === undefined || (Array.isArray(o.words) && o.words.length <= 12000 && o.words.every((v0: unknown) => isCatalogLyricWord(v0))))
+}
+export function readCatalogLyricLine(value: unknown): CatalogLyricLine {
+  if (!isCatalogLyricLine(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface CatalogLyrics {
+  value: string
+  source: "embedded" | "sidecar" | "filename"
+  lines?: CatalogLyricLine[]
+}
+export function isCatalogLyrics(value: unknown): value is CatalogLyrics {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.value === "string" && o.value.length <= 65536) &&
+    (typeof o.source === "string" && (o.source === "embedded" || o.source === "sidecar" || o.source === "filename")) &&
+    (o.lines === undefined || (Array.isArray(o.lines) && o.lines.length <= 12000 && o.lines.every((v0: unknown) => isCatalogLyricLine(v0))))
+}
+export function readCatalogLyrics(value: unknown): CatalogLyrics {
+  if (!isCatalogLyrics(value)) throw Error("契约不匹配")
+  return value
+}

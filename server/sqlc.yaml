@@ -48,3 +48,12 @@ sql:
         emit_json_tags: true
         emit_empty_slices: true
         omit_unused_structs: true
+  - engine: sqlite
+    schema:
+      - internal/catalogscan/sql/003_catalog.up.sql
+    queries: internal/catalogscan/sql/scan_queries.sql
+    gen:
+      go:
+        package: queries
+        out: internal/catalogscan/queries
+        omit_unused_structs: true
