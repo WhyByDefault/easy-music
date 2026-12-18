@@ -1,5 +1,4 @@
 from concurrent.futures import ThreadPoolExecutor
-import http.client
 import json
 from pathlib import Path
 import subprocess
@@ -8,8 +7,8 @@ import threading
 import time
 import unittest
 
-from service import Service
-from test_audio import stream, sample
+from service import Service, wire
+from test_audio import check_multipart, stream, sample
 
 
 class Transcode(unittest.TestCase):
@@ -41,6 +40,7 @@ exec ffmpeg "$@"
                                  "audio/wav" if quality == "original" else "audio/mp4")
             body = r.read()
             if status != 200:
+                self.assertIsNone(r.getheader("X-Quality"))
                 error = json.loads(body)
                 self.assertEqual(error["requestId"], r.getheader("X-Request-Id"))
                 self.assertEqual(error["code"], {400: "invalid_quality", 409: "transcode_disabled",
@@ -71,12 +71,12 @@ exec ffmpeg "$@"
         return len(self.calls.read_text().splitlines())
 
     def clear(self, member="demo", status=204):
-        conn = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=5)
-        try:
-            conn.request("DELETE", "/v1/audio-cache", headers={"X-P0-Member": member})
-            self.assertEqual(conn.getresponse().status, status)
-        finally:
-            conn.close()
+        actual, headers, body = wire(self.server.port, "DELETE", "audio-cache", member)
+        self.assertEqual(actual, status)
+        self.assertTrue(headers["X-Request-Id"])
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        if status == 204:
+            self.assertEqual(body, b"")
 
     def test_sharing(self):
         import socket
@@ -159,6 +159,64 @@ exec ffmpeg "$@"
         with self.start("-aac") as self.server:
             self.assertEqual(self.play(128, actual="original"), path.read_bytes())
             self.assertEqual(self.count(), 0)
+
+    def test_aac_same_profile(self):
+        path = self.data / "original.m4a"
+        for q in (64, 128, 256):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", self.data / "original.wav",
+                            "-b:a", f"{q}k", "-movflags", "+faststart", path], check=True)
+            data = path.read_bytes()
+            for jobs in ("0", "1"):
+                with self.subTest(q=q, jobs=jobs), self.start("-aac", "-jobs", jobs) as self.server:
+                    before = self.count()
+                    self.assertEqual(self.play(q, actual="original"), data)
+                    with stream(self.server, "HEAD", Range="bytes=0-3") as r:
+                        self.assertEqual(r.status, 200)
+                        self.assertEqual(r.getheader("Content-Type"), "audio/mp4")
+                        self.assertEqual(int(r.getheader("Content-Length")), len(data))
+                        self.assertEqual(r.read(), b"")
+                    with stream(self.server, Range="bytes=0-3") as r:
+                        self.assertEqual(r.status, 206)
+                        self.assertEqual(r.getheader("Content-Type"), "audio/mp4")
+                        self.assertEqual(r.read(), data[:4])
+                    check_multipart(self, self.server, data, "audio/mp4")
+                    self.assertEqual(self.count(), before)
+
+    def test_aac_thresholds(self):
+        # 仅替换源文件的探测码率，产物仍由真实 ffprobe 验证。
+        path = self.data / "original.m4a"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", self.data / "original.wav",
+                        "-b:a", "288k", path], check=True)
+        data = path.read_bytes()
+        metadata = json.loads(subprocess.check_output([
+            "ffprobe", "-v", "error", "-show_entries", "stream=codec_name,duration,bit_rate",
+            "-of", "json", path]))
+        probe = self.data / "probe"
+        probe.write_text("""#!/bin/sh
+for path do :; done
+case "$path" in
+    */original.m4a) cat "$path.json" ;;
+    *) exec ffprobe "$@" ;;
+esac
+""")
+        probe.chmod(0o700)
+        for q, target, upper in [(64, 64000, 64640), (128, 128000, 129280), (256, 256000, 258560)]:
+            for rate in (target - 1, target, target + 1, upper, upper + 1, target + 10000):
+                metadata["streams"][0]["bit_rate"] = str(rate)
+                path.with_suffix(".m4a.json").write_text(json.dumps(metadata))
+                for jobs in ("0", "1"):
+                    before = self.count()
+                    with self.subTest(rate=rate, jobs=jobs), self.start(
+                            "-aac", "-ffprobe", probe, "-jobs", jobs) as self.server:
+                        if rate <= upper:
+                            self.assertEqual(self.play(q, actual="original"), data)
+                        elif jobs == "0":
+                            self.play(q, 409)
+                        else:
+                            product = self.play(q)
+                            self.assertNotEqual(product, data)
+                            self.probe(product, q)
+                        self.assertEqual(self.count() - before, int(rate > upper and jobs == "1"))
 
     def test_clear_during_encoding(self):
         with self.start() as self.server, ThreadPoolExecutor(2) as pool:

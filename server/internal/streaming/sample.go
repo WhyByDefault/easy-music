@@ -92,7 +92,9 @@ func (s *sample) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rate, _ := strconv.Atoi(q)
-	if rate > 0 && (s.rate == 0 || s.rate > rate*1000) {
+	// 兼容 AAC 同档实测码率允许高出目标 1%，仅对目标值做整数运算。
+	target := rate * 1000
+	if target > 0 && (!s.options.AAC || s.rate > target+target/100) {
 		s.deliver(w, r, q)
 		return
 	}

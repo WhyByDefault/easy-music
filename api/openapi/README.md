@@ -36,7 +36,7 @@
 
 ### V07 合成音质实验
 
-沿用 V06 身份、范围和下架规则。GET /v1/audio/1 可选 quality=original（默认）、64、128、256，其他值 400。响应 X-Quality 为实际档位，AAC 使用 audio/mp4。兼容且低于目标的 AAC 原音直接交付。未开启转码时需转码的请求返回 409 transcode_disabled，生成失败 503 transcode_failed。DELETE /v1/audio-cache 仅 demo 可用，成功 204，清空后在读请求可继续，先前在途产物不再入缓存。
+沿用 V06 身份、范围和下架规则。GET /v1/audio/1 可选 quality=original（默认）、64、128、256，其他值 400。响应 X-Quality 为实际档位，AAC 使用 audio/mp4。兼容 AAC 以 ffprobe 报告的首条音频流 bit_rate 为准。为容纳同档编码浮动，实测不超过目标的 101%（含 64,640、129,280、258,560 bps）时按原始字节直传，X-Quality 为 original。超过上限或源为 WAV 时需要转码。未开启转码时需转码的请求返回 409 transcode_disabled，生成失败 503 transcode_failed。DELETE /v1/audio-cache 仅 demo 可用，成功 204，无正文，附 X-Request-Id 和 Cache-Control: no-store。清空后在读请求可继续，先前在途产物不再入缓存。
 
 ### V08 单曲与实验歌单
 
