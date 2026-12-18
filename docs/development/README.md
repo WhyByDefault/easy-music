@@ -29,7 +29,7 @@
 | V09 契约 | [兼容性负例](../../scripts/contract/test_compatibility.py)、[工具检查](../../scripts/contract/test_tools.py)、[两端样例](../../scripts/contract/smoke.py)通过 | 通过 |
 | V10 | [双架构打包与试听](package.md) | 见专项记录 |
 | V11 | [Go 性能实验入口与证据](benchmark.md)，超目标指标与环境缺口单列 | 部分验证，不能判完整通过 |
-| V12 | [P0-12 结项复核与决策](p0-decision.md) · [ADR 0008](../adr/0008-sqlite-driver.md) | 通过（有条件进入 P1，性能与多档环境缺口单列） |
+| V12 | [P0-12 结项复核与决策](p0-decision.md) · [ADR 0008](../adr/0008-sqlite-driver.md) | 有条件进入 P1（核心可行性通过，分页参考值与多档环境未完整通过） |
 
 真实旧库、NAS、Android 真机、原生 amd64 硬件基准和本次改动的远程 CI 未验证。商业音源不适用，本阶段只使用合成插件。空挂载与真实空来源的区分、坏歌词降级、检索成本、歌单过滤后分页、曲库与导入任务及历史的职责划分、跨模块只读投影和事务协调、生成模型归属及生产诊断八项专题已在 [P0-12 结项复核](p0-decision.md)完成评审并形成 P1 约束。
 
@@ -84,7 +84,7 @@ port=50885 ready_ms=5.632
 
 ## V02 · 驱动对照
 
-[实验记录和复现步骤](drivers.md) · [隔离接口](../../api/openapi/storage.md)。首次检查需要下载已锁定的 Go 模块，缓存齐全后可离线运行。驱动仅用于实验，正式选择留给 P0-12。
+[实验记录和复现步骤](drivers.md) · [隔离接口](../../api/openapi/storage.md)。首次检查需要下载已锁定的 Go 模块，缓存齐全后可离线运行。正式生产驱动已由 [ADR 0008](../adr/0008-sqlite-driver.md) 选定纯 Go 方案，P0 实验入口暂保留双驱动检查以维持历史复现。
 
 ## V03 · 并发与中断
 

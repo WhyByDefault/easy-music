@@ -1,6 +1,6 @@
 # P0 性能实验协议
 
-**以下是实验方案和目标，分项记录见[工程入口](../development/README.md)与 [V11 性能记录](../development/benchmark.md)。** P0-01 固定环境，P0-11 汇总，P0-12 决定正式预算。V11 仅验收 Go 服务的性能与正确性，不要求 Java 对照；仍记录所有超目标和未验证项。
+**以下是实验方案和目标，分项记录见[工程入口](../development/README.md)与 [V11 性能记录](../development/benchmark.md)。** P0-01 固定环境，P0-11 汇总，P0-12 复核与预算建议见 [P0-12 结项复核](../development/p0-decision.md)（分页口径调整待维护者确认，暂保留初始参考值）。V11 仅验收 Go 服务的性能与正确性，不要求 Java 对照；仍记录所有超目标和未验证项。
 
 ## 环境与负载
 
