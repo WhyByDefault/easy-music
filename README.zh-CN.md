@@ -21,7 +21,7 @@ EasyMusic 是给个人、家庭和小型朋友圈使用的自托管音乐项目�
 | 准备部署环境 | [存储与部署规划](deploy/README.zh-CN.md) |
 | 从旧 Java 版带回音乐 | [迁移计划](docs/guides/migration.zh-CN.md) · [功能对照](docs/product/feature-matrix.md) |
 | 理解技术取舍 | [总体架构](docs/architecture/overview.md) · [架构决策](docs/adr/README.md) |
-| 认领验证工作 | [P0 任务清单](docs/tasks/p0/README.md) |
+| 查看核心服务计划 | [P1 规格](docs/specs/p1.md) · [本地任务](docs/tasks/p1/README.md) · [P0 归档](docs/tasks/p0/README.md) |
 | 私下报告安全问题 | [安全反馈](SECURITY.md) |
 
 工程规格使用简体中文，面向用户的说明提供中英文版本。在仓库根目录运行 `./scripts/check.sh`，需要 Git、Python 3.9+、sqlc v1.31.1、Go 1.26.12 和用于 SQLite 对照的 C 编译器。检查包含文档校验、原型构建和真实 HTTP 测试。用 `server/bin/p0 -data "$(mktemp -d)"` 启动，另开终端执行 `curl http://127.0.0.1:8080/v1/health`，按 Ctrl+C 停止服务。
