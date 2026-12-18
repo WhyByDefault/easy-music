@@ -19,6 +19,7 @@ type RunOptions struct {
 	Stdout     io.Writer
 	Stderr     io.Writer
 	Version    string
+	Audio      bool
 	Migrations []Migration
 	Setup      func(ctx context.Context, cfg *Config, store *Store, logger *Logger) (register func(mux *http.ServeMux), cleanup func(), err error)
 }
@@ -127,7 +128,7 @@ func RunWithOptions(ctx context.Context, opts RunOptions) error {
 		return fail(&RuntimeError{Code: "listen_failed", Message: "监听失败，请检查监听地址与端口是否已占用或无权限"})
 	}
 
-	// 当前尚未挂载音频串流与转码端点，能力按实际可用性如实公布；外部能力在 P1 阶段保持关闭。
+	// 入口装配决定原音能力；外部能力在 P1 阶段保持关闭。
 	handler := NewHTTPHandler(HTTPOptions{
 		DataDir: cfg.Bootstrap.DataDir,
 		DBDir:   filepath.Dir(cfg.Bootstrap.DBPath),
@@ -135,7 +136,7 @@ func RunWithOptions(ctx context.Context, opts RunOptions) error {
 		Logger:  logger,
 		Capabilities: Capabilities{
 			Version:   opts.Version,
-			Audio:     false,
+			Audio:     opts.Audio,
 			Transcode: false,
 			Relay:     false,
 		},

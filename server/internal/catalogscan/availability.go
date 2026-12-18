@@ -2,11 +2,9 @@ package catalogscan
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
-	"io"
+	"os"
 	"time"
 
 	"github.com/yongchangsong/easy-music/server/internal/catalogscan/queries"
@@ -54,10 +52,11 @@ func (c *Scanner) restore(ctx context.Context, id string) (queries.ReadTrackAvai
 	if track.Status != "manual" && track.Status != "active" {
 		return track, errNoAvailableCopy
 	}
-	copy, err := c.findVerifiedCopy(ctx, id)
+	copy, file, _, err := c.openVerifiedCopy(ctx, id)
 	if err != nil {
 		return track, err
 	}
+	file.Close()
 	expectedDelisting := track.DelistedAt
 	err = c.store.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		q := queries.New(tx)
@@ -95,7 +94,7 @@ func (c *Scanner) restore(ctx context.Context, id string) (queries.ReadTrackAvai
 }
 
 // 在事务外逐份核对文件，失败时尝试下一份。写事务再次核对所选关联及手工状态。
-func (c *Scanner) findVerifiedCopy(ctx context.Context, id string) (queries.ListRestorableCopiesRow, error) {
+func (c *Scanner) openVerifiedCopy(ctx context.Context, id string) (queries.ListRestorableCopiesRow, *os.File, os.FileInfo, error) {
 	var cursor string
 	for ctx.Err() == nil {
 		var candidates []queries.ListRestorableCopiesRow
@@ -105,46 +104,21 @@ func (c *Scanner) findVerifiedCopy(ctx context.Context, id string) (queries.List
 			return err
 		})
 		if err != nil {
-			return queries.ListRestorableCopiesRow{}, err
+			return queries.ListRestorableCopiesRow{}, nil, nil, err
 		}
 		if len(candidates) == 0 {
-			return queries.ListRestorableCopiesRow{}, errNoAvailableCopy
+			return queries.ListRestorableCopiesRow{}, nil, nil, errNoAvailableCopy
 		}
 		for _, candidate := range candidates {
 			if ctx.Err() != nil {
 				break
 			}
-			if c.verifyCopy(ctx, candidate) {
-				return candidate, nil
+			file, info, ok := c.verifyCopy(ctx, candidate)
+			if ok {
+				return candidate, file, info, nil
 			}
 			cursor = candidate.FileKey
 		}
 	}
-	return queries.ListRestorableCopiesRow{}, ctx.Err()
-}
-
-func (c *Scanner) verifyCopy(ctx context.Context, copy queries.ListRestorableCopiesRow) bool {
-	source := scanSource{id: copy.SourceID, path: copy.SourcePath, identity: copy.Identity,
-		probe: copy.Probe, probeDigest: copy.ProbeDigest}
-	root, err := c.verifiedRoot(source)
-	if err != nil {
-		return false
-	}
-	defer root.Close()
-	file, before, err := openRegular(root, copy.Path)
-	if err != nil {
-		return false
-	}
-	defer file.Close()
-	hash := sha256.New()
-	_, err = io.Copy(hash, scanReader{ctx, file})
-	if err != nil || hex.EncodeToString(hash.Sum(nil)) != copy.Digest {
-		return false
-	}
-	current, err := c.verifiedRoot(source)
-	if err != nil {
-		return false
-	}
-	defer current.Close()
-	return unchanged(current, copy.Path, before)
+	return queries.ListRestorableCopiesRow{}, nil, nil, ctx.Err()
 }

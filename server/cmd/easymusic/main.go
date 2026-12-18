@@ -11,6 +11,7 @@ import (
 	"github.com/yongchangsong/easy-music/server/internal/auth"
 	"github.com/yongchangsong/easy-music/server/internal/catalogscan"
 	"github.com/yongchangsong/easy-music/server/internal/platform"
+	"github.com/yongchangsong/easy-music/server/internal/streaming/original"
 )
 
 // version 可通过构建参数 -ldflags "-X main.version=..." 注入。
@@ -26,6 +27,7 @@ func main() {
 		Stdout:     os.Stdout,
 		Stderr:     os.Stderr,
 		Version:    version,
+		Audio:      true,
 		Migrations: append(auth.Migrations(), catalogscan.ScanMigration(), catalogscan.AvailabilityMigration()),
 		Setup: func(ctx context.Context, cfg *platform.Config, store *platform.Store, logger *platform.Logger) (func(mux *http.ServeMux), func(), error) {
 			authSvc, err := auth.NewService(ctx, auth.ServiceOptions{
@@ -59,6 +61,7 @@ func main() {
 			return func(mux *http.ServeMux) {
 				authHTTP.Register(mux)
 				scanner.Register(mux, authHTTP.RequireAdmin)
+				original.Register(mux, scanner, authHTTP.RequireAuth)
 			}, stopScan, nil
 		},
 	})

@@ -32,14 +32,15 @@ const (
 type audioFormat struct {
 	demuxer string
 	codecs  []string
+	mime    string
 }
 
 var scanFormats = map[string]audioFormat{
-	".flac": {"flac", []string{"flac"}},
-	".m4a":  {"mov", []string{"alac", "aac"}},
-	".alac": {"mov", []string{"alac"}},
-	".mp3":  {"mp3", []string{"mp3"}},
-	".aac":  {"aac", []string{"aac"}},
+	".flac": {"flac", []string{"flac"}, "audio/flac"},
+	".m4a":  {"mov", []string{"alac", "aac"}, "audio/mp4"},
+	".alac": {"mov", []string{"alac"}, "audio/mp4"},
+	".mp3":  {"mp3", []string{"mp3"}, "audio/mpeg"},
+	".aac":  {"aac", []string{"aac"}, "audio/aac"},
 }
 
 var (

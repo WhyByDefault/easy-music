@@ -326,12 +326,17 @@ class ComplexFixtureCompatibility(unittest.TestCase):
         d["paths"]["/v1/fixture/tracks"]["get"]["security"] = [{"unknownAuth": []}]
         cases.append(("未知鉴权方案", d, "unknownAuth"))
 
-        # 2. HEAD 或 204 携带响应正文
+        # 2. 无正文响应携带响应正文
         d = copy.deepcopy(self.fixture)
         d["paths"]["/v1/fixture/cache"]["delete"]["responses"]["204"]["content"] = {
             "application/json": {"schema": {"$ref": "#/components/schemas/ServiceInfo"}}
         }
         cases.append(("204不得包含正文", d, "204"))
+
+        d = copy.deepcopy(self.fixture)
+        audio = d["paths"]["/v1/fixture/audio/{id}"]["get"]["responses"]
+        audio["304"] = copy.deepcopy(audio["200"])
+        cases.append(("304不得包含正文", d, "304"))
 
         # 3. 路径参数未声明
         d = copy.deepcopy(self.fixture)
