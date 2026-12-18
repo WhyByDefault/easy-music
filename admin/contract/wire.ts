@@ -898,3 +898,38 @@ export function readMemberSearchRebuild(value: unknown): MemberSearchRebuild {
   if (!isMemberSearchRebuild(value)) throw Error("契约不匹配")
   return value
 }
+
+export interface AdminTranscodeStatus {
+  enabled: boolean
+  configuredMaxJobs: number
+  effectiveMaxJobs: number
+  activeJobs: number
+  waitingRequests: number
+  maxWaitingQueue: number
+  cacheMaxBytes: number
+  cacheUsedBytes: number
+  cacheEntryCount: number
+  cleanupScope: string
+  supportedQualities: ("original" | "aac_256" | "aac_128" | "aac_64")[]
+  profileVersion: string
+}
+export function isAdminTranscodeStatus(value: unknown): value is AdminTranscodeStatus {
+  if (!isRecord(value)) return false
+  const o = value
+  return typeof o.enabled === "boolean" &&
+    (typeof o.configuredMaxJobs === "number" && Number.isInteger(o.configuredMaxJobs) && o.configuredMaxJobs >= -2147483648 && o.configuredMaxJobs <= 2147483647 && o.configuredMaxJobs >= 0 && o.configuredMaxJobs <= 8) &&
+    (typeof o.effectiveMaxJobs === "number" && Number.isInteger(o.effectiveMaxJobs) && o.effectiveMaxJobs >= -2147483648 && o.effectiveMaxJobs <= 2147483647 && o.effectiveMaxJobs >= 0 && o.effectiveMaxJobs <= 8) &&
+    (typeof o.activeJobs === "number" && Number.isInteger(o.activeJobs) && o.activeJobs >= -2147483648 && o.activeJobs <= 2147483647 && o.activeJobs >= 0) &&
+    (typeof o.waitingRequests === "number" && Number.isInteger(o.waitingRequests) && o.waitingRequests >= -2147483648 && o.waitingRequests <= 2147483647 && o.waitingRequests >= 0) &&
+    (typeof o.maxWaitingQueue === "number" && Number.isInteger(o.maxWaitingQueue) && o.maxWaitingQueue >= -2147483648 && o.maxWaitingQueue <= 2147483647 && o.maxWaitingQueue >= 0) &&
+    (typeof o.cacheMaxBytes === "number" && Number.isSafeInteger(o.cacheMaxBytes) && o.cacheMaxBytes >= 0) &&
+    (typeof o.cacheUsedBytes === "number" && Number.isSafeInteger(o.cacheUsedBytes) && o.cacheUsedBytes >= 0) &&
+    (typeof o.cacheEntryCount === "number" && Number.isInteger(o.cacheEntryCount) && o.cacheEntryCount >= -2147483648 && o.cacheEntryCount <= 2147483647 && o.cacheEntryCount >= 0) &&
+    (typeof o.cleanupScope === "string" && o.cleanupScope.length >= 1) &&
+    (Array.isArray(o.supportedQualities) && o.supportedQualities.every((v0: unknown) => (typeof v0 === "string" && (v0 === "original" || v0 === "aac_256" || v0 === "aac_128" || v0 === "aac_64")))) &&
+    (typeof o.profileVersion === "string" && o.profileVersion.length >= 1)
+}
+export function readAdminTranscodeStatus(value: unknown): AdminTranscodeStatus {
+  if (!isAdminTranscodeStatus(value)) throw Error("契约不匹配")
+  return value
+}

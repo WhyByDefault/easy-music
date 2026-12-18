@@ -1,4 +1,4 @@
-// Package original 交付正式曲库中经过核实的原音字节。
+// Package original 交付正式曲库中经过核实的原音字节与受控 AAC 转码产物。
 package original
 
 import (
@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 	"github.com/yongchangsong/easy-music/server/internal/catalogscan"
 	"github.com/yongchangsong/easy-music/server/internal/contract"
 	"github.com/yongchangsong/easy-music/server/internal/platform"
+	"github.com/yongchangsong/easy-music/server/internal/streaming/transcode"
 )
 
 const (
@@ -25,39 +27,161 @@ const (
 
 var trackID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-func Register(mux *http.ServeMux, catalog *catalogscan.Scanner, requireAuth func(bool, http.HandlerFunc) http.HandlerFunc) {
-	mux.HandleFunc("GET /v1/audio/{id}", requireAuth(false, func(w http.ResponseWriter, r *http.Request) {
+// CatalogSource 抽象正式曲库对原音副本的核验与打开能力。
+type CatalogSource interface {
+	OpenOriginal(ctx context.Context, id string) (*catalogscan.OriginalAudio, error)
+}
+
+type openedMedia struct {
+	trackID   string
+	digest    string
+	mime      string
+	demuxer   string
+	size      int64
+	reader    func(context.Context) io.ReadSeeker
+	toInput   func() *transcode.SourceInput
+	closeFunc func() error
+}
+
+// Options 提供正式音频交付路由所需的曲库、转码与鉴权依赖。
+type Options struct {
+	Catalog        CatalogSource
+	Transcoder     *transcode.Service
+	RequireAuth    func(bool, http.HandlerFunc) http.HandlerFunc
+	RevalidateAuth func(http.ResponseWriter, *http.Request) bool
+	openMedia      func(ctx context.Context, id string) (*openedMedia, error)
+}
+
+// Register 挂载正式音频读取路由（支持原音、兼容 AAC 直传与并发共享 AAC 转码）。
+func Register(mux *http.ServeMux, opts Options) {
+	openFn := opts.openMedia
+	if openFn == nil {
+		openFn = func(ctx context.Context, id string) (*openedMedia, error) {
+			media, err := opts.Catalog.OpenOriginal(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			return &openedMedia{
+				trackID:   media.TrackID,
+				digest:    media.Digest,
+				mime:      media.MIME,
+				demuxer:   media.Demuxer,
+				size:      media.Size,
+				reader:    media.Reader,
+				toInput:   func() *transcode.SourceInput { return transcode.FromOriginal(media) },
+				closeFunc: media.Close,
+			}, nil
+		}
+	}
+
+	mux.HandleFunc("GET /v1/audio/{id}", opts.RequireAuth(false, func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if !trackID.MatchString(id) {
-			writeProblem(w, http.StatusNotFound, "unknown_track", "曲目不存在")
+			writeProblem(w, r, http.StatusNotFound, "unknown_track", "曲目不存在")
 			return
 		}
-		params, err := url.ParseQuery(r.URL.RawQuery)
-		if err != nil || params.Has("quality") && (len(params["quality"]) != 1 || params.Get("quality") != "original") {
-			writeProblem(w, http.StatusBadRequest, "invalid_quality", "音质无效")
+		quality, ok := parseQualityQuery(r.URL.RawQuery)
+		if !ok {
+			writeProblem(w, r, http.StatusBadRequest, "invalid_quality", "音质无效")
 			return
 		}
+
 		ctx, cancel := context.WithTimeout(r.Context(), verifyTimeout)
-		media, err := catalog.OpenOriginal(ctx, id)
+		media, err := openFn(ctx, id)
 		cancel()
-		switch {
-		case errors.Is(err, catalogscan.ErrUnknownTrack):
-			writeProblem(w, http.StatusNotFound, "unknown_track", "曲目不存在")
-		case errors.Is(err, catalogscan.ErrMissingTrack):
-			writeProblem(w, http.StatusNotFound, "track_missing", "曲目已确认缺失")
-		case errors.Is(err, catalogscan.ErrDelistedTrack):
-			writeProblem(w, http.StatusGone, "track_delisted", "曲目已手工下架")
-		case err != nil:
-			writeProblem(w, http.StatusServiceUnavailable, "audio_unavailable", "原音暂不可用")
-		default:
-			defer media.Close()
-			serve(w, r, media)
+		if err != nil {
+			writeCatalogError(w, r, err)
+			return
 		}
+
+		if quality == transcode.QualityOriginal {
+			defer media.closeFunc()
+			serveStream(w, r, media.mime, media.digest, string(transcode.QualityOriginal), media.size, media.reader(r.Context()))
+			return
+		}
+
+		if opts.Transcoder == nil {
+			_ = media.closeFunc()
+			writeProblem(w, r, http.StatusConflict, "transcode_disabled", "转码已关闭，请选择原音")
+			return
+		}
+
+		src := media.toInput()
+		// 兼容 AAC 源（MP4 容器且实测码率 <= 目标 101%）直接交付原音，即使转码关闭也零编码直传。
+		if passthrough, _ := opts.Transcoder.CanPassthrough(r.Context(), src, quality); passthrough {
+			defer src.Close()
+			serveStream(w, r, media.mime, media.digest, string(transcode.QualityOriginal), media.size, media.reader(r.Context()))
+			return
+		}
+
+		// 延长等待转码阶段的响应写截止时间，避免长任务被默认 30s WriteTimeout 提前断开。
+		if rc := http.NewResponseController(w); rc != nil {
+			_ = rc.SetWriteDeadline(time.Now().Add(opts.Transcoder.MaxWaitAndEncodeDuration() + writeIdleTimeout))
+		}
+
+		art, waited, err := opts.Transcoder.Acquire(r.Context(), src, quality)
+		if err != nil {
+			switch {
+			case errors.Is(err, transcode.ErrDisabled):
+				writeProblem(w, r, http.StatusConflict, "transcode_disabled", "转码已关闭，请选择原音")
+			case errors.Is(err, transcode.ErrBusy):
+				writeProblem(w, r, http.StatusServiceUnavailable, "transcode_busy", "转码队列繁忙，请稍后重试")
+			default:
+				writeProblem(w, r, http.StatusServiceUnavailable, "transcode_failed", "转码失败，请重试")
+			}
+			return
+		}
+		defer art.Close()
+
+		// 经历转码等待后，交付前必须再次核验会话权限与曲目可用性。
+		if waited {
+			if opts.RevalidateAuth != nil && !opts.RevalidateAuth(w, r) {
+				return
+			}
+			recheckCtx, recheckCancel := context.WithTimeout(r.Context(), verifyTimeout)
+			recheckMedia, recheckErr := openFn(recheckCtx, id)
+			recheckCancel()
+			if recheckErr != nil {
+				writeCatalogError(w, r, recheckErr)
+				return
+			}
+			_ = recheckMedia.closeFunc()
+		}
+
+		serveStream(w, r, art.MIME, art.Digest, string(art.Quality), art.Size, art.Reader(r.Context()))
 	}))
 }
 
-func serve(w http.ResponseWriter, r *http.Request, media *catalogscan.OriginalAudio) {
-	etag := `"` + media.Digest + `"`
+func parseQualityQuery(rawQuery string) (transcode.Quality, bool) {
+	params, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return "", false
+	}
+	if !params.Has("quality") {
+		return transcode.QualityOriginal, true
+	}
+	vals := params["quality"]
+	if len(vals) != 1 || vals[0] == "" {
+		return "", false
+	}
+	return transcode.ParseQuality(vals[0])
+}
+
+func writeCatalogError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, catalogscan.ErrUnknownTrack):
+		writeProblem(w, r, http.StatusNotFound, "unknown_track", "曲目不存在")
+	case errors.Is(err, catalogscan.ErrMissingTrack):
+		writeProblem(w, r, http.StatusNotFound, "track_missing", "曲目已确认缺失")
+	case errors.Is(err, catalogscan.ErrDelistedTrack):
+		writeProblem(w, r, http.StatusGone, "track_delisted", "曲目已手工下架")
+	default:
+		writeProblem(w, r, http.StatusServiceUnavailable, "audio_unavailable", "原音暂不可用")
+	}
+}
+
+func serveStream(w http.ResponseWriter, r *http.Request, mimeType, digest, quality string, size int64, content io.ReadSeeker) {
+	etag := `"` + digest + `"`
 	ifRange := r.Header.Values("If-Range")
 	switch {
 	case r.Method == http.MethodHead:
@@ -74,12 +198,12 @@ func serve(w http.ResponseWriter, r *http.Request, media *catalogscan.OriginalAu
 			r.Header.Set(name, strings.Join(values, ","))
 		}
 	}
-	w.Header().Set("Content-Type", media.MIME)
+	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("ETag", etag)
-	w.Header().Set("X-Quality", "original")
-	out := &audioResponse{ResponseWriter: w, size: media.Size, deadline: http.NewResponseController(w)}
+	w.Header().Set("X-Quality", quality)
+	out := &audioResponse{ResponseWriter: w, method: r.Method, size: size, deadline: http.NewResponseController(w)}
 	// 文件修改时间不能区分来自不同挂载的副本，只使用强 ETag 作续传验证条件。
-	http.ServeContent(out, r, "", time.Time{}, media.Reader(r.Context()))
+	http.ServeContent(out, r, "", time.Time{}, content)
 	if r.Method == http.MethodGet && !out.rejected {
 		// ServeContent 会忽略响应开始后的复制错误。对比已写入字节和声明长度以保留截断诊断。
 		if length, err := strconv.ParseInt(w.Header().Get("Content-Length"), 10, 64); err == nil && out.written < length {
@@ -125,6 +249,7 @@ func validRange(headers []string) bool {
 
 type audioResponse struct {
 	http.ResponseWriter
+	method   string
 	size     int64
 	deadline *http.ResponseController
 	rejected bool
@@ -144,11 +269,11 @@ func (w *audioResponse) WriteHeader(status int) {
 	switch status {
 	case http.StatusRequestedRangeNotSatisfiable:
 		h.Set("Content-Range", fmt.Sprintf("bytes */%d", w.size))
-		writeProblem(w.ResponseWriter, status, "invalid_range", "无效的字节范围")
+		writeProblemWithMethod(w.ResponseWriter, w.method, status, "invalid_range", "无效的字节范围")
 	case http.StatusPreconditionFailed:
-		writeProblem(w.ResponseWriter, status, "precondition_failed", "原音已变更")
+		writeProblemWithMethod(w.ResponseWriter, w.method, status, "precondition_failed", "音频已变更")
 	default:
-		writeProblem(w.ResponseWriter, http.StatusServiceUnavailable, "audio_unavailable", "原音暂不可用")
+		writeProblemWithMethod(w.ResponseWriter, w.method, http.StatusServiceUnavailable, "audio_unavailable", "音频暂不可用")
 	}
 }
 
@@ -165,11 +290,18 @@ func (w *audioResponse) Write(data []byte) (int, error) {
 	return n, err
 }
 
-func writeProblem(w http.ResponseWriter, status int, code, detail string) {
+func writeProblem(w http.ResponseWriter, r *http.Request, status int, code, detail string) {
+	writeProblemWithMethod(w, r.Method, status, code, detail)
+}
+
+func writeProblemWithMethod(w http.ResponseWriter, method string, status int, code, detail string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	platform.SetDiagnosticErrorCode(w, code)
 	w.WriteHeader(status)
+	if method == http.MethodHead {
+		return
+	}
 	_ = json.NewEncoder(w).Encode(contract.Problem{
 		Status: status, Code: code, Detail: detail, RequestID: w.Header().Get("X-Request-Id"),
 	})

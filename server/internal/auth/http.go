@@ -134,6 +134,20 @@ func (h *HTTPHandlers) RequireAuth(writeOp bool, next http.HandlerFunc) http.Han
 	return h.requireAuth(writeOp, true, next)
 }
 
+// RevalidateRequest 重新核验当前请求的会话与账号状态，用于等待转码等长操作交付前的权限复核。
+func (h *HTTPHandlers) RevalidateRequest(w http.ResponseWriter, r *http.Request) bool {
+	tok, transport, err := extractAccessToken(r)
+	if err != nil {
+		h.writeAuthError(w, r, err)
+		return false
+	}
+	if _, err := h.svc.AuthenticateAccess(r.Context(), tok, transport); err != nil {
+		h.writeAuthError(w, r, err)
+		return false
+	}
+	return true
+}
+
 func (h *HTTPHandlers) requireAuth(writeOp, jsonBody bool, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		tok, transport, err := extractAccessToken(r)

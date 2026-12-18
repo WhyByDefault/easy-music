@@ -319,3 +319,18 @@ type MemberSearchPage struct {
 type MemberSearchRebuild struct {
 	Indexed int64 `json:"indexed"`
 }
+
+type AdminTranscodeStatus struct {
+	Enabled            bool     `json:"enabled"`
+	ConfiguredMaxJobs  int      `json:"configuredMaxJobs"`
+	EffectiveMaxJobs   int      `json:"effectiveMaxJobs"`
+	ActiveJobs         int      `json:"activeJobs"`
+	WaitingRequests    int      `json:"waitingRequests"`
+	MaxWaitingQueue    int      `json:"maxWaitingQueue"`
+	CacheMaxBytes      int64    `json:"cacheMaxBytes"`
+	CacheUsedBytes     int64    `json:"cacheUsedBytes"`
+	CacheEntryCount    int      `json:"cacheEntryCount"`
+	CleanupScope       string   `json:"cleanupScope"`
+	SupportedQualities []string `json:"supportedQualities"`
+	ProfileVersion     string   `json:"profileVersion"`
+}
