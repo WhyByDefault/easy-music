@@ -53,7 +53,12 @@ func (fn endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var result any
 	var err error
 	member := r.Header.Get("X-P0-Member")
-	peerAllowed := strings.HasPrefix(r.Pattern, "POST /v1/imports/") || r.Pattern == "GET /v1/imports/playlist" || r.Pattern == "GET /v1/search" || r.Pattern == "GET /v1/events" || r.Pattern == "POST /v1/events" || r.Pattern == "GET /v1/tracks"
+	peerAllowed := false
+	switch r.Pattern {
+	case "POST /v1/imports/add", "POST /v1/imports/search", "POST /v1/imports/preview", "GET /v1/imports/playlist",
+		"GET /v1/search", "GET /v1/events", "POST /v1/events", "GET /v1/tracks":
+		peerAllowed = true
+	}
 	if member != "demo" && !(member == "peer" && peerAllowed) {
 		err = problem{401, "unauthorized", "需要实验成员身份"}
 	} else {

@@ -19,4 +19,9 @@ CREATE TABLE playlist_items (
     UNIQUE(member,track)
 );
 CREATE INDEX playlist_order ON playlist_items(member,position);
+ALTER TABLE locations ADD COLUMN title TEXT NOT NULL DEFAULT '';
+CREATE INDEX local_titles ON locations(title,track);
+CREATE VIEW available_titles AS
+    SELECT title,track FROM locations
+    UNION ALL SELECT title,track FROM import_tasks WHERE track IS NOT NULL;
 PRAGMA user_version = 5;

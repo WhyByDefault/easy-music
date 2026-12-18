@@ -72,11 +72,11 @@ type Candidate struct {
 	handle string
 }
 
-func (r Relay) Search(ctx context.Context, title string) ([]Candidate, error) {
+func (r Relay) Search(ctx context.Context, title string, page int) ([]Candidate, error) {
 	var reply struct {
 		Candidates []struct{ SongName, CandidateID, CandidateKey string }
 	}
-	b, _, err := r.request(ctx, "/v1/search", map[string]any{"query": title, "page": 1}, 1<<20)
+	b, _, err := r.request(ctx, "/v1/search", map[string]any{"query": title, "page": page}, 1<<20)
 	if err != nil || json.Unmarshal(b, &reply) != nil {
 		return nil, ErrTransfer
 	}
@@ -84,8 +84,8 @@ func (r Relay) Search(ctx context.Context, title string) ([]Candidate, error) {
 	for _, c := range reply.Candidates {
 		if c.SongName == title && c.CandidateID != "" && c.CandidateKey != "" && len(c.CandidateKey) <= 256 {
 			items = append(items, Candidate{title, c.CandidateKey, c.CandidateID})
-			if len(items) == 50 {
-				break
+			if len(items) > 100 {
+				return nil, ErrTransfer
 			}
 		}
 	}
@@ -114,11 +114,11 @@ type job struct {
 }
 
 // 先查持久任务号，区分丢回执与尚未提交。下载只接受本服务的文件路径。
-func (r Relay) Fetch(ctx context.Context, id, title, key string) ([]byte, string, error) {
+func (r Relay) Fetch(ctx context.Context, id, title, key string, page int) ([]byte, string, error) {
 	for attempt := 0; attempt < 40; attempt++ {
 		b, status, err := r.request(ctx, "/v1/jobs/"+id, nil, 1<<20)
 		if attempt == 0 && status == 404 {
-			candidates, e := r.Search(ctx, title)
+			candidates, e := r.Search(ctx, title, page)
 			if e != nil {
 				return nil, "", e
 			}
@@ -174,7 +174,10 @@ func (r Relay) Fetch(ctx context.Context, id, title, key string) ([]byte, string
 				return nil, "", ErrTransfer
 			}
 			lyrics, _, err := r.request(ctx, j.LyricsDownloadURL, nil, 65536)
-			if err != nil || !utf8.Valid(lyrics) {
+			if err != nil {
+				return nil, "", err
+			}
+			if !utf8.Valid(lyrics) {
 				return nil, "", ErrTransfer
 			}
 			return audio, string(lyrics), nil

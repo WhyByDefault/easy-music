@@ -34,4 +34,4 @@
 
 ### V08 单曲与实验歌单
 
--store 模式下 demo、peer 各有一张私有实验歌单。/v1/imports 下 POST preview 传 titles（1–50 个合成标题）或 input（测试解析器输入），返回 items 的 title、matched。POST search 传 title，返回精确匹配候选的 title 和 key。POST add 传 title，可带 key 确认外部候选，可设 append 为 true 追加该项。无 key 时仅匹配本地。外部任务按成员及唯一测试标题记录，重试复用上游任务，成功后返回 id、title、member 和 lyrics。GET playlist 按追加顺序返回本人 items，分页沿用 tracks。未启用扩展的外部请求 409，候选失效或歧义 409，手工下架 410，交接失败 502。原始候选句柄、路径及凭据不返回。
+-store 模式下 demo、peer 各有一张私有实验歌单。/v1/imports 下 POST preview 传 titles（1–50 个合成标题）或 input（测试解析器输入），返回 items 的 title、matched。POST search 传 title，search 和 add 可传上游页码 page（默认 1，最大 100，每页最多 100 个候选），返回精确匹配候选的 title 和 key。POST add 传 title，可带 key 确认外部候选，可设 append 为 true 追加该项。无 key 时仅匹配本地。外部任务按成员、测试标题和候选键记录，重试复用上游任务，成功后返回 id、title、member 和 lyrics。GET playlist 按追加顺序返回本人 items，分页沿用 tracks。未启用扩展的外部请求 409，候选失效或歧义 409，手工下架 410，交接失败 502。原始候选句柄、路径及凭据不返回。

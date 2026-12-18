@@ -170,8 +170,8 @@ func (l *legacy) apply(ctx context.Context, batch, source string, full bool) err
 	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO media(id) SELECT value->>'Track' FROM json_each(?)`, batch); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO locations(path,digest,track,lyrics)
- SELECT value->>'Path',value->>'Digest',value->>'Track',value->>'Lyrics' FROM json_each(?) WHERE true
+	_, err = tx.ExecContext(ctx, `INSERT INTO locations(path,digest,track,lyrics,title)
+ SELECT value->>'Path',value->>'Digest',value->>'Track',value->>'Lyrics',value->>'Title' FROM json_each(?) WHERE true
  ON CONFLICT(path) DO UPDATE SET digest=excluded.digest,track=excluded.track,lyrics=excluded.lyrics,seen=1
  WHERE digest<>excluded.digest OR lyrics<>excluded.lyrics OR seen=0`, batch)
 	if err != nil {

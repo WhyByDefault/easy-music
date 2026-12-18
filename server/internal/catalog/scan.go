@@ -15,7 +15,7 @@ import (
 )
 
 type location struct {
-	Path, Digest, Track, Lyrics string
+	Path, Digest, Track, Lyrics, Title string
 }
 
 type report struct {
@@ -44,7 +44,7 @@ func Fingerprint(ctx context.Context, f *os.File) (string, error) {
 }
 
 func readLocation(ctx context.Context, root *os.Root, name string, previous location) (location, bool, error) {
-	item := location{Path: name}
+	item := location{Path: name, Title: strings.TrimSuffix(path.Base(name), path.Ext(name))}
 	f, err := root.Open(name)
 	if err != nil {
 		return item, false, err
