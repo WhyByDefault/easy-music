@@ -6,26 +6,27 @@ CREATE TABLE member_catalog_revision (
 INSERT INTO member_catalog_revision VALUES(1,0);
 
 CREATE TABLE member_catalog_pending (
-    track_id TEXT PRIMARY KEY
+    track_id TEXT PRIMARY KEY,
+    token TEXT NOT NULL DEFAULT (hex(randomblob(16)))
 ) STRICT;
-INSERT INTO member_catalog_pending SELECT id FROM catalog_tracks;
+INSERT INTO member_catalog_pending(track_id) SELECT id FROM catalog_tracks;
 
 CREATE TRIGGER member_copy_insert AFTER INSERT ON catalog_copies BEGIN
-    INSERT INTO member_catalog_pending VALUES(new.track_id) ON CONFLICT(track_id) DO NOTHING;
+    INSERT INTO member_catalog_pending(track_id) VALUES(new.track_id) ON CONFLICT(track_id) DO UPDATE SET token=excluded.token;
 END;
 CREATE TRIGGER member_copy_update AFTER UPDATE ON catalog_copies BEGIN
-    INSERT INTO member_catalog_pending VALUES(old.track_id) ON CONFLICT(track_id) DO NOTHING;
-    INSERT INTO member_catalog_pending VALUES(new.track_id) ON CONFLICT(track_id) DO NOTHING;
+    INSERT INTO member_catalog_pending(track_id) VALUES(old.track_id) ON CONFLICT(track_id) DO UPDATE SET token=excluded.token;
+    INSERT INTO member_catalog_pending(track_id) VALUES(new.track_id) ON CONFLICT(track_id) DO UPDATE SET token=excluded.token;
 END;
 CREATE TRIGGER member_copy_delete AFTER DELETE ON catalog_copies BEGIN
-    INSERT INTO member_catalog_pending VALUES(old.track_id) ON CONFLICT(track_id) DO NOTHING;
+    INSERT INTO member_catalog_pending(track_id) VALUES(old.track_id) ON CONFLICT(track_id) DO UPDATE SET token=excluded.token;
 END;
 CREATE TRIGGER member_override_insert AFTER INSERT ON catalog_track_overrides BEGIN
-    INSERT INTO member_catalog_pending VALUES(new.track_id) ON CONFLICT(track_id) DO NOTHING;
+    INSERT INTO member_catalog_pending(track_id) VALUES(new.track_id) ON CONFLICT(track_id) DO UPDATE SET token=excluded.token;
 END;
 CREATE TRIGGER member_override_update AFTER UPDATE OF delisted ON catalog_track_overrides
 WHEN old.delisted<>new.delisted BEGIN
-    INSERT INTO member_catalog_pending VALUES(new.track_id) ON CONFLICT(track_id) DO NOTHING;
+    INSERT INTO member_catalog_pending(track_id) VALUES(new.track_id) ON CONFLICT(track_id) DO UPDATE SET token=excluded.token;
 END;
 
 CREATE TABLE member_catalog_tracks (
@@ -38,6 +39,7 @@ CREATE TABLE member_catalog_tracks (
     metadata TEXT NOT NULL,
     cover_id TEXT NOT NULL,
     rank_fields TEXT NOT NULL,
+    pinyin_fields TEXT NOT NULL,
     title_search TEXT NOT NULL
 ) STRICT;
 CREATE INDEX member_track_name ON member_catalog_tracks(sort_name,id);

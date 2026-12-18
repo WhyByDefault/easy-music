@@ -1,8 +1,10 @@
 """正式成员 HTTP 浏览与检索验收，仅使用可再生合成媒体和隔离数据库。"""
 
 import base64
+from contextlib import closing
 from hashlib import sha256
 import json
+import sqlite3
 import unittest
 from urllib.parse import urlencode
 
@@ -81,6 +83,15 @@ class MemberCatalogTest(unittest.TestCase):
                   204, {"status": "disabled"}, binary=True)
         self.member(path, 401)
 
+    def test_search_reports_projection_wait_timeout_then_recovers(self):
+        self.seed([("one", "钟声", "歌手甲", "四季", "民谣", "1", "1")])
+        query = "/search?" + urlencode({"q": "钟声"})
+        track_id = self.member(query)["items"][0]["id"]
+        self.catalog("POST", f"/tracks/{track_id}/delist", 200)
+        with closing(sqlite3.connect(self.data / "easymusic.db")) as competing_writer:
+            competing_writer.execute("BEGIN IMMEDIATE")
+            self.assertEqual("search_timeout", self.member(query, 503)["code"])
+        self.assertEqual([], self.member(query)["items"])
 
     def pages(self, path, size=1):
         items = []
@@ -197,6 +208,7 @@ class MemberCatalogTest(unittest.TestCase):
             ("yx", "0", ["重庆"]),
             ("moonlight", "1", ["Moonlight", "Moonlighx"]),
             ("moonligt", "1", ["Moonlight"]),
+            ("chongqingyix", "1", ["重庆音乐"]),
             ("不会出现的专有词", "0", []),
         ]
         for word, fuzzy, expected in words:

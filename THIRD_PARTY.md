@@ -25,6 +25,10 @@ The planning snapshot contains no repackaged application code, music, fonts, art
 - [Go](server/cmd/p0/wire.go)、[TypeScript](admin/contract/wire.ts) 与 [Kotlin](android/contract/Wire.kt) 文件由[仓内生成器](scripts/contract/generate.py)读取[本仓契约](api/openapi/v1.json)产生，保留生成标记。编译器和独立运行时的原始许可及声明留在各自发行包，正式打包前按实际随附内容复核。
 - V08 使用独立服务 `ghcr.io/yongchangsong/audiorelay@sha256:11034e0ff70943cfc9766f60f437292bc5ba9fd40191076e68e3c88d0e773b58`，镜像标注上游版本 `b7657b52b3c88265047eeb6dcbac4921b0a30b37`。仅以本地 amd64 镜像和[合成插件](scripts/relay/synthetic.py)断网联调。未修改、打包或再分发该镜像，未接入商业音源。
 
+## P1 正式曲库检索
+
+- [Unicode 17.0.0 Unihan](https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip)，Copyright © Unicode, Inc.，Unicode-3.0。正式 Go 服务内嵌由 `kMandarin` 提取的[普通话注音表](server/internal/catalogscan/unihan/kMandarin.txt)，用于离线查询。导出时选首读音、去声调并按码点排序，过程及摘要见[检索验收记录](docs/development/member-search.md)。分发正式服务时随附[原始许可声明](server/internal/catalogscan/unihan/LICENSE.txt)。
+
 ## V10 本地镜像
 
 [Dockerfile](scripts/p0/Dockerfile)以 Debian trixie-slim 为基础，按多架构摘要固定基础层和 [mwader/static-ffmpeg](https://github.com/wader/static-ffmpeg) 7.1.1。仅原样复制 FFmpeg 和 ffprobe 两个命令到 /usr/bin，独立进程调用。工具声明 Copyright (c) the FFmpeg developers，启用 --enable-gpl 和 --enable-version3。基础系统声明见镜像 /usr/share/doc，构建目录 packages.txt、ffmpeg.txt、ffprobe.txt 分别记录系统包和工具构建选项。Go 依赖由 server/go.mod 和 go.sum 固定。仅本地验证，未分发镜像。分发前仍须逐项复核静态链接库、许可文本及对应源码提供义务。

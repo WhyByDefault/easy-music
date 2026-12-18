@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	searchDeadline    = 250 * time.Millisecond
-	fuzzyCandidateCap = 512
-	fuzzyRank         = 5
-	searchSeparator   = "\x1f"
+	searchDeadline           = 250 * time.Millisecond
+	searchProjectionDeadline = 4 * time.Second
+	fuzzyCandidateCap        = 512
+	fuzzyRank                = 5
+	searchSeparator          = "\x1f"
 )
 
 func foldSearch(s string) string {
@@ -42,7 +43,7 @@ func searchTokens(s string) string {
 	return b.String()
 }
 
-func searchDocument(m trackMetadata) (tokens, rankFields, titleSearch string) {
+func searchDocument(m trackMetadata) (tokens, rankFields, pinyinFields, titleSearch string) {
 	title := foldSearch(m.Title.Value)
 	values := []string{title}
 	if m.Album != nil {
@@ -63,11 +64,14 @@ func searchDocument(m trackMetadata) (tokens, rankFields, titleSearch string) {
 			}
 		}
 	}
-	var fields, encoded []string
+	var fields, pinyin, encoded []string
 	seen := make(map[string]bool)
 	for _, value := range values {
 		plain := foldSearch(value)
 		full, initials := mandarinVariants(plain)
+		if full != "" {
+			pinyin = append(pinyin, full, initials)
+		}
 		for _, field := range []string{plain, full, initials} {
 			if field != "" && !seen[field] {
 				seen[field] = true
@@ -76,7 +80,7 @@ func searchDocument(m trackMetadata) (tokens, rankFields, titleSearch string) {
 			}
 		}
 	}
-	return strings.Join(encoded, " boundarytoken "), searchSeparator + strings.Join(fields, searchSeparator) + searchSeparator, title
+	return strings.Join(encoded, " boundarytoken "), searchSeparator + strings.Join(fields, searchSeparator) + searchSeparator, strings.Join(pinyin, searchSeparator), title
 }
 
 func ftsExpression(words []string, op string) string {
@@ -111,7 +115,9 @@ func (c *MemberCatalog) getMemberSearch(_ http.ResponseWriter, r *http.Request) 
 		return nil, err
 	}
 	page := contract.MemberSearchPage{Items: make([]contract.MemberTrack, 0, limit)}
-	err = c.read(r.Context(), func(ctx context.Context, tx *sql.Tx, revision int64) error {
+	ctx, cancel := context.WithTimeout(r.Context(), searchProjectionDeadline)
+	defer cancel()
+	err = c.read(ctx, func(ctx context.Context, tx *sql.Tx, revision int64) error {
 		if err := cursor.check(revision); err != nil {
 			return err
 		}
@@ -135,6 +141,9 @@ func (c *MemberCatalog) getMemberSearch(_ http.ResponseWriter, r *http.Request) 
 		}
 		return nil
 	})
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, errSearchTimeout
+	}
 	return page, err
 }
 
@@ -190,7 +199,7 @@ func fuzzySearchMatches(ctx context.Context, tx *sql.Tx, term string, cursor mem
 	target := []rune(term)
 	mid := len(target) / 2
 	halves := []string{string(target[:mid]), string(target[mid:])}
-	rows, err := tx.QueryContext(ctx, `SELECT t.id,t.rank_fields FROM member_catalog_fts
+	rows, err := tx.QueryContext(ctx, `SELECT t.id,t.rank_fields,t.pinyin_fields FROM member_catalog_fts
 		JOIN member_catalog_tracks t ON t.seq=member_catalog_fts.rowid
 		WHERE member_catalog_fts MATCH ? ORDER BY member_catalog_fts.rowid LIMIT ?`,
 		ftsExpression(halves, " OR "), fuzzyCandidateCap+1)
@@ -205,14 +214,15 @@ func fuzzySearchMatches(ctx context.Context, tx *sql.Tx, term string, cursor mem
 		if seen > fuzzyCandidateCap {
 			break
 		}
-		var id, fields string
-		if err := rows.Scan(&id, &fields); err != nil {
+		var id, fields, pinyin string
+		if err := rows.Scan(&id, &fields, &pinyin); err != nil {
 			return nil, false, err
 		}
 		if (cursor.Rank == fuzzyRank && id <= cursor.Key) || strings.Contains(fields, term) {
 			continue
 		}
-		if fuzzyContains(ctx, fields, halves, target) {
+		latin := asciiWord(target[0]) && asciiWord(target[len(target)-1])
+		if fuzzyContains(ctx, fields, halves, target, latin) || fuzzyContains(ctx, pinyin, halves, target, false) {
 			candidates = append(candidates, id)
 		}
 	}
@@ -246,8 +256,7 @@ func fuzzySearchMatches(ctx context.Context, tx *sql.Tx, term string, cursor mem
 
 // 一次插入、删除或替换至少保留连续的一半。只核验各个命中锚点
 // 附近的窗口，且不跨越字段边界。
-func fuzzyContains(ctx context.Context, fields string, halves []string, target []rune) bool {
-	latin := asciiWord(target[0]) && asciiWord(target[len(target)-1])
+func fuzzyContains(ctx context.Context, fields string, halves []string, target []rune, latin bool) bool {
 	for field := range strings.SplitSeq(fields, searchSeparator) {
 		for halfIndex, half := range halves {
 			for base := 0; base < len(field); {

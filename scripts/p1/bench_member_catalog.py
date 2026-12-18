@@ -160,14 +160,27 @@ class Benchmark(MemberCatalogTest):
         report(dict(kind="canceled_search", recovered=len(search)-1, guard="15ms_no_response"))
 
 
+records = []
+
+
 def report(value):
+    records.append(value)
     print(json.dumps(value, ensure_ascii=False), flush=True)
 
 
 if __name__ == "__main__":
     rounds = int(os.getenv("EASYMUSIC_BENCH_ROUNDS", "3"))
+    probe = rounds == 1 and int(os.getenv("EASYMUSIC_BENCH_LYRIC_TRACKS", "96")) > 96
+    if rounds != 3 and not probe:
+        raise SystemExit("常规验收须执行三轮，额外长歌词探针可单独执行一轮")
     for round_number in range(1, rounds+1):
+        records.clear()
         report({"round": round_number})
         result = unittest.TextTestRunner(stream=sys.stderr).run(Benchmark("test_benchmark"))
         if not result.wasSuccessful() or result.skipped:
             raise SystemExit(1)
+        measured = [(r["kind"], r["position"]) for r in records
+                    if r.get("kind") in ("browse", "search") and len(r.get("samplesMs", [])) == 100]
+        expected = [(kind, position) for kind in ("browse", "search") for position in (0, 260, 500)]
+        if measured != expected:
+            raise SystemExit(f"第 {round_number} 轮首、中、末页采样不完整")

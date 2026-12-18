@@ -57,6 +57,7 @@ sql:
     queries:
       - internal/catalogscan/sql/scan_queries.sql
       - internal/catalogscan/sql/upload_queries.sql
+      - internal/catalogscan/sql/member_queries.sql
     gen:
       go:
         package: queries

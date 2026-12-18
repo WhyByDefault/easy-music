@@ -134,7 +134,7 @@ func (c *MemberCatalog) rebuild(_ http.ResponseWriter, r *http.Request) (any, er
 	// 重建标记和全量候选在一个事务中写入。单次中止不会丢失
 	// 尚待处理的曲目，每批完成后可交还单写者供其他模块使用。
 	err := c.store.WriteTx(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO member_catalog_pending SELECT id FROM catalog_tracks;
+		_, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO member_catalog_pending(track_id) SELECT id FROM catalog_tracks;
 			DELETE FROM member_catalog_fts WHERE rowid NOT IN (SELECT seq FROM member_catalog_tracks);
 			UPDATE member_catalog_revision SET revision=revision+1`)
 		return err
@@ -144,17 +144,12 @@ func (c *MemberCatalog) rebuild(_ http.ResponseWriter, r *http.Request) (any, er
 	}
 	var result contract.MemberSearchRebuild
 	for {
-		var n int64
-		err := c.store.WriteTx(r.Context(), func(ctx context.Context, tx *sql.Tx) error {
-			var err error
-			n, err = projectCatalogBatch(ctx, tx)
-			return err
-		})
+		n, hasWork, err := c.projectBatch(r.Context())
 		if err != nil {
 			return nil, err
 		}
 		result.Indexed += n
-		if n == 0 {
+		if !hasWork {
 			return result, nil
 		}
 	}
