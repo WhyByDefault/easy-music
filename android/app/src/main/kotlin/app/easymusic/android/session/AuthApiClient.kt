@@ -246,7 +246,6 @@ class HttpSessionApiClient(
         method = "POST",
         pathAndQuery = "/v1/auth/logout",
         accessToken = accessToken,
-        requestBody = null,
         actionName = "auth.logout",
     )
 
@@ -297,7 +296,6 @@ class HttpSessionApiClient(
             method = "DELETE",
             pathAndQuery = "/v1/auth/sessions/$sessionId",
             accessToken = accessToken,
-            requestBody = null,
             actionName = "auth.revoke_session",
         )
     }
@@ -325,25 +323,36 @@ class HttpSessionApiClient(
         )
     }
 
+    private data class RawHttpResponse(
+        val status: Int,
+        val body: String,
+        val requestId: String?,
+    )
+
     private fun executeNoContent(
         address: ServerAddress,
         cleartextConfirmedOrigin: String?,
         method: String,
         pathAndQuery: String,
         accessToken: String?,
-        requestBody: String?,
         actionName: String,
-    ): ApiCallResult<Unit> = executeJson(
-        address = address,
-        cleartextConfirmedOrigin = cleartextConfirmedOrigin,
-        method = method,
-        pathAndQuery = pathAndQuery,
-        accessToken = accessToken,
-        requestBody = requestBody,
-        actionName = actionName,
-        expectJsonBody = false,
-        parser = { Unit },
-    )
+    ): ApiCallResult<Unit> = when (
+        val raw = executeHttp(
+            address = address,
+            cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+            method = method,
+            pathAndQuery = pathAndQuery,
+            accessToken = accessToken,
+            requestBody = null,
+            actionName = actionName,
+        )
+    ) {
+        is ApiCallResult.Failure -> raw
+        is ApiCallResult.Success -> {
+            logger.info(event = "$actionName.ok", httpStatus = raw.value.status, requestId = raw.value.requestId)
+            ApiCallResult.Success(Unit, raw.value.requestId)
+        }
+    }
 
     private fun <T> executeJson(
         address: ServerAddress,
@@ -353,9 +362,85 @@ class HttpSessionApiClient(
         accessToken: String?,
         requestBody: String?,
         actionName: String,
-        expectJsonBody: Boolean = true,
         parser: (JSONObject) -> T,
     ): ApiCallResult<T> {
+        val raw = when (
+            val res = executeHttp(
+                address = address,
+                cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+                method = method,
+                pathAndQuery = pathAndQuery,
+                accessToken = accessToken,
+                requestBody = requestBody,
+                actionName = actionName,
+            )
+        ) {
+            is ApiCallResult.Failure -> return res
+            is ApiCallResult.Success -> res.value
+        }
+        val status = raw.status
+        val requestId = raw.requestId
+        val parsed = try {
+            parser(JSONObject(raw.body))
+        } catch (_: JSONException) {
+            logger.warn(
+                event = "$actionName.invalid_json",
+                httpStatus = status,
+                errorCode = "invalid_response_schema",
+                requestId = requestId,
+            )
+            return ApiCallResult.Failure(
+                ApiError.HttpFailure(
+                    status = status,
+                    code = "invalid_response_schema",
+                    detail = "后台返回内容不是有效的 EasyMusic JSON 数据",
+                    requestId = requestId,
+                )
+            )
+        } catch (_: ClassCastException) {
+            logger.warn(
+                event = "$actionName.schema_mismatch",
+                httpStatus = status,
+                errorCode = "invalid_response_schema",
+                requestId = requestId,
+            )
+            return ApiCallResult.Failure(
+                ApiError.HttpFailure(
+                    status = status,
+                    code = "invalid_response_schema",
+                    detail = "后台返回字段类型不符合 EasyMusic v1 契约",
+                    requestId = requestId,
+                )
+            )
+        } catch (_: IllegalArgumentException) {
+            logger.warn(
+                event = "$actionName.schema_mismatch",
+                httpStatus = status,
+                errorCode = "invalid_response_schema",
+                requestId = requestId,
+            )
+            return ApiCallResult.Failure(
+                ApiError.HttpFailure(
+                    status = status,
+                    code = "invalid_response_schema",
+                    detail = "后台返回字段内容不符合 EasyMusic v1 契约",
+                    requestId = requestId,
+                )
+            )
+        }
+        logger.info(event = "$actionName.ok", httpStatus = status, requestId = requestId)
+        return ApiCallResult.Success(parsed, requestId)
+    }
+
+    private fun executeHttp(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        method: String,
+        pathAndQuery: String,
+        accessToken: String?,
+        requestBody: String?,
+        actionName: String,
+    ): ApiCallResult<RawHttpResponse> {
         if (address.isCleartext && cleartextConfirmedOrigin != address.cleartextOriginKey) {
             logger.warn(event = "$actionName.cleartext_blocked", errorCode = "cleartext_unconfirmed")
             return ApiCallResult.Failure(
@@ -393,61 +478,7 @@ class HttpSessionApiClient(
             val body = if (stream != null) readBoundedUtf8(stream) else ""
 
             if (status in 200..299) {
-                if (!expectJsonBody) {
-                    logger.info(event = "$actionName.ok", httpStatus = status, requestId = requestId)
-                    @Suppress("UNCHECKED_CAST")
-                    return ApiCallResult.Success(Unit as T, requestId)
-                }
-                val parsed = try {
-                    parser(JSONObject(body))
-                } catch (_: JSONException) {
-                    logger.warn(
-                        event = "$actionName.invalid_json",
-                        httpStatus = status,
-                        errorCode = "invalid_response_schema",
-                        requestId = requestId,
-                    )
-                    return ApiCallResult.Failure(
-                        ApiError.HttpFailure(
-                            status = status,
-                            code = "invalid_response_schema",
-                            detail = "后台返回内容不是有效的 EasyMusic JSON 数据",
-                            requestId = requestId,
-                        )
-                    )
-                } catch (_: ClassCastException) {
-                    logger.warn(
-                        event = "$actionName.schema_mismatch",
-                        httpStatus = status,
-                        errorCode = "invalid_response_schema",
-                        requestId = requestId,
-                    )
-                    return ApiCallResult.Failure(
-                        ApiError.HttpFailure(
-                            status = status,
-                            code = "invalid_response_schema",
-                            detail = "后台返回字段类型不符合 EasyMusic v1 契约",
-                            requestId = requestId,
-                        )
-                    )
-                } catch (_: IllegalArgumentException) {
-                    logger.warn(
-                        event = "$actionName.schema_mismatch",
-                        httpStatus = status,
-                        errorCode = "invalid_response_schema",
-                        requestId = requestId,
-                    )
-                    return ApiCallResult.Failure(
-                        ApiError.HttpFailure(
-                            status = status,
-                            code = "invalid_response_schema",
-                            detail = "后台返回字段内容不符合 EasyMusic v1 契约",
-                            requestId = requestId,
-                        )
-                    )
-                }
-                logger.info(event = "$actionName.ok", httpStatus = status, requestId = requestId)
-                return ApiCallResult.Success(parsed, requestId)
+                return ApiCallResult.Success(RawHttpResponse(status, body, requestId), requestId)
             }
 
             val problem = tryParseProblem(body)

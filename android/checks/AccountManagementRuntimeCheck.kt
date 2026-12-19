@@ -154,7 +154,7 @@ fun main(args: Array<String>) {
     check(credStore.load(aliceKey) == null) { "改址后应清除旧凭据" }
     check(coordinator.readActiveDownloadPayload("trk-a1")?.size == 2048) { "REAUTH_REQUIRED 下离线下载仍可读" }
 
-    val reloginAfterAddr = coordinator.reloginServer(instA, aliceUser, aliceOldPass)
+    val reloginAfterAddr = coordinator.reloginServer(instA, aliceUser, aliceOldPass, prober = prober)
     check(reloginAfterAddr is LoginOutcome.Success) { "改址后重登原账号失败: $reloginAfterAddr" }
     check(reloginAfterAddr.snapshot.queue.items.size == 1) { "改址重登后原队列应完整恢复" }
     check(reloginAfterAddr.snapshot.searchHistory == listOf("alice-real-search")) { "改址重登后搜索历史应完整恢复" }
@@ -202,17 +202,35 @@ fun main(args: Array<String>) {
     storage.appendPendingEvent(charlieKey, PendingPlayEvent("ev-charlie-1", "trk-c1", "2026-12-19T12:10:00Z", 50_000L))
     check(coordinator.readActiveDownloadPayload("trk-a1") == null) { "Charlie 不得访问 Alice 离线下载" }
 
-    // 再切回 Alice（使用新密码）验证数据完整恢复，并验证撤销当前设备直接锁定
-    val aliceBack = coordinator.reloginServer(instA, aliceUser, aliceNewPass)
+    // 再切回 Alice（使用新密码）验证数据完整恢复，并验证：
+    // (a) 另一设备从真实后端远端撤销本机 -> 本机调用 verifyCurrentSession 收到真实 401 session_revoked -> 自动置 LOCKED 并锁定离线数据；
+    // (b) 重登解锁后，再由本机主动撤销自身进入 LOCKED。
+    val aliceBack = coordinator.reloginServer(instA, aliceUser, aliceNewPass, prober = prober)
     check(aliceBack is LoginOutcome.Success) { "Alice 使用新密码重登失败: $aliceBack" }
     check(coordinator.readActiveDownloadPayload("trk-a1")?.size == 2048) { "Alice 重登后离线下载应解锁恢复" }
+
+    val remoteActorLogin = apiClient.login(addrA2, addrA2.cleartextOriginKey, aliceUser, aliceNewPass, "RemoteRevoker")
+    check(remoteActorLogin is app.easymusic.android.session.ApiCallResult.Success) { "远端设备登录失败: $remoteActorLogin" }
+    val remoteActorToken = remoteActorLogin.value.accessToken!!
+    val victimSnap = coordinator.currentSnapshot()
+    val victimSessionId = victimSnap.activeServer!!.currentSessionId!!
+    val remoteRevokeRes = apiClient.revokeSession(addrA2, addrA2.cleartextOriginKey, remoteActorToken, victimSessionId)
+    check(remoteRevokeRes is app.easymusic.android.session.ApiCallResult.Success) { "远端设备撤销本机失败: $remoteRevokeRes" }
+    val afterRemoteRevoke = coordinator.verifyCurrentSession(victimSnap.epoch, victimSnap.activeServer!!)
+    check(afterRemoteRevoke is ScopedCallResult.Failure && afterRemoteRevoke.reauthRequired) { "远端撤销后本机受保护请求应被拒: $afterRemoteRevoke" }
+    check(coordinator.currentSnapshot().activeServer?.health == SessionHealth.LOCKED) { "远端撤销收到真实 session_revoked 后应自动置 LOCKED" }
+    check(coordinator.readActiveDownloadPayload("trk-a1") == null) { "远端撤销置 LOCKED 后必须锁定离线下载" }
+
+    // 重登解锁后验证本机主动撤销自身
+    val aliceRelogin2 = coordinator.reloginServer(instA, aliceUser, aliceNewPass, prober = prober)
+    check(aliceRelogin2 is LoginOutcome.Success) { "远端撤销后重登解锁失败: $aliceRelogin2" }
     val backSnap = coordinator.currentSnapshot()
     val backProfile = backSnap.activeServer!!
     val revSelf = coordinator.revokeSession(backSnap.epoch, backProfile, backProfile.currentSessionId!!)
     check(revSelf is ScopedCallResult.Success && revSelf.value.revokedCurrentSession) { "撤销本机失败: $revSelf" }
     check(coordinator.currentSnapshot().activeServer?.health == SessionHealth.LOCKED) { "撤销本机后应置 LOCKED" }
     check(coordinator.readActiveDownloadPayload("trk-a1") == null) { "LOCKED 后必须锁定离线下载" }
-    println("STEP4_LOGOUT_SWITCH_REVOKE_SELF_OK")
+    println("STEP4_LOGOUT_SWITCH_REMOTE_AND_SELF_REVOKE_OK")
 
     // 5. 验证管理员账号登录授权边界 + 删除前统计 + 单账号移除 + 整后台删除精准边界
     val adminLogin = coordinator.reloginServer(instA, adminAUser, adminAPass)
@@ -245,7 +263,12 @@ fun main(args: Array<String>) {
     check(storage.summarizeServer(instA).accountPartitionCount == 0) { "Server A 全部分区应已清除" }
     check(coordinator.readActiveDownloadPayload("trk-b1")?.size == 4096) { "Server B Bob 下载必须完好" }
     check(delA.snapshot.pendingEvents.size == 1) { "Server B Bob 待办必须完好" }
-    println("STEP5_SCOPED_DELETE_OK")
+
+    // 冷重启持久态回读校验
+    val coldCoord = SessionCoordinator(rootDir, apiClient, credStore, storage, logger)
+    check(coldCoord.currentSnapshot().servers.map { it.instanceId } == listOf(instB)) { "冷重启后应仅保留 Server B" }
+    check(coldCoord.readActiveDownloadPayload("trk-b1")?.size == 4096) { "冷重启后 Server B Bob 下载仍完好" }
+    println("STEP5_SCOPED_DELETE_AND_COLD_RESTART_OK")
 
     // 6. 日志与磁盘零明文凭据/密码核验
     val allLogs = logSink.lines.joinToString("\n")

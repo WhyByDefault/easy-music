@@ -133,18 +133,7 @@ class CredentialStore(
         synchronized(lock) {
             val credsRoot = File(rootDir, "credentials")
             val target = File(credsRoot, instanceHash)
-            if (target.exists()) {
-                try {
-                    val canonicalBase = credsRoot.canonicalFile
-                    val canonicalTarget = target.canonicalFile
-                    val basePath = canonicalBase.path.trimEnd(File.separatorChar) + File.separatorChar
-                    if (canonicalTarget.path.startsWith(basePath)) {
-                        canonicalTarget.deleteRecursively()
-                    }
-                } catch (_: Exception) {
-                    // 删除失败时保留安全状态
-                }
-            }
+            deleteScopedDirectory(baseDir = credsRoot, target = target)
             logger.info(event = "credentials.server_cleared", partitionTag = instanceHash.take(8))
         }
     }

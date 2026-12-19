@@ -38,3 +38,21 @@ fun writeAtomicBytes(target: File, bytes: ByteArray) {
         throw e
     }
 }
+
+/**
+ * 规范路径防穿越递归删除：仅当 target 解析符号链接后的规范路径严格位于 baseDir 子树内时才删除。
+ */
+fun deleteScopedDirectory(baseDir: File, target: File): Boolean {
+    if (!target.exists()) return true
+    return try {
+        val canonicalBase = baseDir.canonicalFile
+        val canonicalTarget = target.canonicalFile
+        val basePath = canonicalBase.path.trimEnd(File.separatorChar) + File.separatorChar
+        if (!canonicalTarget.path.startsWith(basePath)) {
+            return false
+        }
+        canonicalTarget.deleteRecursively()
+    } catch (_: Exception) {
+        false
+    }
+}

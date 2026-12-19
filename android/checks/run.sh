@@ -28,6 +28,7 @@ cp android/contract/Wire.kt \
     android/app/src/main/kotlin/app/easymusic/android/server/ServerAddress.kt \
     android/app/src/main/kotlin/app/easymusic/android/server/ServerCompatibility.kt \
     android/app/src/main/kotlin/app/easymusic/android/server/ServerOnboardingState.kt \
+    android/app/src/main/kotlin/app/easymusic/android/server/ServerProber.kt \
     android/app/src/main/kotlin/app/easymusic/android/security/SanitizedLogger.kt \
     android/app/src/main/kotlin/app/easymusic/android/security/SimpleJson.kt \
     android/app/src/main/kotlin/app/easymusic/android/security/AtomicFileIO.kt \

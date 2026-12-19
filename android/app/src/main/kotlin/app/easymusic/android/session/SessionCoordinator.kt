@@ -19,6 +19,8 @@ import app.easymusic.android.security.writeAtomicBytes
 import app.easymusic.android.server.DetectedServer
 import app.easymusic.android.server.ServerAddress
 import app.easymusic.android.server.ServerAddressResult
+import app.easymusic.android.server.ServerProbeResult
+import app.easymusic.android.server.ServerProber
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -125,6 +127,15 @@ data class DeleteServerOutcome(
     val snapshot: ActiveSessionSnapshot,
 )
 
+enum class SessionStopReason {
+    SWITCH,
+    ADDRESS_CHANGED,
+    LOGOUT,
+    REVOKED,
+    ACCOUNT_REMOVED,
+    SERVER_DELETED,
+}
+
 /**
  * 多后台会话、并发续期（single-flight）、改址核验、退出/撤销锁定与精准清理协调器：
  * - 每个后台以服务端 instanceId 为主键保存一个个人账号；
@@ -139,7 +150,7 @@ class SessionCoordinator(
     val partitionStorage: PartitionStorage,
     private val logger: SanitizedLogger = SanitizedLogger(),
     private val onBeforeSwitch: ((PartitionKey) -> Unit)? = null,
-    private val onSessionStopped: ((PartitionKey, String) -> Unit)? = null,
+    private val onSessionStopped: ((PartitionKey, SessionStopReason) -> Unit)? = null,
 ) {
     private val stateLock = Any()
     private val epochCounter = AtomicLong(1L)
@@ -242,7 +253,7 @@ class SessionCoordinator(
                 }
                 if (previousActive != null) {
                     onBeforeSwitch?.invoke(previousActive)
-                    onSessionStopped?.invoke(previousActive, "switch")
+                    onSessionStopped?.invoke(previousActive, SessionStopReason.SWITCH)
                 }
                 val snapshot = synchronized(stateLock) { buildSnapshotLocked() }
                 LoginOutcome.Success(snapshot)
@@ -252,24 +263,54 @@ class SessionCoordinator(
 
     /**
      * 使用已有后台的地址与已确认明文源重新登录原账号或换号登录。
+     * 提供 prober 时先匿名核验 /v1/info 的 instanceId 仍与原后台一致，防止地址复用导致向异实例发送凭据或静默合并数据。
      */
     fun reloginServer(
         instanceId: String,
         username: String,
         password: String,
+        prober: ServerProber? = null,
         deviceName: String = "EasyMusic Android",
     ): LoginOutcome {
         val existing = synchronized(stateLock) { profiles[instanceId] }
             ?: return LoginOutcome.Failure("目标后台不存在")
-        val detected = DetectedServer(
-            address = existing.address,
-            apiVersion = "v1",
-            serverVersion = existing.serverVersion,
-            audio = existing.audio,
-            transcode = existing.transcode,
-            relay = existing.relay,
-            instanceId = existing.instanceId,
-        )
+        if (existing.address.isCleartext && existing.cleartextConfirmedOrigin != existing.address.cleartextOriginKey) {
+            return LoginOutcome.Failure("明文 HTTP 连接尚未针对当前地址确认，已阻止发送凭据")
+        }
+        val detected = if (prober != null) {
+            when (val probeRes = prober.probe(existing.address)) {
+                is ServerProbeResult.Failure -> {
+                    return LoginOutcome.Failure(
+                        detail = "${probeRes.error.title}：${probeRes.error.detail}",
+                        requestId = probeRes.error.requestId,
+                    )
+                }
+                is ServerProbeResult.Compatible -> {
+                    val liveId = probeRes.server.instanceId?.trim().orEmpty()
+                    if (liveId.isEmpty()) {
+                        logger.warn(event = "session.relogin_no_instance_id", partitionTag = existing.partitionKey.shortTag)
+                        return LoginOutcome.Failure("后台未返回实例标识（instanceId），已阻止发送凭据以防数据混淆")
+                    }
+                    if (liveId != existing.instanceId) {
+                        logger.warn(event = "session.relogin_instance_mismatch", partitionTag = existing.partitionKey.shortTag)
+                        return LoginOutcome.Failure(
+                            "该地址当前指向另一台独立服务器实例（${liveId.take(12)}），与已保存实例不符；已阻止发送凭据，请核对地址或独立添加新后台"
+                        )
+                    }
+                    probeRes.server
+                }
+            }
+        } else {
+            DetectedServer(
+                address = existing.address,
+                apiVersion = "v1",
+                serverVersion = existing.serverVersion,
+                audio = existing.audio,
+                transcode = existing.transcode,
+                relay = existing.relay,
+                instanceId = existing.instanceId,
+            )
+        }
         return loginAndSaveServer(
             server = detected,
             cleartextConfirmedOrigin = existing.cleartextConfirmedOrigin,
@@ -281,7 +322,8 @@ class SessionCoordinator(
 
     /**
      * 改址核验：
-     * - 仅允许同实例更新地址，并清除旧凭据置 REAUTH_REQUIRED，引导用户在新地址重登原账号恢复本机数据；
+     * - 仅允许同实例更新地址，并清除旧凭据；若原状态已锁定（SIGNED_OUT/LOCKED）则保持锁定态防无密码绕过，
+     *   否则置 REAUTH_REQUIRED，引导用户在新地址重登原账号恢复本机数据；
      * - 若新地址为明文 HTTP 且源变化，必须先重新确认明文风险；
      * - 不同实例严格拒绝覆盖，保留原后台与全部本机数据。
      */
@@ -296,7 +338,7 @@ class SessionCoordinator(
             return UpdateAddressOutcome.Rejected("新地址未返回实例标识（instanceId），无法核验实例归属")
         }
 
-        val stoppedKey: PartitionKey?
+        var stoppedKey: PartitionKey? = null
         val outcome: UpdateAddressOutcome = synchronized(stateLock) {
             val existing = profiles[instanceId]
                 ?: return@synchronized UpdateAddressOutcome.Rejected("目标后台不存在")
@@ -318,8 +360,9 @@ class SessionCoordinator(
                 return@synchronized UpdateAddressOutcome.CleartextConfirmationRequired(detected.address)
             }
 
-            // 同实例改址：绝不把旧令牌直接发往新地址；清除旧凭据、要求重登原账号恢复本机数据。
+            // 同实例改址：绝不把旧令牌直接发往新地址；若原先已锁定则严禁降级解锁为 REAUTH_REQUIRED。
             credentialStore.clear(existing.partitionKey)
+            val nextHealth = if (existing.health.isLocalDataLocked) existing.health else SessionHealth.REAUTH_REQUIRED
             val updated = existing.copy(
                 address = detected.address,
                 cleartextConfirmedOrigin = if (detected.address.isCleartext) cleartextConfirmedOrigin else null,
@@ -327,91 +370,77 @@ class SessionCoordinator(
                 audio = detected.audio,
                 transcode = detected.transcode,
                 relay = detected.relay,
-                health = SessionHealth.REAUTH_REQUIRED,
+                health = nextHealth,
                 currentSessionId = null,
             )
             profiles[instanceId] = updated
-            val wasActive = activeInstanceId == instanceId
-            if (wasActive) {
+            if (activeInstanceId == instanceId) {
                 epochCounter.incrementAndGet()
+                stoppedKey = existing.partitionKey
             }
             saveProfilesLocked()
             logger.info(event = "server.address_updated", partitionTag = existing.partitionKey.shortTag)
-            return@synchronized UpdateAddressOutcome.UpdatedReauthRequired(buildSnapshotLocked())
+            UpdateAddressOutcome.UpdatedReauthRequired(buildSnapshotLocked())
         }
-        if (outcome is UpdateAddressOutcome.UpdatedReauthRequired) {
-            stoppedKey = synchronized(stateLock) {
-                profiles[instanceId]?.takeIf { activeInstanceId == instanceId }?.partitionKey
-            }
-            if (stoppedKey != null) {
-                onSessionStopped?.invoke(stoppedKey, "address_changed")
-            }
+        val keyToStop = stoppedKey
+        if (keyToStop != null) {
+            onSessionStopped?.invoke(keyToStop, SessionStopReason.ADDRESS_CHANGED)
         }
         return outcome
     }
 
     /**
-     * 退出指定后台：尽最大努力吊销服务端当前会话，随后清除本地加密凭据、锁定本机数据（不删文件），
-     * 仅在重新登录同一账号后恢复。
+     * 退出指定后台：优先原子完成本地清凭据、置 SIGNED_OUT 锁定数据、递增 epoch 与触发停止回调（防止挂起或强杀残留本地凭据），
+     * 随后使用已捕获令牌尽最大努力吊销服务端会话（绝不将任何刷新后的新凭据写回磁盘）。
      */
     fun logoutServer(instanceId: String): LogoutOutcome {
-        val captured = synchronized(stateLock) {
-            val p = profiles[instanceId] ?: return LogoutOutcome(false, buildSnapshotLocked())
-            p to credentialStore.load(p.partitionKey)
+        val captured: Pair<SavedServerProfile, StoredCredentials?> = synchronized(stateLock) {
+            val current = profiles[instanceId] ?: return LogoutOutcome(false, buildSnapshotLocked())
+            val creds = credentialStore.load(current.partitionKey)
+            credentialStore.clear(current.partitionKey)
+            profiles[instanceId] = current.copy(
+                health = SessionHealth.SIGNED_OUT,
+                currentSessionId = null,
+            )
+            if (activeInstanceId == instanceId) {
+                epochCounter.incrementAndGet()
+            }
+            saveProfilesLocked()
+            logger.info(event = "session.logged_out", partitionTag = current.partitionKey.shortTag)
+            current to creds
         }
-        val profile = captured.first
-        val creds = captured.second
+        val (profile, creds) = captured
+        onSessionStopped?.invoke(profile.partitionKey, SessionStopReason.LOGOUT)
+
         var remoteRevoked = false
         var note: String? = null
-
         if (creds != null && profile.health == SessionHealth.ACTIVE) {
             when (val res = apiClient.logout(profile.address, profile.cleartextConfirmedOrigin, creds.accessToken)) {
                 is ApiCallResult.Success -> remoteRevoked = true
                 is ApiCallResult.Failure -> {
                     val err = res.error
                     if (err is ApiError.Unauthorized && !isTerminalRevocation(err.code)) {
-                        when (val refreshed = refreshSingleFlight(profile, creds.accessToken)) {
-                            is RefreshOutcome.Rotated -> {
-                                val retry = apiClient.logout(
-                                    profile.address,
-                                    profile.cleartextConfirmedOrigin,
-                                    refreshed.accessToken,
-                                )
-                                if (retry is ApiCallResult.Success) {
+                        // 仅用已捕获 refreshToken 在内存中单次换票以完成远端吊销，绝不落盘。
+                        when (val ref = apiClient.refresh(profile.address, profile.cleartextConfirmedOrigin, creds.refreshToken)) {
+                            is ApiCallResult.Success -> {
+                                val nextAccess = ref.value.accessToken
+                                if (!nextAccess.isNullOrBlank() &&
+                                    apiClient.logout(profile.address, profile.cleartextConfirmedOrigin, nextAccess) is ApiCallResult.Success
+                                ) {
                                     remoteRevoked = true
                                 } else {
                                     note = "本地已安全退出并锁定数据，远端会话撤销未确认"
                                 }
                             }
-                            else -> note = "本地已安全退出并锁定数据，远端会话已失效或暂不可达"
+                            is ApiCallResult.Failure -> {
+                                note = "本地已安全退出并锁定数据，远端会话已失效或暂不可达"
+                            }
                         }
                     } else {
                         note = "本地已安全退出并锁定数据，远端不可达时将在下次登录时失效"
                     }
                 }
             }
-        }
-
-        val stoppedPartition = synchronized(stateLock) {
-            val current = profiles[instanceId]
-            if (current != null && current.account.userId == profile.account.userId) {
-                credentialStore.clear(current.partitionKey)
-                profiles[instanceId] = current.copy(
-                    health = SessionHealth.SIGNED_OUT,
-                    currentSessionId = null,
-                )
-                if (activeInstanceId == instanceId) {
-                    epochCounter.incrementAndGet()
-                }
-                saveProfilesLocked()
-                logger.info(event = "session.logged_out", partitionTag = current.partitionKey.shortTag)
-                current.partitionKey
-            } else {
-                null
-            }
-        }
-        if (stoppedPartition != null) {
-            onSessionStopped?.invoke(stoppedPartition, "logout")
         }
         return LogoutOutcome(
             remoteRevoked = remoteRevoked,
@@ -438,9 +467,17 @@ class SessionCoordinator(
         }
         if (previousPartition != null) {
             onBeforeSwitch?.invoke(previousPartition)
-            onSessionStopped?.invoke(previousPartition, "switch")
+            onSessionStopped?.invoke(previousPartition, SessionStopReason.SWITCH)
         }
         return synchronized(stateLock) { buildSnapshotLocked() }
+    }
+
+    /**
+     * 返回指定后台当前设备的非敏感会话标识（兼容 P2-03 升级档案回退读取加密凭据元数据）。
+     */
+    fun currentSessionIdFor(profile: SavedServerProfile): String? {
+        val fromProfile = synchronized(stateLock) { profiles[profile.instanceId]?.currentSessionId }
+        return fromProfile ?: credentialStore.load(profile.partitionKey)?.sessionId
     }
 
     /**
@@ -507,7 +544,7 @@ class SessionCoordinator(
                         }
                     }
                     if (locked) {
-                        onSessionStopped?.invoke(partition, "revoked")
+                        onSessionStopped?.invoke(partition, SessionStopReason.REVOKED)
                     }
                     ScopedCallResult.Success(
                         RevokeSessionOutcome(
@@ -540,12 +577,12 @@ class SessionCoordinator(
         currentPassword: String,
         newPassword: String,
     ): ScopedCallResult<ActiveSessionSnapshot> {
-        if (currentPassword.isEmpty() || newPassword.length < 10) {
+        if (currentPassword.isEmpty() || newPassword.codePointCount(0, newPassword.length) < MIN_PASSWORD_CODE_POINTS) {
             return ScopedCallResult.Failure(
                 ApiError.HttpFailure(
                     status = 400,
                     code = "validation_error",
-                    detail = "请输入当前密码，且新密码长度不少于 10 位",
+                    detail = "请输入当前密码，且新密码长度不少于 $MIN_PASSWORD_CODE_POINTS 位",
                 )
             )
         }
@@ -626,10 +663,14 @@ class SessionCoordinator(
         val partition = PartitionKey(instanceId = instanceId, userId = userId)
         val wasActive: Boolean
         val removed: Boolean
+        var capturedForLogout: Pair<SavedServerProfile, StoredCredentials>? = null
         synchronized(stateLock) {
             val current = profiles[instanceId]
             val matchesCurrentAccount = current != null && current.account.userId == userId
             wasActive = activeInstanceId == instanceId && matchesCurrentAccount
+            if (current != null && current.account.userId == userId && current.health == SessionHealth.ACTIVE) {
+                credentialStore.load(partition)?.let { capturedForLogout = current to it }
+            }
             if (wasActive) {
                 epochCounter.incrementAndGet()
             }
@@ -645,7 +686,14 @@ class SessionCoordinator(
             logger.info(event = "partition.account_data_removed", partitionTag = partition.shortTag)
         }
         if (wasActive) {
-            onSessionStopped?.invoke(partition, "account_removed")
+            onSessionStopped?.invoke(partition, SessionStopReason.ACCOUNT_REMOVED)
+        }
+        capturedForLogout?.let { (prof, creds) ->
+            try {
+                apiClient.logout(prof.address, prof.cleartextConfirmedOrigin, creds.accessToken)
+            } catch (_: Exception) {
+                // 远端吊销失败不阻塞本地数据清理
+            }
         }
         return RemoveAccountDataOutcome(removed = removed, snapshot = currentSnapshot())
     }
@@ -688,7 +736,7 @@ class SessionCoordinator(
             remoteLogoutAttempted = false,
             snapshot = currentSnapshot(),
         )
-        onSessionStopped?.invoke(removedProfile.partitionKey, "server_deleted")
+        onSessionStopped?.invoke(removedProfile.partitionKey, SessionStopReason.SERVER_DELETED)
 
         var remoteLogoutAttempted = false
         if (removedCreds != null && removedProfile.health == SessionHealth.ACTIVE) {
@@ -789,22 +837,28 @@ class SessionCoordinator(
             return ScopedCallResult.StaleDiscarded
         }
 
-        val currentProfile = synchronized(stateLock) { profiles[profile.instanceId] } ?: return ScopedCallResult.StaleDiscarded
-        if (!currentProfile.health.allowsProtectedNetwork) {
-            return ScopedCallResult.Failure(
-                error = ApiError.Unauthorized("reauth_required", "会话已失效或已退出，请重新登录当前后台"),
-                reauthRequired = true,
-            )
+        val (currentProfile, creds) = synchronized(stateLock) {
+            if (!isCurrentLocked(epoch, partition)) {
+                return ScopedCallResult.StaleDiscarded
+            }
+            val prof = profiles[profile.instanceId] ?: return ScopedCallResult.StaleDiscarded
+            if (!prof.health.allowsProtectedNetwork) {
+                return ScopedCallResult.Failure(
+                    error = ApiError.Unauthorized("reauth_required", "会话已失效或已退出，请重新登录当前后台"),
+                    reauthRequired = true,
+                )
+            }
+            val loadedCreds = credentialStore.load(partition)
+            if (loadedCreds == null) {
+                markHealthForPartitionLocked(partition, SessionHealth.REAUTH_REQUIRED, prof.currentSessionId)
+                return ScopedCallResult.Failure(
+                    error = ApiError.Unauthorized("credentials_missing", "本地凭据已失效或不可用，请重新登录"),
+                    reauthRequired = true,
+                )
+            }
+            prof to loadedCreds
         }
-
-        val creds = credentialStore.load(partition)
-        if (creds == null) {
-            markHealthForPartition(partition, SessionHealth.REAUTH_REQUIRED)
-            return ScopedCallResult.Failure(
-                error = ApiError.Unauthorized("credentials_missing", "本地凭据已失效或不可用，请重新登录"),
-                reauthRequired = true,
-            )
-        }
+        val expectedSessionId = creds.sessionId
 
         val firstAttempt = call(creds.accessToken)
         if (!isCurrent(epoch, partition)) {
@@ -820,16 +874,16 @@ class SessionCoordinator(
                     return ScopedCallResult.Failure(err)
                 }
                 // 修改密码时提交错误当前密码返回 401 invalid_credentials，绝不应误判为当前会话失效。
-                if (err.code == "invalid_credentials") {
+                if (err.code == CODE_INVALID_CREDENTIALS) {
                     return ScopedCallResult.Failure(err, reauthRequired = false)
                 }
                 if (isTerminalRevocation(err.code)) {
-                    invalidatePartitionCredentials(partition, err.code)
+                    invalidatePartitionCredentials(partition, err.code, expectedSessionId)
                     return ScopedCallResult.Failure(err, reauthRequired = true)
                 }
 
                 // 同会话并发续期合并（single-flight）
-                val refreshed = refreshSingleFlight(currentProfile, creds.accessToken)
+                val refreshed = refreshSingleFlight(currentProfile, creds.accessToken, expectedSessionId)
                 return when (refreshed) {
                     is RefreshOutcome.Rotated -> {
                         if (!isCurrent(epoch, partition)) {
@@ -846,10 +900,10 @@ class SessionCoordinator(
                             is ApiCallResult.Failure -> {
                                 val retryErr = retry.error
                                 if (retryErr is ApiError.Unauthorized) {
-                                    if (retryErr.code == "invalid_credentials") {
+                                    if (retryErr.code == CODE_INVALID_CREDENTIALS) {
                                         ScopedCallResult.Failure(retryErr, reauthRequired = false)
                                     } else {
-                                        invalidatePartitionCredentials(partition, retryErr.code)
+                                        invalidatePartitionCredentials(partition, retryErr.code, refreshed.sessionId)
                                         ScopedCallResult.Failure(retryErr, reauthRequired = true)
                                     }
                                 } else {
@@ -880,7 +934,7 @@ class SessionCoordinator(
     }
 
     private sealed interface RefreshOutcome {
-        data class Rotated(val accessToken: String) : RefreshOutcome
+        data class Rotated(val accessToken: String, val sessionId: String) : RefreshOutcome
         data class ReauthRequired(val error: ApiError) : RefreshOutcome
         data class TransientFailure(val error: ApiError) : RefreshOutcome
     }
@@ -888,6 +942,7 @@ class SessionCoordinator(
     private fun refreshSingleFlight(
         profile: SavedServerProfile,
         failedAccessToken: String,
+        expectedSessionId: String,
     ): RefreshOutcome {
         val partition = profile.partitionKey
         var owner = false
@@ -895,8 +950,8 @@ class SessionCoordinator(
 
         synchronized(refreshLock) {
             val latest = credentialStore.load(partition)
-            if (latest != null && latest.accessToken != failedAccessToken) {
-                return RefreshOutcome.Rotated(latest.accessToken)
+            if (latest != null && latest.accessToken != failedAccessToken && latest.sessionId == expectedSessionId) {
+                return RefreshOutcome.Rotated(latest.accessToken, latest.sessionId)
             }
             val existing = inFlightRefreshes[partition]
             if (existing != null) {
@@ -919,36 +974,51 @@ class SessionCoordinator(
 
         var outcome: RefreshOutcome = RefreshOutcome.TransientFailure(ApiError.Unreachable("续期未完成，请重试"))
         try {
-            val latest = credentialStore.load(partition)
+            val latest = synchronized(stateLock) {
+                val cur = profiles[partition.instanceId]
+                if (cur == null ||
+                    cur.account.userId != partition.userId ||
+                    cur.health != SessionHealth.ACTIVE ||
+                    cur.address != profile.address ||
+                    (cur.currentSessionId != null && cur.currentSessionId != expectedSessionId)
+                ) {
+                    return@synchronized null
+                }
+                credentialStore.load(partition)
+            }
             outcome = if (latest == null) {
-                markHealthForPartition(partition, SessionHealth.REAUTH_REQUIRED)
+                markHealthForPartition(partition, SessionHealth.REAUTH_REQUIRED, expectedSessionId)
                 RefreshOutcome.ReauthRequired(
-                    ApiError.Unauthorized("credentials_missing", "续期凭据不存在，请重新登录")
+                    ApiError.Unauthorized("credentials_missing", "续期凭据不存在或会话已变更，请重新登录")
                 )
-            } else if (latest.accessToken != failedAccessToken) {
-                RefreshOutcome.Rotated(latest.accessToken)
+            } else if (latest.accessToken != failedAccessToken && latest.sessionId == expectedSessionId) {
+                RefreshOutcome.Rotated(latest.accessToken, latest.sessionId)
             } else {
                 when (val res = apiClient.refresh(profile.address, profile.cleartextConfirmedOrigin, latest.refreshToken)) {
                     is ApiCallResult.Success -> {
                         val nextAccess = res.value.accessToken
                         val nextRefresh = res.value.refreshToken
                         if (nextAccess.isNullOrBlank() || nextRefresh.isNullOrBlank()) {
-                            invalidatePartitionCredentials(partition, "refresh_invalid_payload")
+                            invalidatePartitionCredentials(partition, "refresh_invalid_payload", expectedSessionId)
                             RefreshOutcome.ReauthRequired(
                                 ApiError.Unauthorized("refresh_invalid_payload", "后台续期未返回有效令牌，请重新登录", res.requestId)
                             )
                         } else {
-                            // 仅在原账号仍为该后台当前账号时原子落盘轮换凭据，防止同后台换号后旧凭据写回磁盘
-                            val stillSameAccount = synchronized(stateLock) {
+                            // 仅在原账号、同地址、同会话且仍为 ACTIVE 时原子落盘轮换凭据，严禁覆盖并发退出/锁定/改址/换号！
+                            val stillSameSession = synchronized(stateLock) {
                                 val current = profiles[partition.instanceId]
-                                if (current != null && current.account.userId == partition.userId) {
+                                if (current != null &&
+                                    current.account.userId == partition.userId &&
+                                    current.health == SessionHealth.ACTIVE &&
+                                    current.address == profile.address &&
+                                    (current.currentSessionId == null || current.currentSessionId == expectedSessionId)
+                                ) {
                                     credentialStore.save(
                                         partition = partition,
                                         credentials = res.value.toStoredCredentials(nextAccess, nextRefresh),
                                     )
-                                    if (current.health != SessionHealth.ACTIVE || current.currentSessionId != res.value.session.id) {
+                                    if (current.currentSessionId != res.value.session.id) {
                                         profiles[partition.instanceId] = current.copy(
-                                            health = SessionHealth.ACTIVE,
                                             currentSessionId = res.value.session.id,
                                         )
                                         saveProfilesLocked()
@@ -958,13 +1028,13 @@ class SessionCoordinator(
                                     false
                                 }
                             }
-                            if (stillSameAccount) {
+                            if (stillSameSession) {
                                 logger.info(event = "session.refresh_rotated", partitionTag = partition.shortTag)
-                                RefreshOutcome.Rotated(nextAccess)
+                                RefreshOutcome.Rotated(nextAccess, res.value.session.id)
                             } else {
-                                logger.info(event = "session.refresh_discarded_account_changed", partitionTag = partition.shortTag)
+                                logger.info(event = "session.refresh_discarded_state_changed", partitionTag = partition.shortTag)
                                 RefreshOutcome.ReauthRequired(
-                                    ApiError.Unauthorized("account_changed", "当前后台已切换账号，旧续期已丢弃")
+                                    ApiError.Unauthorized("session_state_changed", "当前会话状态已变更，迟到续期已丢弃")
                                 )
                             }
                         }
@@ -972,7 +1042,7 @@ class SessionCoordinator(
                     is ApiCallResult.Failure -> {
                         val err = res.error
                         if (err is ApiError.Unauthorized) {
-                            invalidatePartitionCredentials(partition, err.code)
+                            invalidatePartitionCredentials(partition, err.code, expectedSessionId)
                             logger.warn(
                                 event = "session.refresh_unauthorized",
                                 partitionTag = partition.shortTag,
@@ -1003,47 +1073,76 @@ class SessionCoordinator(
         return outcome
     }
 
-    private fun invalidatePartitionCredentials(partition: PartitionKey, errorCode: String?) {
+    private fun invalidatePartitionCredentials(
+        partition: PartitionKey,
+        errorCode: String?,
+        expectedSessionId: String? = null,
+    ) {
         val terminal = isTerminalRevocation(errorCode)
         val nextHealth = if (terminal) SessionHealth.LOCKED else SessionHealth.REAUTH_REQUIRED
         val shouldNotifyStopped = synchronized(stateLock) {
-            credentialStore.clear(partition)
-            val current = profiles[partition.instanceId]
-            if (current != null && current.account.userId == partition.userId) {
-                val changed = current.health != nextHealth || current.currentSessionId != null
-                if (changed) {
-                    profiles[partition.instanceId] = current.copy(
-                        health = nextHealth,
-                        currentSessionId = null,
-                    )
-                    if (terminal && activeInstanceId == partition.instanceId) {
-                        epochCounter.incrementAndGet()
-                    }
-                    saveProfilesLocked()
-                }
-                terminal
-            } else {
-                false
+            val current = profiles[partition.instanceId] ?: return@synchronized false
+            if (current.account.userId != partition.userId) return@synchronized false
+            // 若用户已重登出新会话 S2，迟到的旧会话 S1 失效通知严禁清除或锁定 S2。
+            if (expectedSessionId != null && current.currentSessionId != null && current.currentSessionId != expectedSessionId) {
+                return@synchronized false
             }
+            // 严禁把已锁定的 SIGNED_OUT/LOCKED 降级回离线可读的 REAUTH_REQUIRED。
+            if (!terminal && current.health.isLocalDataLocked) {
+                return@synchronized false
+            }
+            credentialStore.clear(partition)
+            val changed = current.health != nextHealth || current.currentSessionId != null
+            if (changed) {
+                profiles[partition.instanceId] = current.copy(
+                    health = nextHealth,
+                    currentSessionId = null,
+                )
+                if (terminal && activeInstanceId == partition.instanceId) {
+                    epochCounter.incrementAndGet()
+                }
+                saveProfilesLocked()
+            }
+            terminal
         }
         if (shouldNotifyStopped) {
-            onSessionStopped?.invoke(partition, "revoked")
+            onSessionStopped?.invoke(partition, SessionStopReason.REVOKED)
         }
     }
 
     private fun isTerminalRevocation(code: String?): Boolean =
-        code == "account_disabled" || code == "session_revoked" || code == "member_disabled"
+        code == CODE_ACCOUNT_DISABLED || code == CODE_SESSION_REVOKED || code == CODE_MEMBER_DISABLED
 
-    private fun markHealthForPartition(partition: PartitionKey, health: SessionHealth) {
+    private fun markHealthForPartition(
+        partition: PartitionKey,
+        health: SessionHealth,
+        expectedSessionId: String? = null,
+    ) {
         synchronized(stateLock) {
-            val current = profiles[partition.instanceId] ?: return
-            if (current.account.userId == partition.userId && (current.health != health || current.currentSessionId != null)) {
-                profiles[partition.instanceId] = current.copy(
-                    health = health,
-                    currentSessionId = if (health == SessionHealth.ACTIVE) current.currentSessionId else null,
-                )
-                saveProfilesLocked()
-            }
+            markHealthForPartitionLocked(partition, health, expectedSessionId)
+        }
+    }
+
+    private fun markHealthForPartitionLocked(
+        partition: PartitionKey,
+        health: SessionHealth,
+        expectedSessionId: String? = null,
+    ) {
+        val current = profiles[partition.instanceId] ?: return
+        if (current.account.userId != partition.userId) return
+        if (expectedSessionId != null && current.currentSessionId != null && current.currentSessionId != expectedSessionId) {
+            return
+        }
+        // 严禁从已锁定态降级为离线可读的 REAUTH_REQUIRED。
+        if (health == SessionHealth.REAUTH_REQUIRED && current.health.isLocalDataLocked) {
+            return
+        }
+        if (current.health != health || (health != SessionHealth.ACTIVE && current.currentSessionId != null)) {
+            profiles[partition.instanceId] = current.copy(
+                health = health,
+                currentSessionId = if (health == SessionHealth.ACTIVE) current.currentSessionId else null,
+            )
+            saveProfilesLocked()
         }
     }
 
@@ -1165,4 +1264,12 @@ class SessionCoordinator(
         refreshExpiresAt = session.refreshExpiresAt,
         absoluteExpiresAt = session.absoluteExpiresAt,
     )
+
+    companion object {
+        const val MIN_PASSWORD_CODE_POINTS = 10
+        private const val CODE_INVALID_CREDENTIALS = "invalid_credentials"
+        private const val CODE_ACCOUNT_DISABLED = "account_disabled"
+        private const val CODE_SESSION_REVOKED = "session_revoked"
+        private const val CODE_MEMBER_DISABLED = "member_disabled"
+    }
 }

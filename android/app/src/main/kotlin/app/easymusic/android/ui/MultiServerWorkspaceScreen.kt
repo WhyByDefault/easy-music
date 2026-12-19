@@ -60,6 +60,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+private enum class ReloginMode {
+    RELOGIN,
+    SWITCH,
+}
+
+private data class PendingAccountRemoval(
+    val profile: SavedServerProfile,
+    val summary: PartitionUsageSummary,
+)
+
+private data class PendingServerDeletion(
+    val profile: SavedServerProfile,
+    val summary: ServerStorageSummary,
+)
+
 /**
  * 多后台主工作区与后台/会话管理：
  * - 顶部账号卡遵循 M0-H 基线：集中展示账号与服务器地址，右侧登录后为描边「退出登录」、未登录/锁定为强调「登录服务器」；
@@ -89,13 +104,13 @@ fun MultiServerWorkspaceScreen(
     // 各类管理弹窗状态
     var showLogoutDialog by remember { mutableStateOf(false) }
     var isLoggingOut by remember { mutableStateOf(false) }
-    var reloginMode by remember { mutableStateOf<String?>(null) } // "relogin" | "switch"
+    var reloginMode by remember { mutableStateOf<ReloginMode?>(null) }
     var showUpdateAddressDialog by remember { mutableStateOf(false) }
     var showSessionsDialog by remember { mutableStateOf(false) }
     var showChangePasswordDialog by remember { mutableStateOf(false) }
-    var pendingRemoveSummary by remember { mutableStateOf<PartitionUsageSummary?>(null) }
+    var pendingAccountRemoval by remember { mutableStateOf<PendingAccountRemoval?>(null) }
     var isRemovingAccount by remember { mutableStateOf(false) }
-    var pendingDeleteServerSummary by remember { mutableStateOf<ServerStorageSummary?>(null) }
+    var pendingServerDeletion by remember { mutableStateOf<PendingServerDeletion?>(null) }
     var isDeletingServer by remember { mutableStateOf(false) }
 
     fun triggerLoadTracks(targetEpoch: Long, targetProfile: SavedServerProfile) {
@@ -199,7 +214,7 @@ fun MultiServerWorkspaceScreen(
             CurrentAccountCard(
                 active = active,
                 onLogoutClick = { showLogoutDialog = true },
-                onSignInClick = { reloginMode = "relogin" },
+                onSignInClick = { reloginMode = ReloginMode.RELOGIN },
             )
 
             val notice = feedbackMessage
@@ -285,6 +300,8 @@ fun MultiServerWorkspaceScreen(
                             onClick = {
                                 activeJob?.cancel()
                                 feedbackMessage = null
+                                pendingAccountRemoval = null
+                                pendingServerDeletion = null
                                 val next = coordinator.switchServer(server.instanceId)
                                 onSnapshotChange(next)
                             },
@@ -303,23 +320,31 @@ fun MultiServerWorkspaceScreen(
             ServerManagementPanel(
                 active = active,
                 onUpdateAddress = { showUpdateAddressDialog = true },
-                onSwitchAccount = { reloginMode = "switch" },
+                onSwitchAccount = { reloginMode = ReloginMode.SWITCH },
                 onManageSessions = { showSessionsDialog = true },
                 onChangePassword = { showChangePasswordDialog = true },
                 onRemoveAccountData = {
+                    val targetProfile = active
+                    val targetEpoch = snapshot.epoch
                     scope.launch {
                         val summary = withContext(Dispatchers.IO) {
-                            coordinator.inspectAccountStorage(active.instanceId, active.account.userId)
+                            coordinator.inspectAccountStorage(targetProfile.instanceId, targetProfile.account.userId)
                         }
-                        pendingRemoveSummary = summary
+                        if (coordinator.isCurrent(targetEpoch, targetProfile.partitionKey)) {
+                            pendingAccountRemoval = PendingAccountRemoval(targetProfile, summary)
+                        }
                     }
                 },
                 onDeleteServer = {
+                    val targetProfile = active
+                    val targetEpoch = snapshot.epoch
                     scope.launch {
                         val summary = withContext(Dispatchers.IO) {
-                            coordinator.inspectServerStorage(active.instanceId)
+                            coordinator.inspectServerStorage(targetProfile.instanceId)
                         }
-                        pendingDeleteServerSummary = summary
+                        if (coordinator.isCurrent(targetEpoch, targetProfile.partitionKey)) {
+                            pendingServerDeletion = PendingServerDeletion(targetProfile, summary)
+                        }
                     }
                 },
             )
@@ -353,7 +378,7 @@ fun MultiServerWorkspaceScreen(
                         Spacer(Modifier.height(12.dp))
                         EasyMusicPrimaryButton(
                             text = "登录服务器",
-                            onClick = { reloginMode = "relogin" },
+                            onClick = { reloginMode = ReloginMode.RELOGIN },
                         )
                     }
                 }
@@ -382,7 +407,7 @@ fun MultiServerWorkspaceScreen(
                         Spacer(Modifier.height(12.dp))
                         EasyMusicPrimaryButton(
                             text = "登录服务器",
-                            onClick = { reloginMode = "relogin" },
+                            onClick = { reloginMode = ReloginMode.RELOGIN },
                         )
                     }
                 }
@@ -633,9 +658,10 @@ fun MultiServerWorkspaceScreen(
     // 重新登录 / 换号登录弹窗
     val mode = reloginMode
     if (mode != null) {
-        val isSwitch = mode == "switch"
+        val isSwitch = mode == ReloginMode.SWITCH
         ReloginOrSwitchAccountDialog(
             profile = active,
+            prober = prober,
             coordinator = coordinator,
             prefillUsername = if (isSwitch) "" else active.account.username,
             title = if (isSwitch) "换号登录" else "登录服务器",
@@ -664,7 +690,7 @@ fun MultiServerWorkspaceScreen(
                 showUpdateAddressDialog = false
                 feedbackMessage = "实例一致，后台地址已更新；请重新登录原账号以恢复同步与本机数据"
                 onSnapshotChange(nextSnapshot)
-                reloginMode = "relogin"
+                reloginMode = ReloginMode.RELOGIN
             },
             onAddDifferentServer = { newUrl ->
                 showUpdateAddressDialog = false
@@ -694,7 +720,7 @@ fun MultiServerWorkspaceScreen(
             profile = active,
             coordinator = coordinator,
             onDismiss = { showChangePasswordDialog = false },
-            onPasswordChanged = { nextSnapshot, notice ->
+            onSessionUpdated = { nextSnapshot, notice ->
                 showChangePasswordDialog = false
                 feedbackMessage = notice
                 onSnapshotChange(nextSnapshot)
@@ -702,50 +728,60 @@ fun MultiServerWorkspaceScreen(
         )
     }
 
-    // 二次确认：移除当前账号本机数据
-    val removeSummary = pendingRemoveSummary
-    if (removeSummary != null) {
+    // 二次确认：移除当前账号本机数据（强绑定统计目标档案，避免切后台误删）
+    val removal = pendingAccountRemoval
+    if (removal != null) {
         RemoveAccountDataDialog(
-            profile = active,
-            summary = removeSummary,
+            profile = removal.profile,
+            summary = removal.summary,
             isBusy = isRemovingAccount,
-            onDismiss = { pendingRemoveSummary = null },
+            onDismiss = { pendingAccountRemoval = null },
             onConfirm = {
                 if (isRemovingAccount) return@RemoveAccountDataDialog
                 isRemovingAccount = true
                 activeJob?.cancel()
+                val target = removal.profile
                 scope.launch {
                     val outcome = withContext(Dispatchers.IO) {
-                        coordinator.removeAccountData(active.instanceId, active.account.userId)
+                        coordinator.removeAccountData(target.instanceId, target.account.userId)
                     }
                     isRemovingAccount = false
-                    pendingRemoveSummary = null
-                    feedbackMessage = "已清除 @${active.account.username} 的本机数据与凭据，服务端及其他账号不受影响"
+                    pendingAccountRemoval = null
+                    feedbackMessage = if (outcome.removed) {
+                        "已清除 @${target.account.username} 的本机数据与凭据，服务端及其他账号不受影响"
+                    } else {
+                        "凭据已清除，但部分本地文件删除未完全成功，请稍后重试"
+                    }
                     onSnapshotChange(outcome.snapshot)
                 }
             },
         )
     }
 
-    // 二次确认：删除当前后台
-    val deleteSummary = pendingDeleteServerSummary
-    if (deleteSummary != null) {
+    // 二次确认：删除当前后台（强绑定统计目标档案，避免切后台误删）
+    val deletion = pendingServerDeletion
+    if (deletion != null) {
         DeleteServerDialog(
-            profile = active,
-            summary = deleteSummary,
+            profile = deletion.profile,
+            summary = deletion.summary,
             isBusy = isDeletingServer,
-            onDismiss = { pendingDeleteServerSummary = null },
+            onDismiss = { pendingServerDeletion = null },
             onConfirm = {
                 if (isDeletingServer) return@DeleteServerDialog
                 isDeletingServer = true
                 activeJob?.cancel()
+                val target = deletion.profile
                 scope.launch {
                     val outcome = withContext(Dispatchers.IO) {
-                        coordinator.deleteServer(active.instanceId)
+                        coordinator.deleteServer(target.instanceId)
                     }
                     isDeletingServer = false
-                    pendingDeleteServerSummary = null
-                    feedbackMessage = "已从本设备删除该后台及其本机数据，服务器资产保持原状"
+                    pendingServerDeletion = null
+                    feedbackMessage = if (outcome.deleted) {
+                        "已从本设备删除该后台及其本机数据，服务器资产保持原状"
+                    } else {
+                        "后台记录已移除，但部分本地数据目录清理未完全成功"
+                    }
                     onSnapshotChange(outcome.snapshot)
                 }
             },

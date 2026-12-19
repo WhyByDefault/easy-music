@@ -41,7 +41,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.easymusic.android.partition.PartitionUsageSummary
 import app.easymusic.android.partition.ServerStorageSummary
-import app.easymusic.android.partition.formatStorageBytes
 import app.easymusic.android.server.ServerAddress
 import app.easymusic.android.server.ServerAddressResult
 import app.easymusic.android.server.ServerProbeResult
@@ -98,6 +97,7 @@ fun LogoutConfirmDialog(
 @Composable
 fun ReloginOrSwitchAccountDialog(
     profile: SavedServerProfile,
+    prober: ServerProber,
     coordinator: SessionCoordinator,
     prefillUsername: String,
     title: String,
@@ -131,6 +131,7 @@ fun ReloginOrSwitchAccountDialog(
                     instanceId = profile.instanceId,
                     username = u,
                     password = p,
+                    prober = prober,
                 )
             }
             isSubmitting = false
@@ -183,6 +184,7 @@ fun ReloginOrSwitchAccountDialog(
                     },
                     label = "账号",
                     enabled = !isSubmitting,
+                    isError = errorDetail != null,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 )
                 Spacer(Modifier.height(10.dp))
@@ -194,6 +196,7 @@ fun ReloginOrSwitchAccountDialog(
                     },
                     label = "密码",
                     enabled = !isSubmitting,
+                    isError = errorDetail != null,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
@@ -438,6 +441,9 @@ fun DeviceSessionsDialog(
 ) {
     var sessions by remember { mutableStateOf<List<SessionMeta>>(emptyList()) }
     var nextCursor by remember { mutableStateOf<String?>(null) }
+    var currentDeviceSessionId by remember(profile.instanceId, profile.currentSessionId) {
+        mutableStateOf(profile.currentSessionId)
+    }
     var isLoading by remember { mutableStateOf(true) }
     var revokingId by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -448,6 +454,11 @@ fun DeviceSessionsDialog(
         isLoading = true
         errorMessage = null
         scope.launch {
+            if (currentDeviceSessionId == null) {
+                currentDeviceSessionId = withContext(Dispatchers.IO) {
+                    coordinator.currentSessionIdFor(profile)
+                }
+            }
             val result = withContext(Dispatchers.IO) {
                 coordinator.listActiveSessions(epoch, profile, limit = 20, cursor = cursor)
             }
@@ -465,6 +476,7 @@ fun DeviceSessionsDialog(
                     errorMessage = result.error.detail
                     if (result.reauthRequired) {
                         onSessionChanged(coordinator.currentSnapshot(), result.error.detail)
+                        onDismiss()
                     }
                 }
                 is ScopedCallResult.StaleDiscarded -> onDismiss()
@@ -503,94 +515,107 @@ fun DeviceSessionsDialog(
                     )
                     Spacer(Modifier.height(8.dp))
                 }
-                if (isLoading && sessions.isEmpty()) {
-                    Text("正在加载设备会话…", fontSize = 13.sp)
-                } else if (sessions.isEmpty()) {
-                    Text("暂无活跃设备会话", fontSize = 13.sp)
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (sess in sessions) {
-                            val isCurrent = sess.id == profile.currentSessionId
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
+                when {
+                    isLoading && sessions.isEmpty() -> {
+                        Text("正在加载设备会话…", fontSize = 13.sp)
+                    }
+                    errorMessage != null && sessions.isEmpty() -> {
+                        OutlinedButton(
+                            onClick = { loadPage(null) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("重试加载")
+                        }
+                    }
+                    sessions.isEmpty() -> {
+                        Text("暂无活跃设备会话", fontSize = 13.sp)
+                    }
+                    else -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (sess in sessions) {
+                                val isCurrent = sess.id == currentDeviceSessionId
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = buildString {
-                                                append(sess.deviceName?.ifBlank { "未命名设备" } ?: "未命名设备")
-                                                if (isCurrent) append("（当前设备）")
-                                            },
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                        Text(
-                                            text = "${sess.transport} · ${sess.id.take(10)}",
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    Spacer(Modifier.width(8.dp))
-                                    OutlinedButton(
-                                        onClick = {
-                                            if (revokingId != null) return@OutlinedButton
-                                            revokingId = sess.id
-                                            errorMessage = null
-                                            statusMessage = null
-                                            scope.launch {
-                                                val res = withContext(Dispatchers.IO) {
-                                                    coordinator.revokeSession(epoch, profile, sess.id)
-                                                }
-                                                revokingId = null
-                                                when (res) {
-                                                    is ScopedCallResult.Success -> {
-                                                        if (res.value.revokedCurrentSession) {
-                                                            onSessionChanged(
-                                                                res.value.snapshot,
-                                                                "当前设备会话已撤销，本机数据已锁定",
-                                                            )
-                                                            onDismiss()
-                                                        } else {
-                                                            sessions = sessions.filterNot { it.id == sess.id }
-                                                            statusMessage = "已撤销设备会话（${sess.id.take(10)}），当前设备保持在线"
-                                                        }
-                                                    }
-                                                    is ScopedCallResult.Failure -> {
-                                                        errorMessage = res.error.detail
-                                                        if (res.reauthRequired) {
-                                                            onSessionChanged(coordinator.currentSnapshot(), res.error.detail)
-                                                        }
-                                                    }
-                                                    is ScopedCallResult.StaleDiscarded -> onDismiss()
-                                                }
-                                            }
-                                        },
-                                        enabled = revokingId == null,
-                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(if (revokingId == sess.id) "撤销中…" else "撤销")
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = buildString {
+                                                    append(sess.deviceName?.ifBlank { "未命名设备" } ?: "未命名设备")
+                                                    if (isCurrent) append("（当前设备）")
+                                                },
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            )
+                                            Text(
+                                                text = "${sess.transport} · ${sess.id.take(10)}",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (revokingId != null) return@OutlinedButton
+                                                revokingId = sess.id
+                                                errorMessage = null
+                                                statusMessage = null
+                                                scope.launch {
+                                                    val res = withContext(Dispatchers.IO) {
+                                                        coordinator.revokeSession(epoch, profile, sess.id)
+                                                    }
+                                                    revokingId = null
+                                                    when (res) {
+                                                        is ScopedCallResult.Success -> {
+                                                            if (res.value.revokedCurrentSession) {
+                                                                onSessionChanged(
+                                                                    res.value.snapshot,
+                                                                    "当前设备会话已撤销，本机数据已锁定",
+                                                                )
+                                                                onDismiss()
+                                                            } else {
+                                                                sessions = sessions.filterNot { it.id == sess.id }
+                                                                statusMessage = "已撤销设备会话（${sess.id.take(10)}），当前设备保持在线"
+                                                            }
+                                                        }
+                                                        is ScopedCallResult.Failure -> {
+                                                            errorMessage = res.error.detail
+                                                            if (res.reauthRequired) {
+                                                                onSessionChanged(coordinator.currentSnapshot(), res.error.detail)
+                                                                onDismiss()
+                                                            }
+                                                        }
+                                                        is ScopedCallResult.StaleDiscarded -> onDismiss()
+                                                    }
+                                                }
+                                            },
+                                            enabled = revokingId == null,
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) {
+                                            Text(if (revokingId == sess.id) "撤销中…" else "撤销")
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    val cursor = nextCursor
-                    if (cursor != null) {
-                        Spacer(Modifier.height(8.dp))
-                        TextButton(
-                            onClick = { loadPage(cursor) },
-                            enabled = !isLoading,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) {
-                            Text(if (isLoading) "加载中…" else "加载更多")
+                        val cursor = nextCursor
+                        if (cursor != null) {
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(
+                                onClick = { loadPage(cursor) },
+                                enabled = !isLoading,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(if (isLoading) "加载中…" else "加载更多")
+                            }
                         }
                     }
                 }
@@ -614,7 +639,7 @@ fun ChangePasswordDialog(
     profile: SavedServerProfile,
     coordinator: SessionCoordinator,
     onDismiss: () -> Unit,
-    onPasswordChanged: (ActiveSessionSnapshot, String) -> Unit,
+    onSessionUpdated: (ActiveSessionSnapshot, String) -> Unit,
 ) {
     // 密码严禁持久化，仅存于内存态。
     var currentPassword by remember { mutableStateOf("") }
@@ -636,8 +661,8 @@ fun ChangePasswordDialog(
             errorMessage = "请输入当前密码"
             return
         }
-        if (newPassword.length < 10) {
-            errorMessage = "新密码长度至少为 10 位"
+        if (newPassword.codePointCount(0, newPassword.length) < SessionCoordinator.MIN_PASSWORD_CODE_POINTS) {
+            errorMessage = "新密码长度至少为 ${SessionCoordinator.MIN_PASSWORD_CODE_POINTS} 位"
             return
         }
         if (newPassword != confirmPassword) {
@@ -656,12 +681,12 @@ fun ChangePasswordDialog(
             clearSecrets()
             when (res) {
                 is ScopedCallResult.Success -> {
-                    onPasswordChanged(res.value, "密码已更新，当前设备凭据已轮换，其他设备会话已撤销")
+                    onSessionUpdated(res.value, "密码已更新，当前设备凭据已轮换，其他设备会话已撤销")
                 }
                 is ScopedCallResult.Failure -> {
                     errorMessage = res.error.detail
                     if (res.reauthRequired) {
-                        onPasswordChanged(coordinator.currentSnapshot(), res.error.detail)
+                        onSessionUpdated(coordinator.currentSnapshot(), res.error.detail)
                     }
                 }
                 is ScopedCallResult.StaleDiscarded -> onDismiss()
@@ -693,6 +718,7 @@ fun ChangePasswordDialog(
                     },
                     label = "当前密码",
                     enabled = !isSubmitting,
+                    isError = errorMessage != null,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
@@ -706,8 +732,9 @@ fun ChangePasswordDialog(
                         newPassword = it
                         errorMessage = null
                     },
-                    label = "新密码（至少 10 位）",
+                    label = "新密码（至少 ${SessionCoordinator.MIN_PASSWORD_CODE_POINTS} 位）",
                     enabled = !isSubmitting,
+                    isError = errorMessage != null,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
@@ -723,6 +750,7 @@ fun ChangePasswordDialog(
                     },
                     label = "确认新密码",
                     enabled = !isSubmitting,
+                    isError = errorMessage != null,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
@@ -890,4 +918,15 @@ private fun StorageStatRow(label: String, value: String) {
             color = MaterialTheme.colorScheme.onSurface,
         )
     }
+}
+
+private fun formatStorageBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(java.util.Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(java.util.Locale.US, "%.1f MB", mb)
+    val gb = mb / 1024.0
+    return String.format(java.util.Locale.US, "%.2f GB", gb)
 }

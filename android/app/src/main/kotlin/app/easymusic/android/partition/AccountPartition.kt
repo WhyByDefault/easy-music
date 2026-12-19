@@ -1,6 +1,7 @@
 package app.easymusic.android.partition
 
 import app.easymusic.android.security.SimpleJson
+import app.easymusic.android.security.deleteScopedDirectory
 import app.easymusic.android.security.writeAtomicBytes
 import java.io.File
 import java.security.MessageDigest
@@ -89,17 +90,6 @@ data class ServerStorageSummary(
         get() = downloadBytes + cacheBytes
 }
 
-fun formatStorageBytes(bytes: Long): String {
-    if (bytes <= 0L) return "0 B"
-    if (bytes < 1024L) return "$bytes B"
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(java.util.Locale.US, "%.1f KB", kb)
-    val mb = kb / 1024.0
-    if (mb < 1024.0) return String.format(java.util.Locale.US, "%.1f MB", mb)
-    val gb = mb / 1024.0
-    return String.format(java.util.Locale.US, "%.2f GB", gb)
-}
-
 /**
  * 按 (instanceId, userId) 物理隔离的本地分区存储：
  * 队列、搜索历史、缓存、下载与待报事件分别落盘在 partitions/<instanceHash>/<userHash>/ 下，
@@ -122,7 +112,7 @@ class PartitionStorage(
 
     private fun pendingEventsFile(key: PartitionKey): File = File(partitionDir(key), "pending_events.json")
 
-    fun readQueue(key: PartitionKey): QueueSnapshot {
+    fun readQueue(key: PartitionKey): QueueSnapshot = synchronized(ioLock) {
         val obj = readPartitionEnvelope(queueFile(key), key) ?: return QueueSnapshot()
         val arr = obj["items"] as? List<*> ?: emptyList<Any?>()
         val items = ArrayList<QueueItem>(arr.size)
@@ -139,10 +129,10 @@ class PartitionStorage(
         }
         val idx = (obj["currentIndex"] as? Number)?.toInt() ?: -1
         val safeIdx = if (idx in items.indices) idx else if (items.isEmpty()) -1 else 0
-        return QueueSnapshot(items = items, currentIndex = safeIdx)
+        QueueSnapshot(items = items, currentIndex = safeIdx)
     }
 
-    fun writeQueue(key: PartitionKey, snapshot: QueueSnapshot) {
+    fun writeQueue(key: PartitionKey, snapshot: QueueSnapshot) = synchronized(ioLock) {
         val arr = snapshot.items.map { item ->
             linkedMapOf(
                 "itemId" to item.itemId,
@@ -158,7 +148,7 @@ class PartitionStorage(
         writeAtomicBytes(queueFile(key), SimpleJson.encode(envelope).toByteArray(Charsets.UTF_8))
     }
 
-    fun readSearchHistory(key: PartitionKey): List<String> {
+    fun readSearchHistory(key: PartitionKey): List<String> = synchronized(ioLock) {
         val obj = readPartitionEnvelope(searchHistoryFile(key), key) ?: return emptyList()
         val arr = obj["queries"] as? List<*> ?: return emptyList()
         val out = ArrayList<String>(arr.size)
@@ -166,7 +156,7 @@ class PartitionStorage(
             val q = (entry as? String)?.trim().orEmpty()
             if (q.isNotEmpty()) out.add(q)
         }
-        return out
+        out
     }
 
     fun appendSearchHistory(key: PartitionKey, query: String): List<String> = synchronized(ioLock) {
@@ -194,33 +184,33 @@ class PartitionStorage(
         }
     }
 
-    fun writeCachePayload(key: PartitionKey, trackId: String, payload: ByteArray): File {
+    fun writeCachePayload(key: PartitionKey, trackId: String, payload: ByteArray): File = synchronized(ioLock) {
         require(trackId.isNotBlank()) { "trackId must not be blank" }
         val file = File(cacheDir(key), "${PartitionKey.sha256Hex(trackId)}.cache")
         writeAtomicBytes(file, payload)
-        return file
+        file
     }
 
-    fun readCachePayload(key: PartitionKey, trackId: String): ByteArray? {
+    fun readCachePayload(key: PartitionKey, trackId: String): ByteArray? = synchronized(ioLock) {
         if (trackId.isBlank()) return null
         val file = File(cacheDir(key), "${PartitionKey.sha256Hex(trackId)}.cache")
-        return if (file.isFile) file.readBytes() else null
+        if (file.isFile) file.readBytes() else null
     }
 
-    fun writeDownloadPayload(key: PartitionKey, trackId: String, payload: ByteArray): File {
+    fun writeDownloadPayload(key: PartitionKey, trackId: String, payload: ByteArray): File = synchronized(ioLock) {
         require(trackId.isNotBlank()) { "trackId must not be blank" }
         val file = File(downloadsDir(key), "${PartitionKey.sha256Hex(trackId)}.dl")
         writeAtomicBytes(file, payload)
-        return file
+        file
     }
 
-    fun readDownloadPayload(key: PartitionKey, trackId: String): ByteArray? {
+    fun readDownloadPayload(key: PartitionKey, trackId: String): ByteArray? = synchronized(ioLock) {
         if (trackId.isBlank()) return null
         val file = File(downloadsDir(key), "${PartitionKey.sha256Hex(trackId)}.dl")
-        return if (file.isFile) file.readBytes() else null
+        if (file.isFile) file.readBytes() else null
     }
 
-    fun readPendingEvents(key: PartitionKey): List<PendingPlayEvent> {
+    fun readPendingEvents(key: PartitionKey): List<PendingPlayEvent> = synchronized(ioLock) {
         val obj = readPartitionEnvelope(pendingEventsFile(key), key) ?: return emptyList()
         val arr = obj["events"] as? List<*> ?: return emptyList()
         val out = ArrayList<PendingPlayEvent>(arr.size)
@@ -235,7 +225,7 @@ class PartitionStorage(
                 )
             )
         }
-        return out
+        out
     }
 
     fun appendPendingEvent(key: PartitionKey, event: PendingPlayEvent): List<PendingPlayEvent> = synchronized(ioLock) {
@@ -358,21 +348,6 @@ class PartitionStorage(
             (obj[key] as? List<*>)?.size ?: 0
         } catch (_: Exception) {
             0
-        }
-    }
-
-    private fun deleteScopedDirectory(baseDir: File, target: File): Boolean {
-        if (!target.exists()) return true
-        return try {
-            val canonicalBase = baseDir.canonicalFile
-            val canonicalTarget = target.canonicalFile
-            val basePath = canonicalBase.path.trimEnd(File.separatorChar) + File.separatorChar
-            if (!canonicalTarget.path.startsWith(basePath)) {
-                return false
-            }
-            canonicalTarget.deleteRecursively()
-        } catch (_: Exception) {
-            false
         }
     }
 

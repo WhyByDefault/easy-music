@@ -12,6 +12,8 @@ import app.easymusic.android.security.StoredCredentials
 import app.easymusic.android.server.DetectedServer
 import app.easymusic.android.server.ServerAddress
 import app.easymusic.android.server.ServerAddressResult
+import app.easymusic.android.server.ServerProbeResult
+import app.easymusic.android.server.ServerProber
 import app.easymusic.android.session.ApiCallResult
 import app.easymusic.android.session.ApiError
 import app.easymusic.android.session.LoginOutcome
@@ -19,9 +21,13 @@ import app.easymusic.android.session.ScopedCallResult
 import app.easymusic.android.session.SessionApiClient
 import app.easymusic.android.session.SessionCoordinator
 import app.easymusic.android.session.SessionHealth
+import app.easymusic.android.session.SessionStopReason
 import app.easymusic.android.session.UpdateAddressOutcome
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 private class MgmtXorCipher : ByteCipher {
     override fun encrypt(plaintext: ByteArray): ByteArray =
@@ -107,6 +113,8 @@ private class MgmtStubApiClient : SessionApiClient {
     var expectedCurrentPassword: String = "OldPassword!123"
     var rotatedPasswordAccess: String = "acc_after_pw_change_999999"
     var rotatedPasswordRefresh: String = "ref_after_pw_change_999999"
+    var refreshEntered: CountDownLatch? = null
+    var refreshGate: CountDownLatch? = null
 
     override fun login(
         address: ServerAddress,
@@ -142,6 +150,8 @@ private class MgmtStubApiClient : SessionApiClient {
         refreshToken: String,
     ): ApiCallResult<AuthSessionResponse> {
         calledPaths.add("POST ${address.displayUrl}/v1/auth/refresh")
+        refreshEntered?.countDown()
+        refreshGate?.await(5, TimeUnit.SECONDS)
         nextRefreshError?.let { return ApiCallResult.Failure(it) }
         return ApiCallResult.Success(
             mgmtAuthResponse(
@@ -255,10 +265,10 @@ private fun testSanitizedLoggerPasswordAndQueryRedaction() {
     val logger = SanitizedLogger(sink = sink)
     logger.warn(
         event = "auth.password_change",
-        note = "currentPassword=\"OldSecret#1234\" newPassword=\"NewSecret#9876\" current_password=OldRaw99 new_password=NewRaw88 url=https://h.test/v1/auth/me?access_token=tok_q_123&refresh_token=ref_q_456&k=v",
+        note = "currentPassword=\"OldSecret#1234\" newPassword=\"New\\\"Escaped#9876\" current_password=OldRaw99 new_password=NewRaw88 url=https://h.test/v1/auth/me?access_token=tok_q_123&refresh_token=ref_q_456&k=v",
     )
     val joined = sink.lines.joinToString("\n")
-    for (secret in listOf("OldSecret#1234", "NewSecret#9876", "OldRaw99", "NewRaw88", "tok_q_123", "ref_q_456")) {
+    for (secret in listOf("OldSecret#1234", "Escaped#9876", "OldRaw99", "NewRaw88", "tok_q_123", "ref_q_456")) {
         assertTrue(!joined.contains(secret), "脱敏日志不得泄露 $secret: $joined")
     }
 }
@@ -345,7 +355,7 @@ private fun testAddressChangeSameInstanceAndDifferentInstance() {
         val api = MgmtStubApiClient()
         val creds = CredentialStore(tmp, MgmtXorCipher(), logger)
         val storage = PartitionStorage(tmp)
-        val stopped = CopyOnWriteArrayList<Pair<PartitionKey, String>>()
+        val stopped = CopyOnWriteArrayList<Pair<PartitionKey, SessionStopReason>>()
         val coord = SessionCoordinator(
             rootDir = tmp,
             apiClient = api,
@@ -402,17 +412,48 @@ private fun testAddressChangeSameInstanceAndDifferentInstance() {
         assertEq(updatedSnap.activeServer?.health, SessionHealth.REAUTH_REQUIRED, "改址后应要求重新登录")
         assertEq(creds.load(aliceKey), null, "改址后应清除旧凭据，避免向新址发送旧令牌")
         assertTrue(coord.currentEpoch() > beforeEpoch, "改址应递增 epoch")
-        assertTrue(stopped.any { it.first == aliceKey && it.second == "address_changed" }, "改址应触发停止回调")
+        assertTrue(stopped.any { it.first == aliceKey && it.second == SessionStopReason.ADDRESS_CHANGED }, "改址应触发停止回调")
         // REAUTH_REQUIRED 保留离线数据可读
         assertEq(coord.readActiveDownloadPayload("trk1")?.decodeToString(), "offline-audio", "REAUTH_REQUIRED 期间离线下载仍可读")
 
-        // 使用新地址重新登录原账号，恢复 ACTIVE 与原分区数据
-        val relogin = coord.reloginServer("inst_same_1", "alice", "OldPassword!123")
+        // 4b. 冷重启回读：新地址与 REAUTH_REQUIRED 应持久保留
+        val coldAfterAddr = SessionCoordinator(tmp, api, creds, storage, logger)
+        assertEq(coldAfterAddr.currentSnapshot().activeServer?.address?.displayUrl, "http://192.168.1.50:8080/music", "冷重启后应回读新地址")
+        assertEq(coldAfterAddr.currentSnapshot().activeServer?.health, SessionHealth.REAUTH_REQUIRED, "冷重启后应回读 REAUTH_REQUIRED")
+
+        // 5. 重登前核验实例防地址复用：若原地址被异实例占用，必须拒绝发凭据
+        val hijackedProber = object : ServerProber {
+            override fun probe(address: ServerAddress) =
+                ServerProbeResult.Compatible(mgmtServerInfo(address.displayUrl, "inst_hijacked_other"))
+        }
+        val loginCallsBefore = api.calledPaths.count { it.contains("/v1/auth/login") }
+        val hijackedRelogin = coord.reloginServer("inst_same_1", "alice", "OldPassword!123", prober = hijackedProber)
+        assertTrue(hijackedRelogin is LoginOutcome.Failure, "原地址被异实例复用时重登必须拒绝")
+        assertEq(api.calledPaths.count { it.contains("/v1/auth/login") }, loginCallsBefore, "异实例复用时绝不得发送凭据")
+
+        // 使用新地址重新登录原账号（同实例探测通过），恢复 ACTIVE 与原分区数据
+        val matchingProber = object : ServerProber {
+            override fun probe(address: ServerAddress) =
+                ServerProbeResult.Compatible(mgmtServerInfo(address.displayUrl, "inst_same_1"))
+        }
+        val relogin = coord.reloginServer("inst_same_1", "alice", "OldPassword!123", prober = matchingProber)
         assertTrue(relogin is LoginOutcome.Success, "改址后重登原账号应成功")
         val restored = (relogin as LoginOutcome.Success).snapshot
         assertEq(restored.activeServer?.health, SessionHealth.ACTIVE, "重登后应恢复 ACTIVE")
         assertEq(restored.queue.items.size, 1, "重登原账号应恢复原队列")
         assertEq(coord.readActiveDownloadPayload("trk1")?.decodeToString(), "offline-audio", "重登原账号应恢复原下载")
+
+        // 6. 安全回归：SIGNED_OUT 锁定态下执行同实例改址，绝不得降级解锁为 REAUTH_REQUIRED！
+        coord.logoutServer("inst_same_1")
+        assertEq(coord.currentSnapshot().activeServer?.health, SessionHealth.SIGNED_OUT, "退出后应为 SIGNED_OUT")
+        val addrWhileLocked = coord.updateServerAddress(
+            instanceId = "inst_same_1",
+            detected = mgmtServerInfo("http://192.168.1.50:8080/music", "inst_same_1"),
+            cleartextConfirmedOrigin = "http://192.168.1.50:8080",
+        )
+        assertTrue(addrWhileLocked is UpdateAddressOutcome.UpdatedReauthRequired, "改址本身应允许更新地址")
+        assertEq(coord.currentSnapshot().activeServer?.health, SessionHealth.SIGNED_OUT, "锁定态改址严禁免密解锁为 REAUTH_REQUIRED")
+        assertEq(coord.readActiveDownloadPayload("trk1"), null, "锁定态改址后离线数据必须继续锁定")
     } finally {
         tmp.deleteRecursively()
     }
@@ -426,7 +467,7 @@ private fun testLogoutSwitchAccountAndReloginLocking() {
         val api = MgmtStubApiClient()
         val creds = CredentialStore(tmp, MgmtXorCipher(), logger)
         val storage = PartitionStorage(tmp)
-        val stopped = CopyOnWriteArrayList<Pair<PartitionKey, String>>()
+        val stopped = CopyOnWriteArrayList<Pair<PartitionKey, SessionStopReason>>()
         val coord = SessionCoordinator(
             rootDir = tmp,
             apiClient = api,
@@ -454,9 +495,12 @@ private fun testLogoutSwitchAccountAndReloginLocking() {
         assertTrue(logout.snapshot.searchHistory.isEmpty(), "SIGNED_OUT 锁定态快照不得暴露原账号搜索历史")
         assertTrue(logout.snapshot.pendingEvents.isEmpty(), "SIGNED_OUT 锁定态快照不得暴露原账号待办")
         assertEq(coord.readActiveDownloadPayload("t1"), null, "SIGNED_OUT 锁定态不得读取原账号离线下载")
-        assertTrue(stopped.any { it.first == aliceKey && it.second == "logout" }, "退出应触发停止回调")
-        // 磁盘文件仍完整保留
+        assertTrue(stopped.any { it.first == aliceKey && it.second == SessionStopReason.LOGOUT }, "退出应触发停止回调")
+        // 磁盘文件仍完整保留且冷重启后维持 SIGNED_OUT 锁定
         assertEq(storage.summarizePartition(aliceKey).downloadFileCount, 1, "退出不删本地分区文件")
+        val coldSignedOut = SessionCoordinator(tmp, api, creds, storage, logger)
+        assertEq(coldSignedOut.currentSnapshot().activeServer?.health, SessionHealth.SIGNED_OUT, "冷重启后退出锁定必须保持")
+        assertEq(coldSignedOut.readActiveDownloadPayload("t1"), null, "冷重启后退出锁定态不得读离线下载")
 
         // 同后台换号登录 Bob
         val bobLogin = coord.reloginServer("inst_1", "bob", "BobPass!1234")
@@ -488,7 +532,7 @@ private fun testExpired401VsExplicitRevocationOfflinePolicy() {
         val api = MgmtStubApiClient()
         val creds = CredentialStore(tmp, MgmtXorCipher(), logger)
         val storage = PartitionStorage(tmp)
-        val stopped = CopyOnWriteArrayList<Pair<PartitionKey, String>>()
+        val stopped = CopyOnWriteArrayList<Pair<PartitionKey, SessionStopReason>>()
         val coord = SessionCoordinator(
             rootDir = tmp,
             apiClient = api,
@@ -524,7 +568,7 @@ private fun testExpired401VsExplicitRevocationOfflinePolicy() {
         assertTrue(res2 is ScopedCallResult.Failure && res2.reauthRequired, "明确撤销应拒绝")
         assertEq(coord.currentSnapshot().activeServer?.health, SessionHealth.LOCKED, "明确撤销应置 LOCKED")
         assertEq(coord.readActiveDownloadPayload("t1"), null, "明确撤销后必须锁定本机离线数据")
-        assertTrue(stopped.any { it.first == key && it.second == "revoked" }, "明确撤销应触发停止回调")
+        assertTrue(stopped.any { it.first == key && it.second == SessionStopReason.REVOKED }, "明确撤销应触发停止回调")
         // 磁盘文件未被误删，重登原账号可解锁恢复
         assertEq(storage.summarizePartition(key).downloadFileCount, 1, "明确撤销只锁定不误删磁盘下载")
     } finally {
@@ -540,7 +584,7 @@ private fun testSessionListingRevocationAndPasswordChange() {
         val api = MgmtStubApiClient()
         val creds = CredentialStore(tmp, MgmtXorCipher(), logger)
         val storage = PartitionStorage(tmp)
-        val stopped = CopyOnWriteArrayList<Pair<PartitionKey, String>>()
+        val stopped = CopyOnWriteArrayList<Pair<PartitionKey, SessionStopReason>>()
         val coord = SessionCoordinator(
             rootDir = tmp,
             apiClient = api,
@@ -588,7 +632,7 @@ private fun testSessionListingRevocationAndPasswordChange() {
         assertEq((revCur as ScopedCallResult.Success).value.revokedCurrentSession, true, "应识别撤销了当前设备")
         assertEq(coord.currentSnapshot().activeServer?.health, SessionHealth.LOCKED, "撤销当前设备应置 LOCKED")
         assertEq(creds.load(key), null, "撤销当前设备后本地凭据应清除")
-        assertTrue(stopped.any { it.first == key && it.second == "revoked" }, "撤销当前设备应触发停止回调")
+        assertTrue(stopped.any { it.first == key && it.second == SessionStopReason.REVOKED }, "撤销当前设备应触发停止回调")
 
         // 验证日志零凭据/零密码泄漏
         val allLogs = sink.lines.joinToString("\n")
@@ -607,7 +651,7 @@ private fun testRemoveAccountDataDeleteServerAndAdminBoundary() {
         val api = MgmtStubApiClient()
         val creds = CredentialStore(tmp, MgmtXorCipher(), logger)
         val storage = PartitionStorage(tmp)
-        val stopped = CopyOnWriteArrayList<Pair<PartitionKey, String>>()
+        val stopped = CopyOnWriteArrayList<Pair<PartitionKey, SessionStopReason>>()
         val coord = SessionCoordinator(
             rootDir = tmp,
             apiClient = api,
@@ -658,7 +702,7 @@ private fun testRemoveAccountDataDeleteServerAndAdminBoundary() {
         assertEq(storage.summarizePartition(srv1Bob).downloadFileCount, 0, "bob 下载应已清除")
         assertEq(storage.summarizePartition(srv1Admin).downloadFileCount, 1, "同后台 admin 分区不得被误删")
         assertEq(storage.summarizePartition(srv2Carol).downloadFileCount, 1, "他后台 carol 分区不得被误删")
-        assertTrue(stopped.any { it.first == srv1Bob && it.second == "account_removed" }, "移除当前账号数据应触发停止回调")
+        assertTrue(stopped.any { it.first == srv1Bob && it.second == SessionStopReason.ACCOUNT_REMOVED }, "移除当前账号数据应触发停止回调")
 
         // 2. 删除整个 srv1 后台：清除 srv1 下所有账号（含残留的 admin 分区），切到 srv2，srv2 carol 完好
         val delSrv1 = coord.deleteServer("inst_d1")
@@ -672,7 +716,53 @@ private fun testRemoveAccountDataDeleteServerAndAdminBoundary() {
 
         // 3. 验证管理员授权边界：客户端全程零 /v1/admin/ 请求
         assertTrue(api.calledPaths.none { it.contains("/v1/admin") }, "Android 客户端绝不得调用 /v1/admin/* 接口: ${api.calledPaths}")
+
+        // 4. 冷重启回读：删除 srv1 后重启仅剩 srv2 且数据完好
+        val coldAfterDelete = SessionCoordinator(tmp, api, creds, storage, logger)
+        assertEq(coldAfterDelete.currentSnapshot().servers.map { it.instanceId }, listOf("inst_d2"), "冷重启后应仅剩 srv2")
+        assertEq(coldAfterDelete.readActiveDownloadPayload("t1")?.size, 3500, "冷重启后 srv2 carol 下载仍完好")
     } finally {
+        tmp.deleteRecursively()
+    }
+}
+
+private fun testConcurrentLogoutDuringInFlightRefreshCannotReviveSession() {
+    val tmp = Files.createTempDirectory("em_p2_04_race_").toFile()
+    val pool = Executors.newSingleThreadExecutor()
+    try {
+        val logger = SanitizedLogger(MgmtLogSink())
+        val api = MgmtStubApiClient()
+        val creds = CredentialStore(tmp, MgmtXorCipher(), logger)
+        val storage = PartitionStorage(tmp)
+        val coord = SessionCoordinator(tmp, api, creds, storage, logger)
+
+        val srv = mgmtServerInfo("https://race.example", "inst_race")
+        assertTrue(coord.loginAndSaveServer(srv, null, "alice", "OldPassword!123") is LoginOutcome.Success, "登录应成功")
+        val aliceKey = PartitionKey("inst_race", "uid_alice")
+
+        // 触发 401 -> 进入 refresh 并阻塞在 refreshGate
+        api.nextTracksError = ApiError.Unauthorized("session_expired", "访问令牌已过期")
+        api.refreshEntered = CountDownLatch(1)
+        api.refreshGate = CountDownLatch(1)
+        val snap = coord.currentSnapshot()
+        val fut = pool.submit<ScopedCallResult<MemberTrackPage>> {
+            coord.loadTracks(snap.epoch, snap.activeServer!!)
+        }
+        assertTrue(api.refreshEntered!!.await(5, TimeUnit.SECONDS), "应进入 refreshSingleFlight")
+
+        // 在续期挂起期间用户主动退出登录
+        coord.logoutServer("inst_race")
+        assertEq(coord.currentSnapshot().activeServer?.health, SessionHealth.SIGNED_OUT, "退出后应立即置 SIGNED_OUT")
+        assertEq(creds.load(aliceKey), null, "退出后凭据应已清除")
+
+        // 放行迟到的 refresh 成功响应：绝不得将旧凭据写回或把 SIGNED_OUT 复活为 ACTIVE！
+        api.refreshGate!!.countDown()
+        val res = fut.get(5, TimeUnit.SECONDS)
+        assertTrue(res !is ScopedCallResult.Success, "并发退出后迟到续期不得成功")
+        assertEq(coord.currentSnapshot().activeServer?.health, SessionHealth.SIGNED_OUT, "迟到续期严禁复活 SIGNED_OUT 会话")
+        assertEq(creds.load(aliceKey), null, "迟到续期严禁把凭据重新写回磁盘")
+    } finally {
+        pool.shutdownNow()
         tmp.deleteRecursively()
     }
 }
@@ -685,5 +775,6 @@ fun main() {
     testExpired401VsExplicitRevocationOfflinePolicy()
     testSessionListingRevocationAndPasswordChange()
     testRemoveAccountDataDeleteServerAndAdminBoundary()
-    println("AccountManagementCheck: all 7 scenarios passed")
+    testConcurrentLogoutDuringInFlightRefreshCannotReviveSession()
+    println("AccountManagementCheck: all 8 scenarios passed")
 }
