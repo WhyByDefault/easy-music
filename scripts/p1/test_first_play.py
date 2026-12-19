@@ -3,26 +3,14 @@
 from datetime import datetime, timezone
 import json
 import subprocess
-import unittest
 from urllib.parse import urlencode
 
 from test_auth import http_call, parse_set_cookies
 from test_bootstrap import EasyMusicProcess
-import test_catalog
 import test_uploads
 
 
-class FirstPlayTest(unittest.TestCase):
-    # 本用例自己管理进程与凭据，复用扫描、合成音频和 multipart 夹具。
-    setUp = test_catalog.CatalogTest.setUp
-    call = test_catalog.CatalogTest.call
-    catalog = test_catalog.CatalogTest.catalog
-    register = test_catalog.CatalogTest.register
-    wait = test_catalog.CatalogTest.wait
-    require_media = test_catalog.CatalogTest.require_media
-    encode = test_catalog.CatalogTest.encode
-    tracks = test_catalog.CatalogTest.tracks
-    upload = test_uploads.UploadTest.upload
+class FirstPlayTest(test_uploads.UploadFixture):
     password = "first-play-private-pass-2026!"
 
     def test_first_play_and_restart(self):
@@ -140,6 +128,7 @@ class FirstPlayTest(unittest.TestCase):
             self.assertEqual(self.catalog("GET", f"/scans/{scan['id']}", 200), scan)
             self.assertEqual(self.call("GET", "/v1/admin/catalog/uploads/firstplay-batch", 200), upload)
             self.assertEqual(search("firstplay-scan"), [track])
+            self.assertEqual(search("firstplay-upload"), [upload_item["trackId"]])
             self.assertEqual(self.call("GET", history_path, 200, token=member_token), history)
             media("aac_128", 401, tablet["accessToken"])
 

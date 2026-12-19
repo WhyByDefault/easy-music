@@ -34,17 +34,7 @@ def form_parts(files):
     return [*parts, f"--{BOUNDARY}--\r\n".encode()]
 
 
-class UploadTest(unittest.TestCase):
-    setUp = test_catalog.CatalogTest.setUp
-    start = test_catalog.CatalogTest.start
-    call = test_catalog.CatalogTest.call
-    catalog = test_catalog.CatalogTest.catalog
-    register = test_catalog.CatalogTest.register
-    wait = test_catalog.CatalogTest.wait
-    require_media = test_catalog.CatalogTest.require_media
-    encode = test_catalog.CatalogTest.encode
-    tracks = test_catalog.CatalogTest.tracks
-
+class UploadFixture(test_catalog.CatalogFixture):
     def upload(self, batch, files, expected=200, *, headers=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=35)
         self.addCleanup(connection.close)
@@ -66,6 +56,8 @@ class UploadTest(unittest.TestCase):
             self.assertEqual(result["requestId"], response.getheader("X-Request-Id"))
         return result
 
+
+class UploadTest(UploadFixture):
     def test_mixed_batch_and_authorization(self):
         self.require_media()
         new = self.root / "new.flac"

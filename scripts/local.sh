@@ -13,7 +13,7 @@ if [ "${1:-}" = --media ]; then
     exec sh scripts/p1/check-media.sh "$@"
 fi
 
-for tool in go sqlc python3 cc git; do
+for tool in go sqlc python3 git; do
     command -v "$tool" >/dev/null || { echo "缺少 $tool" >&2; exit 1; }
 done
 go version

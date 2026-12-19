@@ -12,7 +12,7 @@ from test_auth import http_call, parse_set_cookies
 from test_bootstrap import EasyMusicProcess
 
 
-class CatalogTest(unittest.TestCase):
+class CatalogFixture(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.data = self.root / "data"
@@ -65,6 +65,25 @@ class CatalogTest(unittest.TestCase):
             time.sleep(0.02)
         self.fail(f"扫描任务未进入预期状态 {states}")
 
+    def require_media(self):
+        import shutil
+        self.ffmpeg = shutil.which("ffmpeg")
+        self.ffprobe = shutil.which("ffprobe")
+        if not self.ffmpeg or not self.ffprobe:
+            self.skipTest("合成媒体验收需要 ffmpeg 与 ffprobe")
+
+    def encode(self, target, codec, frequency=440, extra=()):
+        import subprocess
+        subprocess.run([
+            self.ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+            f"sine=frequency={frequency}:duration=0.3", *extra, "-c:a", codec, str(target),
+        ], check=True, timeout=10)
+
+    def tracks(self):
+        return self.catalog("GET", "/tracks?limit=100", 200)["items"]
+
+
+class CatalogTest(CatalogFixture):
     def test_registration_rejects_escape_and_protects_admin_boundary(self):
         self.start()
         directory = self.allowed / "one"
@@ -94,23 +113,6 @@ class CatalogTest(unittest.TestCase):
         self.env["EASYMUSIC_ALLOWED_SOURCE_ROOTS"] = str(legacy)
         self.start()
         self.catalog("POST", "/sources", 400, {"path": str(legacy)})
-
-    def require_media(self):
-        import shutil
-        self.ffmpeg = shutil.which("ffmpeg")
-        self.ffprobe = shutil.which("ffprobe")
-        if not self.ffmpeg or not self.ffprobe:
-            self.skipTest("合成媒体验收需要 ffmpeg 与 ffprobe")
-
-    def encode(self, target, codec, frequency=440, extra=()):
-        import subprocess
-        subprocess.run([
-            self.ffmpeg, "-v", "error", "-f", "lavfi", "-i",
-            f"sine=frequency={frequency}:duration=0.3", *extra, "-c:a", codec, str(target),
-        ], check=True, timeout=10)
-
-    def tracks(self):
-        return self.catalog("GET", "/tracks?limit=100", 200)["items"]
 
     def test_formats_fingerprints_metadata_and_incremental(self):
         import base64

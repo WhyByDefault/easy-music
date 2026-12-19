@@ -215,6 +215,10 @@ def verify_formal_service(root: Path, android: list[str] | None = None) -> None:
         "EASYMUSIC_PORT": "0",
     }
     with EasyMusicProcess(env) as server:
+        subprocess.run(
+            ["go", "run", "./testdata/contract/formal.go", f"http://127.0.0.1:{server.port}"],
+            cwd=ROOT / "server", check=True, timeout=45,
+        )
         expected_info = "v1 0.1.0-dev true false false"
         runner.expect_ok(server.port, "/v1/health", "ready=true", suffix_args=["GET"])
         runner.expect_ok(server.port, "/v1/info", expected_info, suffix_args=["GET"])
