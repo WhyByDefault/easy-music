@@ -2,6 +2,14 @@
 
 使用 Git、Python 3.9+、sqlc v1.31.1 和 Go 1.26.12（模块最低 1.26.0）。在仓库根目录执行，允许本机回环连接。
 
+若已有项目本地工具 `tmp/tools/go/bin/go` 和 `tmp/tools/sqlc`，用下面的入口运行完整检查。它仅为本次执行设置工具路径和项目缓存，无需修改全局 PATH。
+
+```sh
+./scripts/local.sh ./scripts/check.sh
+```
+
+若所需版本已在 PATH 中，也可直接运行同一检查。
+
 ```sh
 ./scripts/check.sh
 ```
