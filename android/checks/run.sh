@@ -1,0 +1,36 @@
+#!/bin/sh
+# 运行正式 Android 客户端的纯领域检查（复用项目已有 Kotlin 编译器与 Android SDK 35）。
+set -eu
+ROOT_DIR=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$ROOT_DIR"
+
+ANDROID_HOME=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+if [ -z "$ANDROID_HOME" ]; then
+    for sdk in "$HOME/Library/Android/sdk" "$HOME/Android/Sdk" "$HOME/Android/sdk" /usr/local/lib/android/sdk /opt/android-sdk; do
+        if [ -r "$sdk/platforms/android-35/android.jar" ]; then ANDROID_HOME=$sdk; break; fi
+    done
+fi
+export ANDROID_HOME
+test -r "$ANDROID_HOME/platforms/android-35/android.jar" || { echo "需要 Android SDK Platform 35，请检查 ANDROID_HOME" >&2; exit 1; }
+
+if [ -z "${KOTLIN_LIB:-}" ] && ! command -v kotlinc >/dev/null 2>&1; then
+    for lib in "${GRADLE_USER_HOME:-$HOME/.gradle}"/wrapper/dists/gradle-8.11.1-bin/*/gradle-8.11.1/lib; do
+        if [ -r "$lib/kotlin-compiler-embeddable-2.0.20.jar" ]; then
+            export KOTLIN_LIB="$lib"
+            break
+        fi
+    done
+fi
+
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+cp android/contract/Wire.kt \
+    android/app/src/main/kotlin/app/easymusic/android/server/ServerAddress.kt \
+    android/app/src/main/kotlin/app/easymusic/android/server/ServerCompatibility.kt \
+    android/app/src/main/kotlin/app/easymusic/android/server/ServerOnboardingState.kt \
+    android/checks/ServerAddressCheck.kt \
+    android/checks/ServerOnboardingCheck.kt \
+    "$out/"
+KOTLIN_SRC_DIR="$out" sh scripts/contract/android.sh "$out/client.jar" --compile-only
+java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" ServerAddressCheckKt
+java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" ServerOnboardingCheckKt
