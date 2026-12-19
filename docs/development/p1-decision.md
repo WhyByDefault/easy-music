@@ -28,10 +28,10 @@
 | V14 · #23 · `d11a90b` | 本机及容器，`go test -race ./internal/streaming/...`、`./scripts/local.sh --media test_transcode`。历史三档解码、同档六路共享、失败重试通过。最终基线取消排队后新曲目可被错误拒绝，见复跑记录。 [任务记录](https://github.com/yongchangsong/easy-music/issues/23#issuecomment-7849141873) | 失败（排队名额回收） |
 | V15 · #23 · `d11a90b` | 同一环境和入口，重启复用、LRU、超大单项、清理代际与已打开读取保护通过。 [工程记录](README.md#p1-10--并发共享-aac-转码与磁盘缓存) | 通过 |
 | V16 · #24 · `d11a90b` | 本机，`test_events.py`、`go test -race ./internal/playhistory/...`。本人事件分页、重复去重、冲突整批回滚、下架窗及强杀后已提交事件一致通过。 [任务记录](https://github.com/yongchangsong/easy-music/issues/24#issuecomment-7849143147) | 通过 |
-| V17 · #25 · `d11a90b`，补证 `fd1a496` | 本机，`npm --prefix admin run typecheck`、`npm --prefix admin test`、`test_admin_ui.py`。内嵌离线资源与权限清屏回归通过，V21 Chrome 补证空库页面初始化、登录和建号。中英文、键盘操作和长文本缺完整浏览器记录。 [任务记录](https://github.com/yongchangsong/easy-music/issues/25#issuecomment-7849144789) · [浏览器记录](p1-first-play.md#验收记录) | 未验证（浏览器完整覆盖） |
-| V18 · #25 · `d11a90b`，补证 `fd1a496` | 本机管理页与隔离 HTTP，`test_admin_ui.py`、`test_members.py`。管理员治理、角色拒绝和会话失效通过。V21 第二设备撤销通过 API 实测，手机浏览器重置与启停后在第二设备回读仍缺完整联验。 [工程记录](README.md#p1-12--内嵌管理后台与账号治理) · [首播记录](p1-first-play.md#验收记录) | 未验证（手机与第二设备联验） |
+| V17 · #25 · `d11a90b`，补证 `fd1a496` | 本机，`npm --prefix admin run typecheck`、`npm --prefix admin test`、`test_admin_ui.py`。内嵌离线资源与权限清屏回归通过，V21 Chrome 补证空库页面初始化、登录和建号。#25 在桌面 1280×800 和手机视口 375×812 验证错令牌、错密、刷新、中英文、Tab 顺序和长文本换行。最终基线复跑了 API 和管理端测试。 [任务记录](https://github.com/yongchangsong/easy-music/issues/25#issuecomment-7849144789) · [浏览器记录](p1-first-play.md#验收记录) | 通过（历史浏览器与最终基线自动回归） |
+| V18 · #25 · `d11a90b`，补证 `fd1a496` | 本机管理页与隔离 HTTP，`test_admin_ui.py`、`test_members.py`。管理员治理、角色拒绝和会话失效通过。#25 实测手机视口改密与启停、第二设备 Bearer 登录、旧密码拒绝、自助改密及撤销后立即 401。V21 再次通过第二设备撤销后的热缓存拒绝。手机浏览器重置他人密码和停用后的第二设备整链回读，以及两台浏览器并发撤销仍待验。 [任务记录](https://github.com/yongchangsong/easy-music/issues/25#issuecomment-7849144789) · [首播记录](p1-first-play.md#验收记录) | 未验证（重置与停用后的第二设备完整联验） |
 | V19 · #26 · `404d05b`，补证 `fd1a496` | 本机 Chrome 159，桌面 1280px 和触屏 375px。V21 页面扫描、上传复用有实测，隔离 API 覆盖取消、失联、混合上传及下架恢复。两来源任务续看、页面失败项原批次重试、桌面与手机下架确认仍缺完整证据。 [任务记录](https://github.com/yongchangsong/easy-music/issues/26#issuecomment-7857816304) · [浏览器记录](p1-first-play.md#验收记录) | 未验证（浏览器完整治理） |
-| V20 · #26 · `404d05b`，补证 `fd1a496` | 本机 Chrome 159 试听原音与 AAC 128 并拖动。正式 API 冒烟验证缓存清理和脱敏诊断，Go 测试验证清理时已打开的读取。浏览器不可播重试、清缓存前后回读和追踪号联验待补。 [任务记录](https://github.com/yongchangsong/easy-music/issues/26#issuecomment-7857816304) · [试听记录](p1-first-play.md#验收记录) | 未验证（浏览器故障与清理联验） |
+| V20 · #26 · `404d05b`，补证 `fd1a496` | 本机 Chrome 159 试听原音与 AAC 128 并拖动。正式 API 冒烟验证缓存清理和脱敏诊断，Go 测试验证清理时已打开的读取。浏览器拼音与歌词搜索、不可播重试、转码开关和限额、配置来源与部署锁定、清缓存前后回读和追踪号联验待补。 [任务记录](https://github.com/yongchangsong/easy-music/issues/26#issuecomment-7857816304) · [试听记录](p1-first-play.md#验收记录) | 未验证（浏览器故障与清理联验） |
 | V21 · #27 · `fd1a496`，记录 `533e655` | 容器、Chrome 159 与设备样例，`./scripts/local.sh --media test_first_play` 与同库内嵌页面操作。空库收录、续传、三档解码、撤销、下架恢复和重启回读通过。 [命令及记录](p1-first-play.md#正式回归) · [任务记录](https://github.com/yongchangsong/easy-music/issues/27#issuecomment-7858677124) | 通过 |
 | V22 · #27 · `fd1a496`，记录 `533e655` | 容器干净检出，`./scripts/check.sh` 与 `sh scripts/checks/race.sh` 各有 53 项 HTTP、零跳过的历史记录。纯 Go SQLite，P0 在 `404d05b` 隔离检出，历史媒体测试 33 项通过。 [构建和历史对照](p1-first-play.md#p0-隔离复验) | 通过（正式产物与历史隔离） |
 | V23 · #28 · `f1a7102`，记录 `2f975e5` | 断网容器、2 核 / 2 GiB 硬配额，`./scripts/p1/bench-load.sh tmp/v23-run`。正式执行退出 137，完整轮次 0。短测完成重叠与强杀回读，首轮空闲 RSS 超预算。 [协议、命令与原始证据索引](p1-load.md) | 未验证（三轮）；空闲 RSS 失败 |
@@ -69,8 +69,8 @@
 
 | 环境 | 后续承接 |
 | --- | --- |
-| 远端 `ubuntu-latest` 正式检查与竞态任务 | P1 阶段维护者在授权后启用并触发固定 SHA 的工作流，用 `scripts/checks/gate.py` 归档。 |
-| 真机浏览器、真实 HTTPS 反向代理与 Secure Cookie | Web 管理端和部署维护者补后台剩余路径及代理会话联验。历史手机证据为 Chrome 触屏视口。 |
+| 远端 `ubuntu-latest` 正式检查与竞态任务 | P1 阶段维护者在授权后对最终 `main` SHA 触发工作流，在对应的干净检出运行 `python3 scripts/checks/gate.py` 确认通过，并记录运行链接。 |
+| 两台浏览器并发撤销、真机浏览器、真实 HTTPS 反向代理与 Secure Cookie | Web 管理端和部署维护者补后台剩余路径及代理会话联验。历史手机证据为 Chrome 触屏视口。 |
 | Android 真机、媒体后台/锁屏、设备凭据存储和断网恢复 | P2 Android 负责人在应用存在后执行。当前 API 35 记录覆盖 Kotlin 读取器。 |
 | 真实 NAS、物理掉电、原生 Linux amd64、实际云主机、生产库或获准的旧库副本 | 部署与数据维护者依 P3/P5 环境安排验证实际 I/O、代理和冷恢复。2 核 / 2 GiB 容器是本阶段有硬配额的模拟环境。数据迁移与旧服务切换另走人工审核。 |
 | AudioRelay 生产或跨主机链路、1 核 / 1 GB、4 核 / 4 GB、十万和三十万首 | 按 P3 替代和后续容量验收执行。P0 合成联调及本阶段库规模保留各自证据。 |
@@ -87,6 +87,6 @@
 ## 最小复验与责任
 
 1. **服务端负责人**修复最后一个等待者取消后的排队回收。用现有取消用例在新基线重复及竞态复跑，另跑真实 HTTP 六路共享、跨曲排队、独立取消与缓存治理。复核最后一个等待者退出时下一曲目能接纳，仍有等待者时共享任务能完成。
-2. **Web 管理端负责人**在同一空库用桌面和触屏浏览器补 V17–V20。保留第二设备治理回读、离页回页、混合上传失败重试、下架确认与恢复，以及不可播重试、缓存清理和脱敏追踪号的截图或录屏。API 回读确认状态和文件保护。
+2. **Web 管理端负责人**在同一空库用桌面和触屏浏览器补 V18–V20。保留手机重置和停用后第二设备回读、并发撤销、离页回页、混合上传失败重试、下架确认与恢复的证据。实测拼音及歌词搜索、不可播重试、转码开关与限额、配置来源和部署锁定、缓存清理及脱敏追踪号。API 回读确认状态和文件保护。
 3. **性能负责人和阶段维护者**在排队问题修复后的同一提交确认长测窗口，按 [V23](p1-load.md#复现)完成三轮及原始采样，复核 50 MB 空闲 P95 偏差与内部写失败。保留准则版本、原始样本、退出码、命中和错误、叠加完成数及强杀回读。
 4. **阶段维护者**在最终候选 SHA 对照本表和迁移矩阵复验，运行常规、竞态、契约及获授权的远端检查。证据齐备后重做 V24 裁决。**Android 负责人**在确认进入 P2 后接手上述设备样例，着重核对账号隔离、播放恢复与离线归属。

@@ -10,7 +10,7 @@
 | --- | --- | --- | --- | --- | --- |
 | M01 | R01 初始管理员 · 保留 | SystemAndBootstrapIntegrationTest | P1 | 空库仅一次初始化成功，并发不会产生第二初始管理员 | 服务端与后台已实现。并发唯一初始化、重启锁定与 Chrome 空库初始化通过。[V04、V17、V21](../development/p1-decision.md#证据索引) |
 | M02 | R01 注册、邀请码 · 移除 | OpenRegistrationIntegrationTest、InviteAndRegistrationIntegrationTest | P1 | 后端无注册和邀请接口，Web 无签发入口，P2 客户端无注册入口 | P1 服务端与 Web 移除通过。接口无注册与邀请，后台无签发入口。P2 核对 Android 注册入口。[V04、V17–V18](../development/p1-decision.md#证据索引) |
-| M03 | R01 用户治理 · 重做 | AdminMemberManagementIntegrationTest、MembersPage.tsx | P1 | 管理员创建、启停、重置密码，普通用户拒绝访问管理功能 | 已实现。创建、启停、重置、普通成员拒绝及旧会话失效已通过 API 回归。手机与第二设备治理联验待补。[V05–V06、V18](../development/p1-decision.md#证据索引) |
+| M03 | R01 用户治理 · 重做 | AdminMemberManagementIntegrationTest、MembersPage.tsx | P1 | 管理员创建、启停、重置密码，普通用户拒绝访问管理功能 | 已实现。创建、启停、重置、普通成员拒绝及旧会话失效已通过 API 回归。历史手机视口与第二设备 API 有交叉证据。手机重置或停用后第二设备整链回读、两台浏览器并发撤销待验。[V05–V06、V18](../development/p1-decision.md#证据索引) |
 | M04 | R01 登录与多设备 · 保留 | LoginAndTokenLifecycleIntegrationTest、PasswordAndSessionsIntegrationTest | P2 | 登录、续期、退出、改密、撤销另一设备后旧会话不能继续操作 | P1 局部覆盖。服务端登录、续期、退出、改密、撤销及重启后失效通过。Android 会话管理留 P2。[V04–V06](../development/p1-decision.md#证据索引) |
 | M05 | R01 逐人导入权限 · 移除 | ExternalImportIntegrationTest | P3 | 无独立权限开关。两种角色均可使用已配置的外部能力 | 待验 |
 | M06 | R02 目录扫描 · 保留 | CatalogIntegrationTest、catalog-api.md | P1 | 全量与增量结果一致，增量不重复解析未变音频，检查配套歌词，保存错误摘要 | 已实现。多来源全量和增量副本清单一致，未变音频跳过解析，配套歌词更新、错误摘要、取消与续跑通过。[V07–V08](../development/README.md#p1-05--扫描多来源曲库并提取元数据) |
@@ -63,7 +63,7 @@
 | M43 | R08 跨端恢复 · 新增 | PlaybackSnapshotTest 仅本机 | P4 | 主动续播进度，可选恢复共享队列，其他设备不会被动停止 | 待验 |
 | M44 | R08 多端扩展 · 新增 | 无 | P6 | iOS、macOS、Windows 各按平台验收。远控、投放和桌面歌词按可用能力验证 | 待验 |
 | M45 | R08 Android 外观 · 重做 | EasyMusicThemeTest、HomeScreen.kt | P2 | 三个导航、悬浮播放条、全屏播放器、深浅主题、四时段风景和封面取色可用 | 待验 |
-| M46 | R09 Web 管理 · 重做 | adminFlows.test.tsx、App.tsx | P3 | 管理员试听、曲库、扫描、外部任务、用户、设备、缓存管理均可用，普通用户不能进入 | P1 局部覆盖。内嵌后台初始化、建号、扫描、上传复用、原音与 AAC 试听有浏览器证据。普通成员管理域拒绝、设备及缓存管理有 API 证据。V17–V20 浏览器剩余路径待补，外部任务留 P3。[V17–V21](../development/p1-decision.md#证据索引) |
+| M46 | R09 Web 管理 · 重做 | adminFlows.test.tsx、App.tsx | P3 | 管理员试听、曲库、扫描、外部任务、用户、设备、缓存管理均可用，普通用户不能进入 | P1 局部覆盖。内嵌后台初始化、建号、扫描、上传复用、原音与 AAC 试听有浏览器证据。普通成员管理域拒绝、设备及缓存管理有 API 证据。V18–V20 浏览器剩余路径待补，外部任务留 P3。[V17–V21](../development/p1-decision.md#证据索引) |
 | M47 | R09 管理增强 · 新增 | 无完整系统中心 | P4 | 概览、任务取消重试、配置来源、资源状态、操作日志与脱敏诊断可在手机浏览器操作 | P1 局部覆盖。受限概览、配置来源与锁定、异常来源、扫描任务、资源采样和脱敏诊断有实现及 API 证据。手机浏览器完整走查、完整运维与操作日志留后续验收。[V19–V20](../development/p1-decision.md#证据索引) |
 | M48 | R09 维护和升级 · 新增 | 旧版部署文档 | P5 | 三种备份、加密、校验、异机恢复、升级回退均演练，挂载音乐和缓存不进入归档 | 待验 |
 | M49 | R09 分发和国际化 · 重做 | 旧 CI、Android 发布检查 | P5 | 双语产品与指南、单容器、双架构 Linux、签名 APK、版本与校验值、全新环境首播通过 | 待验 |
