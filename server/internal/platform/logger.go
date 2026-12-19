@@ -176,6 +176,21 @@ func (l *Logger) ServerShutdown(code string, duration time.Duration) {
 	)
 }
 
+// WriterSummary 记录本次进程的写队列等待与结果计数。
+func (l *Logger) WriterSummary(metrics StoreMetrics) {
+	if l == nil {
+		return
+	}
+	l.base.LogAttrs(context.Background(), slog.LevelDebug, "storage.writer_summary",
+		slog.Uint64("committed", metrics.Committed),
+		slog.Uint64("failed", metrics.Failed),
+		slog.Uint64("cancelled", metrics.Cancelled),
+		slog.Uint64("backpressured", metrics.Backpressured),
+		slog.Int64("totalWaitNs", metrics.TotalWaitNs),
+		slog.Int64("maxWaitNs", metrics.MaxWaitNs),
+	)
+}
+
 // StorageEvent 记录数据库打开、迁移、快照等脱敏事件。
 func (l *Logger) StorageEvent(event, code string, schemaVersion int, duration time.Duration) {
 	if l == nil {

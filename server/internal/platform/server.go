@@ -199,6 +199,7 @@ func RunWithOptions(ctx context.Context, opts RunOptions) error {
 			defer cancelStore()
 		}
 		storeErr := store.Close(storeCtx)
+		logger.WriterSummary(store.Metrics())
 		if httpErr != nil || storeErr != nil {
 			logger.ServerShutdown("shutdown_timeout", time.Since(shutdownStart))
 			return &RuntimeError{Code: "shutdown_timeout", Message: "服务优雅退出超时"}

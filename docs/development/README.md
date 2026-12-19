@@ -24,6 +24,10 @@
 
 需要已缓存 Go 模块和一个含 Python 3.11+、FFmpeg、ffprobe 的本地 Linux arm64 或 amd64 镜像。默认复用 `easy-p0-lab:local`，可用 `LAB_IMAGE` 指定同类镜像。执行时打印用例明细、实际执行数和跳过数。镜像或工具缺失、零用例、跳过或测试失败均返回非零。保留完整标准输出、标准错误和退出码作为验收证据。
 
+## V23 · 正式账号组合负载
+
+[运行方式及实测记录](p1-load.md)涵盖正式构建的三轮分项、并发叠加与中断恢复。
+
 ## P1-01 · 正式服务启动与存储恢复
 
 正式服务端入口位于 `server/cmd/easymusic`，由 `server/internal/platform` 承载两阶段配置解析（`EASYMUSIC_*` > JSON 配置文件 > 数据库持久化设置 > 默认值）、纯 Go SQLite 连接池与有界可取消单写者队列（[ADR 0008](../adr/0008-sqlite-driver.md)，独立应用标识 `1162691650`）、版本化迁移与升级前原子快照，以及结构化 JSON 脱敏诊断日志。完整配置表、目录隔离规则与双语示例见[部署说明](../../deploy/README.zh-CN.md)与 [Deployment Guide](../../deploy/README.md)。
