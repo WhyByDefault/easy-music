@@ -73,7 +73,8 @@ P0_BINARY=server/bin/p0 PYTHONPATH=scripts/p0 python3 -m unittest discover -s sc
 | 首播、撤销、下架及重启 | Linux arm64 断网容器、Go 1.26.12、FFmpeg 7.1.6，空数据目录 | 成员找到扫描和上传产生的两个 ID。Range 与原文件逐字节相符，三个 AAC 档通过解码。撤销设备请求已缓存档位返回 401，正常设备仍可读。下架后搜索无结果、四档返回 410，恢复使用同一 ID；重启读回账号、扫描、上传和成员事件。 | 通过 |
 | 内嵌后台与试听 | macOS arm64、Chrome 159 独立会话，内嵌页使用系统字体栈，回环连接 Linux arm64 服务。桌面 1280px、触屏 375px | 页面首次设定管理员、创建成员、扫描、上传复用。原音播放并跳转至 6 秒，切到 AAC 128 后播放并跳转至 4 秒；两种视口已留脱敏截图，375px 无横向溢出。同一实例完成成员 API、下架恢复和重启回读；重启后页面再次可试听。未测播放中的浏览器断网恢复和物理扬声器。 | 通过 |
 | 跨端实测 | 本机 Go 1.26.12、Node 22.23.4、TypeScript 5.9.3、Kotlin 2.0.20、JDK 21、Android API 35 模拟器 | Go 样例读到能力 200 与匿名检索 401。Node 和 Kotlin 还读取真实 404、405、目录失联 503 与恢复 200，并拒绝非法响应夹具。后台 TypeScript 检查和 23 项单元测试通过。 | 通过 |
-| 干净检出与生成校验 | 切换提交 `d4ed8f1`，macOS arm64 与 Linux arm64 断网容器，Go 1.26.12、sqlc v1.31.1 | Linux `./scripts/check.sh` 通过文档、sqlc、三端生成漂移、Go vet/test/build 和 53 项 HTTP 回归，零跳过。实际产物含 `modernc.org/sqlite`，构建记录为 `CGO_ENABLED=0`。macOS 无音频工具的 27 项跳过由容器补齐。 | 通过 |
+| 干净检出与生成校验 | 复核提交 `fd1a496`，Linux arm64 断网容器，Go 1.26.12、sqlc v1.31.1、FFmpeg 7.1.6 | `./scripts/check.sh` 通过文档、sqlc、三端生成漂移、Go vet/test/build 和 53 项 HTTP 回归，零跳过。实际产物含 `modernc.org/sqlite`，构建记录为 `CGO_ENABLED=0`、`vcs.modified=false`。 | 通过 |
+| 竞态复验 | 同一干净检出与断网镜像，GCC 14 | `sh scripts/checks/race.sh` 的 Go 竞态测试和 53 项 HTTP 回归全部通过，零跳过。HTTP 套件耗时 410.095 秒。 | 通过 |
 | 历史媒体和契约回归 | 切换前固定版本，Linux arm64 断网容器和 macOS | 原扫描、转码和模拟 AudioRelay 故障的 33 项全部通过。P0 导入队列超时及历史跨端能力样例通过，转码开启使用原回放分支。真实 AudioRelay 联调沿用 V08 历史证据。 | 通过 |
 
 ## 只读安全与日志审计
