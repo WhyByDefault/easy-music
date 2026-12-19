@@ -6,11 +6,13 @@ import app.easymusic.android.server.ServerProbeError
 import app.easymusic.android.server.ServerProbeResult
 import app.easymusic.android.server.classifyProbeException
 import app.easymusic.android.server.evaluateServiceInfo
+import java.io.EOFException
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.cert.CertificateException
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 
@@ -37,8 +39,10 @@ fun main() {
     val badVersion = evaluateServiceInfo(
         httpsAddr,
         ServiceInfo(apiVersion = "v2", version = "2.0.0", audio = true, transcode = true, relay = false),
+        requestIdHeader = "req-v2",
     )
     check(badVersion is ServerProbeResult.Failure && badVersion.error is ServerProbeError.Incompatible)
+    check(badVersion.error.requestId == "req-v2")
 
     val noAudio = evaluateServiceInfo(
         httpsAddr,
@@ -46,10 +50,14 @@ fun main() {
     )
     check(noAudio is ServerProbeResult.Failure && noAudio.error is ServerProbeError.Incompatible)
 
-    // 2. 异常分类：证书错误与不可达严格区分
+    // 2. 异常分类：证书错误与不可达严格区分（含 TLS 握手期间网络超时/断连）
     check(classifyProbeException(SSLHandshakeException("cert invalid")) is ServerProbeError.CertificateError)
     check(classifyProbeException(SSLPeerUnverifiedException("host mismatch")) is ServerProbeError.CertificateError)
+    val wrappedPeer = classifyProbeException(IOException("wrap", SSLPeerUnverifiedException("host mismatch")))
+    check(wrappedPeer is ServerProbeError.CertificateError && wrappedPeer.detail.contains("主机名"))
     check(classifyProbeException(IOException("tls", CertificateException("expired"))) is ServerProbeError.CertificateError)
+    check(classifyProbeException(SSLException("read timeout", SocketTimeoutException("timeout"))) is ServerProbeError.Unreachable)
+    check(classifyProbeException(SSLHandshakeException("eof").apply { initCause(EOFException("closed")) }) is ServerProbeError.Unreachable)
     check(classifyProbeException(UnknownHostException("no host")) is ServerProbeError.Unreachable)
     check(classifyProbeException(ConnectException("refused")) is ServerProbeError.Unreachable)
     check(classifyProbeException(SocketTimeoutException("timeout")) is ServerProbeError.Unreachable)

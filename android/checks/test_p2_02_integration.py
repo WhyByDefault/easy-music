@@ -39,10 +39,45 @@ def find_kotlin_lib() -> str:
     raise RuntimeError("未找到 Gradle 8.11.1 Kotlin 编译器库，请设置 KOTLIN_LIB")
 
 
+def find_android_sdk() -> str:
+    for env_key in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        val = os.environ.get(env_key)
+        if val and os.path.isfile(os.path.join(val, "platforms", "android-35", "android.jar")):
+            return val
+    candidates = [
+        os.path.expanduser("~/Library/Android/sdk"),
+        os.path.expanduser("~/Android/Sdk"),
+        os.path.expanduser("~/Android/sdk"),
+        "/usr/local/lib/android/sdk",
+        "/opt/android-sdk",
+    ]
+    for sdk in candidates:
+        if os.path.isfile(os.path.join(sdk, "platforms", "android-35", "android.jar")):
+            return sdk
+    raise RuntimeError("未找到 Android SDK Platform 35，请设置 ANDROID_HOME 或 ANDROID_SDK_ROOT")
+
+
+def find_d8(android_home: str) -> str:
+    in_path = shutil.which("d8")
+    if in_path:
+        return in_path
+    build_tools = os.path.join(android_home, "build-tools")
+    if os.path.isdir(build_tools):
+        versions = sorted(
+            (v for v in os.listdir(build_tools) if v.startswith("35.")),
+            reverse=True,
+        )
+        for ver in versions:
+            candidate = os.path.join(build_tools, ver, "d8")
+            if os.path.isfile(candidate):
+                return candidate
+    raise RuntimeError("未找到 d8（PATH 或 Android SDK build-tools/35.*）")
+
+
 def build_dex(tmp_dir: str) -> str:
-    android_home = os.environ.get("ANDROID_HOME", os.path.expanduser("~/Library/Android/sdk"))
+    android_home = find_android_sdk()
     platform_jar = os.path.join(android_home, "platforms", "android-35", "android.jar")
-    d8_bin = os.path.join(android_home, "build-tools", "35.0.1", "d8")
+    d8_bin = find_d8(android_home)
     kotlin_lib = find_kotlin_lib()
     stdlib_jar = next(
         os.path.join(kotlin_lib, f)
@@ -89,6 +124,16 @@ def make_handler(real_port: int, recorded_headers: list):
         def log_message(self, format, *args):
             pass
 
+        def _send_json(self, status: int, payload: dict, extra_headers: dict | None = None):
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_GET(self):
             recorded_headers.append((self.path, dict(self.headers)))
             if self.path.startswith("/real-proxy/"):
@@ -105,36 +150,24 @@ def make_handler(real_port: int, recorded_headers: list):
                 return
 
             if self.path == "/compat-minimal/v1/info":
-                payload = json.dumps(
+                self._send_json(
+                    200,
                     {
                         "apiVersion": "v1",
                         "version": "compat-1.2.3",
                         "audio": True,
                         "extraFutureField": {"nested": [1, 2]},
-                    }
-                ).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("X-Request-Id", "compat-req-1")
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(payload)
+                    },
+                    {"X-Request-Id": "compat-req-1", "Cache-Control": "no-store"},
+                )
                 return
 
             if self.path == "/incompat-version/v1/info":
-                payload = json.dumps({"apiVersion": "v2", "version": "2.0.0", "audio": True}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(payload)
+                self._send_json(200, {"apiVersion": "v2", "version": "2.0.0", "audio": True})
                 return
 
             if self.path == "/incompat-no-audio/v1/info":
-                payload = json.dumps({"apiVersion": "v1", "version": "0.1.0", "audio": False}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(payload)
+                self._send_json(200, {"apiVersion": "v1", "version": "0.1.0", "audio": False})
                 return
 
             if self.path == "/incompat-html/v1/info":
@@ -151,19 +184,16 @@ def make_handler(real_port: int, recorded_headers: list):
                 return
 
             if self.path == "/not-ready/v1/info":
-                payload = json.dumps(
+                self._send_json(
+                    503,
                     {
                         "status": 503,
                         "code": "not_ready",
                         "detail": "数据目录暂不可用",
                         "requestId": "req-503",
-                    }
-                ).encode()
-                self.send_response(503)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("X-Request-Id", "req-503")
-                self.end_headers()
-                self.wfile.write(payload)
+                    },
+                    {"X-Request-Id": "req-503"},
+                )
                 return
 
             self.send_response(404)

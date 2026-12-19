@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,11 +19,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,6 +30,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,19 +43,93 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.easymusic.android.server.DetectedServer
 import app.easymusic.android.server.ServerAddress
+import app.easymusic.android.server.ServerAddressResult
 import app.easymusic.android.server.ServerOnboardingState
 import app.easymusic.android.server.ServerProbeError
 import app.easymusic.android.server.ServerProber
+import app.easymusic.android.ui.components.EasyMusicPrimaryButton
+import app.easymusic.android.ui.components.EasyMusicTextField
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val ServerOnboardingStateSaver: Saver<ServerOnboardingState, List<Any?>> = Saver(
+    save = { s ->
+        val err = s.error
+        val errKind = when (err) {
+            is ServerProbeError.InvalidAddress -> "invalid"
+            is ServerProbeError.CertificateError -> "cert"
+            is ServerProbeError.Unreachable -> "unreachable"
+            is ServerProbeError.Incompatible -> "incompatible"
+            null -> null
+        }
+        val detected = s.detectedServer
+        listOf(
+            s.input,
+            s.confirmedCleartextOrigin,
+            errKind,
+            err?.detail,
+            err?.requestId,
+            detected?.address?.displayUrl,
+            detected?.apiVersion,
+            detected?.serverVersion,
+            detected?.audio,
+            detected?.transcode,
+            detected?.relay,
+        )
+    },
+    restore = { saved ->
+        val input = saved[0] as String
+        val confirmedOrigin = saved[1] as String?
+        val errKind = saved[2] as String?
+        val errDetail = saved[3] as String?
+        val errReqId = saved[4] as String?
+        val error = if (errKind != null && errDetail != null) {
+            when (errKind) {
+                "invalid" -> ServerProbeError.InvalidAddress(errDetail)
+                "cert" -> ServerProbeError.CertificateError(errDetail)
+                "unreachable" -> ServerProbeError.Unreachable(errDetail, errReqId)
+                "incompatible" -> ServerProbeError.Incompatible(errDetail, errReqId)
+                else -> null
+            }
+        } else {
+            null
+        }
+        val detectedUrl = saved[5] as String?
+        val detected = if (detectedUrl != null) {
+            val parsed = ServerAddress.parse(detectedUrl)
+            if (parsed is ServerAddressResult.Valid) {
+                DetectedServer(
+                    address = parsed.address,
+                    apiVersion = saved[6] as String,
+                    serverVersion = saved[7] as String,
+                    audio = saved[8] as Boolean,
+                    transcode = saved[9] as Boolean,
+                    relay = saved[10] as Boolean,
+                )
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        ServerOnboardingState(
+            input = input,
+            confirmedCleartextOrigin = confirmedOrigin,
+            error = error,
+            detectedServer = detected,
+        )
+    },
+)
 
 @Composable
 fun ServerOnboardingScreen(
     prober: ServerProber,
     modifier: Modifier = Modifier,
 ) {
-    var state by remember { mutableStateOf(ServerOnboardingState()) }
+    var state by rememberSaveable(stateSaver = ServerOnboardingStateSaver) {
+        mutableStateOf(ServerOnboardingState())
+    }
     var probeGeneration by remember { mutableLongStateOf(0L) }
     val scope = rememberCoroutineScope()
 
@@ -147,16 +218,13 @@ private fun AddServerStep(
     onInputChange: (String) -> Unit,
     onSubmit: () -> Unit,
 ) {
-    val fieldShape = RoundedCornerShape(14.dp)
-    val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.42f)
-
     Column(
         modifier = Modifier
             .fillMaxSize()
             .safeDrawingPadding()
             .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 20.dp),
+            .padding(horizontal = 16.dp, vertical = 20.dp),
     ) {
         Spacer(Modifier.height(28.dp))
         Text(
@@ -173,17 +241,13 @@ private fun AddServerStep(
         )
         Spacer(Modifier.height(24.dp))
 
-        OutlinedTextField(
+        EasyMusicTextField(
             value = state.input,
             onValueChange = onInputChange,
-            modifier = Modifier.fillMaxWidth(),
+            label = "后台地址",
+            placeholder = "https://music.example:8443/easymusic",
             enabled = !state.isProbing,
-            singleLine = true,
             isError = state.error != null,
-            label = { Text("后台地址") },
-            placeholder = { Text("https://music.example:8443/easymusic") },
-            shape = fieldShape,
-            colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = outlineColor),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Uri,
                 imeAction = ImeAction.Done,
@@ -200,26 +264,12 @@ private fun AddServerStep(
             Spacer(Modifier.height(8.dp))
         }
 
-        Button(
+        EasyMusicPrimaryButton(
+            text = if (state.error != null) "重试检测" else "检测并继续",
             onClick = onSubmit,
-            enabled = !state.isProbing,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp),
-            shape = RoundedCornerShape(27.dp),
-        ) {
-            if (state.isProbing) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                )
-                Spacer(Modifier.width(10.dp))
-                Text("正在检测后台…")
-            } else {
-                Text(if (state.error != null) "重试检测" else "检测并继续")
-            }
-        }
+            loading = state.isProbing,
+            loadingText = "正在检测后台…",
+        )
     }
 }
 
@@ -264,8 +314,15 @@ private fun PersonalLoginStep(
     var username by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
-    val fieldShape = RoundedCornerShape(14.dp)
-    val outlineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.42f)
+
+    fun submitLogin() {
+        notice = if (username.isBlank() || password.isBlank()) {
+            "请填写账号和密码"
+        } else {
+            password = ""
+            "后台已通过兼容检测，个人账号登录与会话管理将在下一阶段接入。"
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -273,7 +330,7 @@ private fun PersonalLoginStep(
             .safeDrawingPadding()
             .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 20.dp),
+            .padding(horizontal = 16.dp, vertical = 20.dp),
     ) {
         Spacer(Modifier.height(16.dp))
         Surface(
@@ -341,36 +398,29 @@ private fun PersonalLoginStep(
         )
         Spacer(Modifier.height(16.dp))
 
-        OutlinedTextField(
+        EasyMusicTextField(
             value = username,
             onValueChange = {
                 username = it
                 notice = ""
             },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = { Text("账号") },
-            shape = fieldShape,
-            colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = outlineColor),
+            label = "账号",
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
         )
         Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
+        EasyMusicTextField(
             value = password,
             onValueChange = {
                 password = it
                 notice = ""
             },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = { Text("密码") },
-            shape = fieldShape,
-            colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = outlineColor),
+            label = "密码",
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Password,
                 imeAction = ImeAction.Done,
             ),
+            keyboardActions = KeyboardActions(onDone = { submitLogin() }),
         )
 
         Spacer(Modifier.height(10.dp))
@@ -384,21 +434,9 @@ private fun PersonalLoginStep(
         )
         Spacer(Modifier.height(8.dp))
 
-        Button(
-            onClick = {
-                notice = if (username.isBlank() || password.isBlank()) {
-                    "请填写账号和密码"
-                } else {
-                    password = ""
-                    "后台已通过兼容检测，个人账号登录与会话管理将在下一阶段接入。"
-                }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp),
-            shape = RoundedCornerShape(27.dp),
-        ) {
-            Text("登录")
-        }
+        EasyMusicPrimaryButton(
+            text = "登录",
+            onClick = ::submitLogin,
+        )
     }
 }

@@ -3,9 +3,11 @@ package app.easymusic.android.server
 import ServiceInfo
 import readProblem
 import readServiceInfo
+import java.io.EOFException
 import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.cert.CertPathValidatorException
@@ -68,17 +70,22 @@ sealed interface ServerProbeResult {
     data class Failure(val error: ServerProbeError) : ServerProbeResult
 }
 
-fun evaluateServiceInfo(address: ServerAddress, info: ServiceInfo): ServerProbeResult {
+fun evaluateServiceInfo(
+    address: ServerAddress,
+    info: ServiceInfo,
+    requestIdHeader: String? = null,
+): ServerProbeResult {
     if (info.apiVersion != SUPPORTED_API_VERSION) {
         return ServerProbeResult.Failure(
             ServerProbeError.Incompatible(
-                "后台 API 版本不受支持（收到 ${info.apiVersion}，需要 $SUPPORTED_API_VERSION）"
+                "后台 API 版本不受支持（收到 ${info.apiVersion}，需要 $SUPPORTED_API_VERSION）",
+                requestIdHeader,
             )
         )
     }
     if (!info.audio) {
         return ServerProbeResult.Failure(
-            ServerProbeError.Incompatible("后台未提供基础音频播放能力")
+            ServerProbeError.Incompatible("后台未提供基础音频播放能力", requestIdHeader)
         )
     }
     return ServerProbeResult.Compatible(
@@ -115,7 +122,7 @@ fun evaluateInfoResponse(
                 ServerProbeError.Incompatible("服务信息内容不符合 EasyMusic v1 契约", requestIdHeader)
             )
         }
-        return evaluateServiceInfo(address, info)
+        return evaluateServiceInfo(address, info, requestIdHeader)
     }
 
     val problem = tryParseProblem(body)
@@ -145,16 +152,31 @@ private fun tryParseProblem(body: String) = try {
 }
 
 fun classifyProbeException(error: Throwable): ServerProbeError {
-    if (isCertificateThrowable(error)) {
-        val detail = when (error) {
-            is SSLPeerUnverifiedException -> "服务器证书与地址主机名不匹配，已拒绝连接"
-            is SSLHandshakeException -> "TLS 证书校验未通过，客户端不会跳过证书验证"
+    val chain = causeChain(error)
+
+    val hasExplicitCertFailure = chain.any {
+        it is SSLPeerUnverifiedException || it is CertificateException || it is CertPathValidatorException
+    }
+    val transportCause = chain.firstOrNull {
+        it is UnknownHostException ||
+            it is ConnectException ||
+            it is SocketTimeoutException ||
+            it is NoRouteToHostException ||
+            it is SocketException ||
+            it is EOFException
+    }
+    val sslCause = chain.firstOrNull { it is SSLException }
+
+    if (hasExplicitCertFailure || (sslCause != null && transportCause == null)) {
+        val detail = when {
+            chain.any { it is SSLPeerUnverifiedException } -> "服务器证书与地址主机名不匹配，已拒绝连接"
+            chain.any { it is SSLHandshakeException } -> "TLS 证书校验未通过，客户端不会跳过证书验证"
             else -> "HTTPS 证书无效或不受系统信任，已拒绝连接"
         }
         return ServerProbeError.CertificateError(detail)
     }
 
-    val detail = when (error) {
+    val detail = when (transportCause ?: error) {
         is UnknownHostException -> "无法解析服务器域名，请检查地址与网络连接"
         is ConnectException -> "无法连接到服务器端口，请确认服务已启动"
         is SocketTimeoutException -> "连接服务器超时，请检查网络或地址是否正确"
@@ -165,14 +187,13 @@ fun classifyProbeException(error: Throwable): ServerProbeError {
     return ServerProbeError.Unreachable(detail)
 }
 
-private fun isCertificateThrowable(error: Throwable): Boolean {
+private fun causeChain(error: Throwable): List<Throwable> {
+    val list = ArrayList<Throwable>()
     var cur: Throwable? = error
     val seen = HashSet<Throwable>()
     while (cur != null && seen.add(cur)) {
-        if (cur is SSLException || cur is CertificateException || cur is CertPathValidatorException) {
-            return true
-        }
+        list.add(cur)
         cur = cur.cause
     }
-    return false
+    return list
 }
