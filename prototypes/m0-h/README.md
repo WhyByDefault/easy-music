@@ -2,7 +2,7 @@
 
 [任务 #32](https://github.com/yongchangsong/easy-music/issues/32) · [正式规格](../../docs/specs/p2.md) · [维护者确认的视觉基线](../../android/DESIGN.md)
 
-**结论**　M0-H 主要视觉与交互已由维护者确认。下表为补齐两项演示后的本地验收，三条原型条件均有实机证据。验收版 0.1.1（2）仅补充后台选择、可变队列和快照恢复。未进行官方发布或远端关票。
+**结论**　M0-H 主要视觉与交互已由维护者确认。下表为补齐两项演示后的本地验收，三条原型条件均有实机证据。验收版 0.1.1（2）仅补充后台选择、可变队列和快照恢复。验收时尚未关票，后续交付见 [P2 交接记录](../../docs/tasks/p2/README.md)。
 
 ## 重现
 
@@ -10,6 +10,8 @@
 
 ```sh
 android/gradlew -p prototypes/m0-h :app:assembleDebug :app:lintDebug
+# 缓存就绪后，日常本地验证含队列快照回归
+./scripts/local.sh --prototype
 adb install -r prototypes/m0-h/app/build/outputs/apk/debug/app-debug.apk
 ```
 
@@ -37,3 +39,16 @@ adb install -r prototypes/m0-h/app/build/outputs/apk/debug/app-debug.apk
 真机安装及冷启动通过。Debug 构建通过。Lint 首次离线缓存不全，按原依赖联网复验通过，0 错误、34 警告（23 项未使用资源、6 项矢量路径、3 项版本提示、应用图标与偏移写法各 1 项）。不升级依赖或修改正式客户端。
 
 仓库根目录运行 `./scripts/local.sh ./scripts/check.sh` 退出码为 0。末组 53 项测试中因缺少 ffmpeg 和 ffprobe 跳过 27 项，未作为媒体验收通过。
+
+## 固定版本归档
+
+从仓库根目录执行以下命令，需要本地包含 #32 合并提交。只导出[清单](archive.json)指定的历史文件，不含正式应用、其他候选、安装包、工作区改动或签名。验收记录保留当时的描述。全仓规格及许可文档指向包外的延伸资料请在原仓查阅。
+
+```sh
+~/.workflow/scripts/archive-prototype prototypes/m0-h/archive.json tmp/P2-01-M0-H.zip
+unzip -n tmp/P2-01-M0-H.zip -d tmp/P2-01-M0-H
+cd tmp/P2-01-M0-H
+android/gradlew -p prototypes/m0-h --offline :app:assembleDebug :app:lintDebug
+```
+
+使用新的输出路径和空目录。ZIP 内 manifest.json 记录提交和逐文件 SHA-256。解包构建依赖本机已有 SDK 和 Gradle 缓存。根目录统一检查核对当前清单、应用身份、工具指纹和证据引用。历史文件与当前版本有意分叉时，保留原归档并为新版本建立独立清单与检查。
