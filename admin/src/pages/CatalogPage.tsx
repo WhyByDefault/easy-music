@@ -146,6 +146,7 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
     setDetailLoading(true)
     setError(null)
     setQuality("original")
+    void probeSelectedAudio(track.id, "original")
     try {
       const [avail, copyPage] = await Promise.all([
         api.getTrackAvailability(track.id),
@@ -153,7 +154,6 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
       ])
       setAvailability(avail)
       setCopies(copyPage.items)
-      void probeSelectedAudio(track.id, "original")
     } catch (err) {
       const desc = describeApiError(localeRef.current, err)
       setDetailError({ message: desc.message, requestId: desc.requestId })

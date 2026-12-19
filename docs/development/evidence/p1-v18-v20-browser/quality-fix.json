@@ -1,0 +1,10 @@
+{
+  "baseline": "f2efbed",
+  "detailLatencyMs": 700,
+  "selected": "aac_128",
+  "playerRequest": "aac_128",
+  "responseXQuality": "aac_128",
+  "normalRetry": true,
+  "fixture": "synthetic",
+  "screenshotSha256": "37d995178e83b476449a6531f33e001b962c6d0bce9fa23eb7957f41b1ab8d27"
+}
