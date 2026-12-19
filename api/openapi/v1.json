@@ -7002,6 +7002,182 @@
           }
         }
       }
+    },
+    "/v1/admin/overview": {
+      "get": {
+        "operationId": "adminOverview",
+        "description": "管理员专用的曲库与运行概览接口，返回采样时间、曲库数量、失联来源与转码缓存摘要，不含个人听歌活动或本机路径。",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "管理员概览摘要",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOverview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未认证或会话已失效",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "需要管理员权限",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "暂不可用",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/diagnostics": {
+      "get": {
+        "operationId": "adminDiagnostics",
+        "description": "管理员专用的脱敏诊断接口，返回采样时间、配置来源与部署锁定状态、失联来源及最近脱敏错误与追踪号，不含凭据、路径或个人活动。",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "管理员脱敏诊断信息",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminDiagnostics"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未认证或会话已失效",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "需要管理员权限",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "暂不可用",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/NoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -8552,6 +8728,193 @@
           "supportedQualities",
           "profileVersion"
         ]
+      },
+      "AdminDegradedSource": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "latestScanId"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "degraded",
+              "suspected_empty"
+            ]
+          },
+          "latestScanId": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "AdminOverview": {
+        "type": "object",
+        "required": [
+          "sampledAt",
+          "totalTracks",
+          "activeTracks",
+          "delistedTracks",
+          "unavailableTracks",
+          "missingTracks",
+          "sourceCount",
+          "degradedSources",
+          "transcode"
+        ],
+        "properties": {
+          "sampledAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "totalTracks": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "activeTracks": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "delistedTracks": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "unavailableTracks": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "missingTracks": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sourceCount": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "degradedSources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminDegradedSource"
+            }
+          },
+          "transcode": {
+            "$ref": "#/components/schemas/AdminTranscodeStatus"
+          }
+        }
+      },
+      "AdminConfigEntry": {
+        "type": "object",
+        "required": [
+          "key",
+          "value",
+          "source",
+          "locked",
+          "sensitive"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "value": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "default",
+              "db",
+              "file",
+              "env"
+            ]
+          },
+          "locked": {
+            "type": "boolean"
+          },
+          "sensitive": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AdminDiagnosticError": {
+        "type": "object",
+        "required": [
+          "at",
+          "requestId",
+          "route",
+          "status",
+          "code",
+          "latencyMs"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 400,
+            "maximum": 599
+          },
+          "code": {
+            "type": "string"
+          },
+          "latencyMs": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
+      },
+      "AdminDiagnostics": {
+        "type": "object",
+        "required": [
+          "sampledAt",
+          "config",
+          "degradedSources",
+          "recentErrors"
+        ],
+        "properties": {
+          "sampledAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "config": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminConfigEntry"
+            }
+          },
+          "degradedSources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminDegradedSource"
+            }
+          },
+          "recentErrors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminDiagnosticError"
+            }
+          }
+        }
       }
     },
     "parameters": {

@@ -47,6 +47,19 @@ private fun readLong(v: Any?, minVal: Long?, maxVal: Long?): Long {
     return n
 }
 
+private fun readDouble(v: Any?, minVal: Double?, maxVal: Double?): Double {
+    val n = when (v) {
+        is Int -> v.toDouble()
+        is Long -> v.toDouble()
+        is Double -> v
+        else -> throw ClassCastException("预期数值")
+    }
+    if (!n.isFinite()) throw IllegalArgumentException("非有限数值")
+    if (minVal != null && n < minVal) throw IllegalArgumentException("数值过小")
+    if (maxVal != null && n > maxVal) throw IllegalArgumentException("数值过大")
+    return n
+}
+
 private inline fun <T> readList(v: Any?, minItems: Int?, maxItems: Int?, parse: (Any?) -> T): List<T> {
     val arr = v as JSONArray
     if (minItems != null && arr.length() < minItems) throw IllegalArgumentException("数组元素过少")
@@ -720,4 +733,83 @@ fun readAdminTranscodeStatus(o: JSONObject) = AdminTranscodeStatus(
     readString(o.get("cleanupScope"), 1, null, null, null, false),
     readList(o.get("supportedQualities"), null, null) { v0 -> readString(v0, null, null, setOf("original", "aac_256", "aac_128", "aac_64"), null, false) },
     readString(o.get("profileVersion"), 1, null, null, null, false)
+)
+
+data class AdminDegradedSource(
+    val id: String,
+    val status: String,
+    val latestScanId: String,
+)
+fun readAdminDegradedSource(o: JSONObject) = AdminDegradedSource(
+    readString(o.get("id"), 1, null, null, null, false),
+    readString(o.get("status"), null, null, setOf("degraded", "suspected_empty"), null, false),
+    readString(o.get("latestScanId"), 1, null, null, null, false)
+)
+
+data class AdminOverview(
+    val sampledAt: String,
+    val totalTracks: Long,
+    val activeTracks: Long,
+    val delistedTracks: Long,
+    val unavailableTracks: Long,
+    val missingTracks: Long,
+    val sourceCount: Long,
+    val degradedSources: List<AdminDegradedSource>,
+    val transcode: AdminTranscodeStatus,
+)
+fun readAdminOverview(o: JSONObject) = AdminOverview(
+    readString(o.get("sampledAt"), null, null, null, null, true),
+    readLong(o.get("totalTracks"), 0L, null),
+    readLong(o.get("activeTracks"), 0L, null),
+    readLong(o.get("delistedTracks"), 0L, null),
+    readLong(o.get("unavailableTracks"), 0L, null),
+    readLong(o.get("missingTracks"), 0L, null),
+    readLong(o.get("sourceCount"), 0L, null),
+    readList(o.get("degradedSources"), null, null) { v0 -> readAdminDegradedSource(v0 as JSONObject) },
+    readAdminTranscodeStatus(o.get("transcode") as JSONObject)
+)
+
+data class AdminConfigEntry(
+    val key: String,
+    val value: String,
+    val source: String,
+    val locked: Boolean,
+    val sensitive: Boolean,
+)
+fun readAdminConfigEntry(o: JSONObject) = AdminConfigEntry(
+    readString(o.get("key"), 1, null, null, null, false),
+    o.get("value") as String,
+    readString(o.get("source"), null, null, setOf("default", "db", "file", "env"), null, false),
+    o.get("locked") as Boolean,
+    o.get("sensitive") as Boolean
+)
+
+data class AdminDiagnosticError(
+    val at: String,
+    val requestId: String,
+    val route: String,
+    val status: Int,
+    val code: String,
+    val latencyMs: Double,
+)
+fun readAdminDiagnosticError(o: JSONObject) = AdminDiagnosticError(
+    readString(o.get("at"), null, null, null, null, true),
+    o.get("requestId") as String,
+    o.get("route") as String,
+    readInt(o.get("status"), 400, 599),
+    o.get("code") as String,
+    readDouble(o.get("latencyMs"), 0.0, null)
+)
+
+data class AdminDiagnostics(
+    val sampledAt: String,
+    val config: List<AdminConfigEntry>,
+    val degradedSources: List<AdminDegradedSource>,
+    val recentErrors: List<AdminDiagnosticError>,
+)
+fun readAdminDiagnostics(o: JSONObject) = AdminDiagnostics(
+    readString(o.get("sampledAt"), null, null, null, null, true),
+    readList(o.get("config"), null, null) { v0 -> readAdminConfigEntry(v0 as JSONObject) },
+    readList(o.get("degradedSources"), null, null) { v0 -> readAdminDegradedSource(v0 as JSONObject) },
+    readList(o.get("recentErrors"), null, null) { v0 -> readAdminDiagnosticError(v0 as JSONObject) }
 )

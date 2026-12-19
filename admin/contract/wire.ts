@@ -1014,3 +1014,112 @@ export function readAdminTranscodeStatus(value: unknown): AdminTranscodeStatus {
   if (!isAdminTranscodeStatus(value)) throw Error("契约不匹配")
   return value
 }
+
+export interface AdminDegradedSource {
+  id: string
+  status: "degraded" | "suspected_empty"
+  latestScanId: string
+}
+export function isAdminDegradedSource(value: unknown): value is AdminDegradedSource {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.id === "string" && o.id.length >= 1) &&
+    (typeof o.status === "string" && (o.status === "degraded" || o.status === "suspected_empty")) &&
+    (typeof o.latestScanId === "string" && o.latestScanId.length >= 1)
+}
+export function readAdminDegradedSource(value: unknown): AdminDegradedSource {
+  if (!isAdminDegradedSource(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface AdminOverview {
+  sampledAt: string
+  totalTracks: number
+  activeTracks: number
+  delistedTracks: number
+  unavailableTracks: number
+  missingTracks: number
+  sourceCount: number
+  degradedSources: AdminDegradedSource[]
+  transcode: AdminTranscodeStatus
+}
+export function isAdminOverview(value: unknown): value is AdminOverview {
+  if (!isRecord(value)) return false
+  const o = value
+  return isIsoUtcDateTime(o.sampledAt) &&
+    (typeof o.totalTracks === "number" && Number.isSafeInteger(o.totalTracks) && o.totalTracks >= 0) &&
+    (typeof o.activeTracks === "number" && Number.isSafeInteger(o.activeTracks) && o.activeTracks >= 0) &&
+    (typeof o.delistedTracks === "number" && Number.isSafeInteger(o.delistedTracks) && o.delistedTracks >= 0) &&
+    (typeof o.unavailableTracks === "number" && Number.isSafeInteger(o.unavailableTracks) && o.unavailableTracks >= 0) &&
+    (typeof o.missingTracks === "number" && Number.isSafeInteger(o.missingTracks) && o.missingTracks >= 0) &&
+    (typeof o.sourceCount === "number" && Number.isSafeInteger(o.sourceCount) && o.sourceCount >= 0) &&
+    (Array.isArray(o.degradedSources) && o.degradedSources.every((v0: unknown) => isAdminDegradedSource(v0))) &&
+    isAdminTranscodeStatus(o.transcode)
+}
+export function readAdminOverview(value: unknown): AdminOverview {
+  if (!isAdminOverview(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface AdminConfigEntry {
+  key: string
+  value: string
+  source: "default" | "db" | "file" | "env"
+  locked: boolean
+  sensitive: boolean
+}
+export function isAdminConfigEntry(value: unknown): value is AdminConfigEntry {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.key === "string" && o.key.length >= 1) &&
+    typeof o.value === "string" &&
+    (typeof o.source === "string" && (o.source === "default" || o.source === "db" || o.source === "file" || o.source === "env")) &&
+    typeof o.locked === "boolean" &&
+    typeof o.sensitive === "boolean"
+}
+export function readAdminConfigEntry(value: unknown): AdminConfigEntry {
+  if (!isAdminConfigEntry(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface AdminDiagnosticError {
+  at: string
+  requestId: string
+  route: string
+  status: number
+  code: string
+  latencyMs: number
+}
+export function isAdminDiagnosticError(value: unknown): value is AdminDiagnosticError {
+  if (!isRecord(value)) return false
+  const o = value
+  return isIsoUtcDateTime(o.at) &&
+    typeof o.requestId === "string" &&
+    typeof o.route === "string" &&
+    (typeof o.status === "number" && Number.isInteger(o.status) && o.status >= -2147483648 && o.status <= 2147483647 && o.status >= 400 && o.status <= 599) &&
+    typeof o.code === "string" &&
+    (typeof o.latencyMs === "number" && Number.isFinite(o.latencyMs) && o.latencyMs >= 0)
+}
+export function readAdminDiagnosticError(value: unknown): AdminDiagnosticError {
+  if (!isAdminDiagnosticError(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface AdminDiagnostics {
+  sampledAt: string
+  config: AdminConfigEntry[]
+  degradedSources: AdminDegradedSource[]
+  recentErrors: AdminDiagnosticError[]
+}
+export function isAdminDiagnostics(value: unknown): value is AdminDiagnostics {
+  if (!isRecord(value)) return false
+  const o = value
+  return isIsoUtcDateTime(o.sampledAt) &&
+    (Array.isArray(o.config) && o.config.every((v0: unknown) => isAdminConfigEntry(v0))) &&
+    (Array.isArray(o.degradedSources) && o.degradedSources.every((v0: unknown) => isAdminDegradedSource(v0))) &&
+    (Array.isArray(o.recentErrors) && o.recentErrors.every((v0: unknown) => isAdminDiagnosticError(v0)))
+}
+export function readAdminDiagnostics(value: unknown): AdminDiagnostics {
+  if (!isAdminDiagnostics(value)) throw Error("契约不匹配")
+  return value
+}

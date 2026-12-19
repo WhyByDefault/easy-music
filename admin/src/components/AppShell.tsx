@@ -7,9 +7,12 @@ import {
   AuditIcon,
   BrandMark,
   CloseIcon,
+  FolderIcon,
   GlobeIcon,
   LogoutIcon,
   MenuIcon,
+  MusicIcon,
+  OverviewIcon,
   UsersIcon,
   UserShieldIcon,
 } from "./Icons.tsx"
@@ -109,6 +112,21 @@ export function AppShell({
     label: string
     icon: ReactNode
   }> = [
+    {
+      route: "/admin/overview",
+      label: t(locale, "nav.overview"),
+      icon: <OverviewIcon className="h-4 w-4 shrink-0" />,
+    },
+    {
+      route: "/admin/sources",
+      label: t(locale, "nav.sources"),
+      icon: <FolderIcon className="h-4 w-4 shrink-0" />,
+    },
+    {
+      route: "/admin/catalog",
+      label: t(locale, "nav.catalog"),
+      icon: <MusicIcon className="h-4 w-4 shrink-0" />,
+    },
     {
       route: "/admin/users",
       label: t(locale, "nav.users"),

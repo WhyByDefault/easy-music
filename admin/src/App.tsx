@@ -23,9 +23,12 @@ import {
 } from "./lib/sessionStore.ts"
 import { AccountPage } from "./pages/AccountPage.tsx"
 import { AuditPage } from "./pages/AuditPage.tsx"
+import { CatalogPage } from "./pages/CatalogPage.tsx"
 import { ForbiddenPage } from "./pages/ForbiddenPage.tsx"
 import { LoginPage } from "./pages/LoginPage.tsx"
+import { OverviewPage } from "./pages/OverviewPage.tsx"
 import { SetupPage } from "./pages/SetupPage.tsx"
+import { SourcesPage } from "./pages/SourcesPage.tsx"
 import { UsersPage } from "./pages/UsersPage.tsx"
 
 export function App() {
@@ -381,7 +384,13 @@ export function App() {
   }
 
   const activeRoute: ProtectedAdminRoute =
-    guarded && (guarded.target === "/admin/users" || guarded.target === "/admin/audit" || guarded.target === "/admin/account")
+    guarded &&
+    (guarded.target === "/admin/overview" ||
+      guarded.target === "/admin/sources" ||
+      guarded.target === "/admin/catalog" ||
+      guarded.target === "/admin/users" ||
+      guarded.target === "/admin/audit" ||
+      guarded.target === "/admin/account")
       ? guarded.target
       : "/admin/users"
 
@@ -396,7 +405,13 @@ export function App() {
       signingOut={signingOut}
       onSignOut={() => void handleSignOut()}
     >
-      {activeRoute === "/admin/users" ? (
+      {activeRoute === "/admin/overview" ? (
+        <OverviewPage api={api} locale={locale} onNavigate={(next) => navigate(next)} />
+      ) : activeRoute === "/admin/sources" ? (
+        <SourcesPage api={api} locale={locale} />
+      ) : activeRoute === "/admin/catalog" ? (
+        <CatalogPage api={api} locale={locale} />
+      ) : activeRoute === "/admin/users" ? (
         <UsersPage
           api={api}
           locale={locale}

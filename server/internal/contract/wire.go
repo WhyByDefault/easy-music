@@ -362,3 +362,45 @@ type AdminTranscodeStatus struct {
 	SupportedQualities []string `json:"supportedQualities"`
 	ProfileVersion     string   `json:"profileVersion"`
 }
+
+type AdminDegradedSource struct {
+	ID           string `json:"id"`
+	Status       string `json:"status"`
+	LatestScanID string `json:"latestScanId"`
+}
+
+type AdminOverview struct {
+	SampledAt         string                `json:"sampledAt"`
+	TotalTracks       int64                 `json:"totalTracks"`
+	ActiveTracks      int64                 `json:"activeTracks"`
+	DelistedTracks    int64                 `json:"delistedTracks"`
+	UnavailableTracks int64                 `json:"unavailableTracks"`
+	MissingTracks     int64                 `json:"missingTracks"`
+	SourceCount       int64                 `json:"sourceCount"`
+	DegradedSources   []AdminDegradedSource `json:"degradedSources"`
+	Transcode         AdminTranscodeStatus  `json:"transcode"`
+}
+
+type AdminConfigEntry struct {
+	Key       string `json:"key"`
+	Value     string `json:"value"`
+	Source    string `json:"source"`
+	Locked    bool   `json:"locked"`
+	Sensitive bool   `json:"sensitive"`
+}
+
+type AdminDiagnosticError struct {
+	At        string  `json:"at"`
+	RequestID string  `json:"requestId"`
+	Route     string  `json:"route"`
+	Status    int     `json:"status"`
+	Code      string  `json:"code"`
+	LatencyMs float64 `json:"latencyMs"`
+}
+
+type AdminDiagnostics struct {
+	SampledAt       string                 `json:"sampledAt"`
+	Config          []AdminConfigEntry     `json:"config"`
+	DegradedSources []AdminDegradedSource  `json:"degradedSources"`
+	RecentErrors    []AdminDiagnosticError `json:"recentErrors"`
+}

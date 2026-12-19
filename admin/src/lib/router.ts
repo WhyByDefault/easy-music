@@ -3,12 +3,21 @@ export const ADMIN_BASE_PATH = "/admin"
 export type AdminRoute =
   | "/admin/setup"
   | "/admin/login"
+  | "/admin/overview"
+  | "/admin/sources"
+  | "/admin/catalog"
   | "/admin/users"
   | "/admin/audit"
   | "/admin/account"
   | "/admin/forbidden"
 
-export type ProtectedAdminRoute = "/admin/users" | "/admin/audit" | "/admin/account"
+export type ProtectedAdminRoute =
+  | "/admin/overview"
+  | "/admin/sources"
+  | "/admin/catalog"
+  | "/admin/users"
+  | "/admin/audit"
+  | "/admin/account"
 
 export type AuthPhase =
   | "booting"
@@ -18,6 +27,9 @@ export type AuthPhase =
   | "authenticated"
 
 const PROTECTED_ROUTES: ReadonlySet<string> = new Set<ProtectedAdminRoute>([
+  "/admin/overview",
+  "/admin/sources",
+  "/admin/catalog",
   "/admin/users",
   "/admin/audit",
   "/admin/account",
@@ -26,6 +38,9 @@ const PROTECTED_ROUTES: ReadonlySet<string> = new Set<ProtectedAdminRoute>([
 const ALL_ROUTES: ReadonlySet<string> = new Set<AdminRoute>([
   "/admin/setup",
   "/admin/login",
+  "/admin/overview",
+  "/admin/sources",
+  "/admin/catalog",
   "/admin/users",
   "/admin/audit",
   "/admin/account",

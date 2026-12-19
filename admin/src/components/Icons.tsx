@@ -32,6 +32,35 @@ export function BrandMark({ className }: IconProps) {
   )
 }
 
+export function OverviewIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps(className)}>
+      <rect x="3" y="3" width="6" height="6" rx="1.2" />
+      <rect x="11" y="3" width="6" height="6" rx="1.2" />
+      <rect x="3" y="11" width="6" height="6" rx="1.2" />
+      <rect x="11" y="11" width="6" height="6" rx="1.2" />
+    </svg>
+  )
+}
+
+export function FolderIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps(className)}>
+      <path d="M3 5.5A1.5 1.5 0 0 1 4.5 4h3.8l1.6 2h5.6A1.5 1.5 0 0 1 17 7.5v7A1.5 1.5 0 0 1 15.5 16h-11A1.5 1.5 0 0 1 3 14.5v-9Z" />
+    </svg>
+  )
+}
+
+export function MusicIcon({ className }: IconProps) {
+  return (
+    <svg {...baseProps(className)}>
+      <path d="M8 14.5V5.5l8-2v9" />
+      <circle cx="5.75" cy="14.5" r="2.25" />
+      <circle cx="13.75" cy="12.5" r="2.25" />
+    </svg>
+  )
+}
+
 export function UsersIcon({ className }: IconProps) {
   return (
     <svg {...baseProps(className)}>

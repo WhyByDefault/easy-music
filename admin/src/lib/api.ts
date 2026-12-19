@@ -1,22 +1,46 @@
 import {
   isProblem,
+  readAdminDiagnostics,
+  readAdminOverview,
   readAdminStatus,
+  readAdminTranscodeStatus,
   readAuditPage,
   readAuthSessionResponse,
   readAuthUser,
   readBootstrapStatus,
+  readCatalogCopyPage,
+  readCatalogFindingPage,
+  readCatalogScan,
+  readCatalogSourcePage,
+  readCatalogTrackAvailability,
+  readCatalogTrackPage,
+  readCatalogUploadBatch,
   readCurrentAuthResponse,
   readMemberPage,
+  readMemberSearchPage,
+  readMemberTrack,
   readServiceInfo,
   readSessionPage,
+  type AdminDiagnostics,
+  type AdminOverview,
   type AdminStatus,
+  type AdminTranscodeStatus,
   type AuditPage,
   type AuthSessionResponse,
   type AuthUser,
   type BootstrapStatus,
+  type CatalogCopyPage,
+  type CatalogFindingPage,
+  type CatalogScan,
+  type CatalogSourcePage,
+  type CatalogTrackAvailability,
+  type CatalogTrackPage,
+  type CatalogUploadBatch,
   type CurrentAuthResponse,
   type FieldError,
   type MemberPage,
+  type MemberSearchPage,
+  type MemberTrack,
   type ServiceInfo,
   type SessionPage,
 } from "../../contract/wire.ts"
@@ -105,6 +129,15 @@ function buildPageQuery(params?: PageParams): string {
   return encoded ? `?${encoded}` : ""
 }
 
+export interface AudioProbeResult {
+  status: number
+  contentType: string
+  contentLength: number | null
+  actualQuality: string
+  acceptRanges: string
+  etag: string
+}
+
 export interface AdminApiClient {
   getBootstrapStatus(signal?: AbortSignal): Promise<BootstrapStatus>
   getServiceInfo(signal?: AbortSignal): Promise<ServiceInfo>
@@ -120,6 +153,58 @@ export interface AdminApiClient {
   logout(signal?: AbortSignal): Promise<void>
   getMe(signal?: AbortSignal): Promise<CurrentAuthResponse>
   getAdminStatus(signal?: AbortSignal): Promise<AdminStatus>
+  getAdminOverview(signal?: AbortSignal): Promise<AdminOverview>
+  getAdminDiagnostics(signal?: AbortSignal): Promise<AdminDiagnostics>
+  getTranscodeStatus(signal?: AbortSignal): Promise<AdminTranscodeStatus>
+  clearTranscodeCache(signal?: AbortSignal): Promise<void>
+  listSources(params?: PageParams, signal?: AbortSignal): Promise<CatalogSourcePage>
+  createSource(
+    input: { path: string; probe?: string },
+    signal?: AbortSignal,
+  ): Promise<CatalogScan>
+  startScan(
+    sourceId: string,
+    mode: "full" | "incremental",
+    signal?: AbortSignal,
+  ): Promise<CatalogScan>
+  getScan(scanId: string, signal?: AbortSignal): Promise<CatalogScan>
+  listScanFindings(
+    scanId: string,
+    params?: PageParams,
+    signal?: AbortSignal,
+  ): Promise<CatalogFindingPage>
+  cancelScan(scanId: string, signal?: AbortSignal): Promise<CatalogScan>
+  confirmEmptyScan(scanId: string, signal?: AbortSignal): Promise<CatalogScan>
+  listCatalogTracks(params?: PageParams, signal?: AbortSignal): Promise<CatalogTrackPage>
+  listTrackCopies(
+    trackId: string,
+    params?: PageParams,
+    signal?: AbortSignal,
+  ): Promise<CatalogCopyPage>
+  getTrackAvailability(
+    trackId: string,
+    signal?: AbortSignal,
+  ): Promise<CatalogTrackAvailability>
+  delistTrack(trackId: string, signal?: AbortSignal): Promise<CatalogTrackAvailability>
+  restoreTrack(trackId: string, signal?: AbortSignal): Promise<CatalogTrackAvailability>
+  searchCatalog(
+    query: string,
+    params?: PageParams,
+    signal?: AbortSignal,
+  ): Promise<MemberSearchPage>
+  getMemberTrack(trackId: string, signal?: AbortSignal): Promise<MemberTrack>
+  getUploadBatch(batchId: string, signal?: AbortSignal): Promise<CatalogUploadBatch>
+  uploadBatch(
+    batchId: string,
+    itemIds: string[],
+    files: File[],
+    signal?: AbortSignal,
+  ): Promise<CatalogUploadBatch>
+  probeAudio(
+    trackId: string,
+    quality: "original" | "aac_256" | "aac_128" | "aac_64",
+    signal?: AbortSignal,
+  ): Promise<AudioProbeResult>
   listMembers(params?: PageParams, signal?: AbortSignal): Promise<MemberPage>
   createMember(
     input: { username: string; password: string; displayName?: string; role: "admin" | "member" },
@@ -523,6 +608,345 @@ export function createAdminApiClient(options: AdminApiClientOptions = {}): Admin
         notifyAuthLoss: true,
         signal,
       })
+    },
+
+    getAdminOverview(signal?: AbortSignal) {
+      return requestJSON("GET", "/v1/admin/overview", readAdminOverview, {
+        allowRefreshRetry: true,
+        notifyAuthLoss: true,
+        signal,
+      })
+    },
+
+    getAdminDiagnostics(signal?: AbortSignal) {
+      return requestJSON("GET", "/v1/admin/diagnostics", readAdminDiagnostics, {
+        allowRefreshRetry: true,
+        notifyAuthLoss: true,
+        signal,
+      })
+    },
+
+    getTranscodeStatus(signal?: AbortSignal) {
+      return requestJSON("GET", "/v1/admin/transcode", readAdminTranscodeStatus, {
+        allowRefreshRetry: true,
+        notifyAuthLoss: true,
+        signal,
+      })
+    },
+
+    clearTranscodeCache(signal?: AbortSignal) {
+      return requestNoContent("DELETE", "/v1/admin/transcode/cache", {
+        sendCsrf: true,
+        allowRefreshRetry: true,
+        notifyAuthLoss: true,
+        signal,
+      })
+    },
+
+    listSources(params?: PageParams, signal?: AbortSignal) {
+      return requestJSON(
+        "GET",
+        `/v1/admin/catalog/sources${buildPageQuery(params)}`,
+        readCatalogSourcePage,
+        {
+          allowRefreshRetry: true,
+          notifyAuthLoss: true,
+          signal,
+        },
+      )
+    },
+
+    createSource(input, signal?: AbortSignal) {
+      const body: Record<string, string> = { path: input.path.trim() }
+      if (input.probe && input.probe.trim()) {
+        body.probe = input.probe.trim()
+      }
+      return requestJSON("POST", "/v1/admin/catalog/sources", readCatalogScan, {
+        body,
+        sendCsrf: true,
+        allowRefreshRetry: true,
+        notifyAuthLoss: true,
+        signal,
+      })
+    },
+
+    startScan(sourceId, mode, signal?: AbortSignal) {
+      return requestJSON(
+        "POST",
+        `/v1/admin/catalog/sources/${encodeURIComponent(sourceId)}/scans`,
+        readCatalogScan,
+        {
+          body: { mode },
+          sendCsrf: true,
+          allowRefreshRetry: true,
+          notifyAuthLoss: true,
+          signal,
+        },
+      )
+    },
+
+    getScan(scanId, signal?: AbortSignal) {
+      return requestJSON(
+        "GET",
+        `/v1/admin/catalog/scans/${encodeURIComponent(scanId)}`,
+        readCatalogScan,
+        {
+          allowRefreshRetry: true,
+          notifyAuthLoss: true,
+          signal,
+        },
+      )
+    },
+
+    listScanFindings(scanId, params?: PageParams, signal?: AbortSignal) {
+      return requestJSON(
+        "GET",
+        `/v1/admin/catalog/scans/${encodeURIComponent(scanId)}/findings${buildPageQuery(params)}`,
+        readCatalogFindingPage,
+        {
+          allowRefreshRetry: true,
+          notifyAuthLoss: true,
+          signal,
+        },
+      )
+    },
+
+    cancelScan(scanId, signal?: AbortSignal) {
+      return requestJSON(
+        "POST",
+        `/v1/admin/catalog/scans/${encodeURIComponent(scanId)}/cancel`,
+        readCatalogScan,
+        {
+          sendCsrf: true,
+          allowRefreshRetry: true,
+          notifyAuthLoss: true,
+          signal,
+        },
+      )
+    },
+
+    confirmEmptyScan(scanId, signal?: AbortSignal) {
+      return requestJSON(
+        "POST",
+        `/v1/admin/catalog/scans/${encodeURIComponent(scanId)}/confirm-empty`,
+        readCatalogScan,
+        {
+          sendCsrf: true,
+          allowRefreshRetry: true,
+          notifyAuthLoss: true,
+          signal,
+        },
+      )
+    },
+
+    listCatalogTracks(params?: PageParams, signal?: AbortSignal) {
+      return requestJSON(
+        "GET",
+        `/v1/admin/catalog/tracks${buildPageQuery(params)}`,
+        readCatalogTrackPage,
+        {
+          allowRefreshRetry: true,
+          notifyAuthLoss: true,
+          signal,
+        },
+      )
+    },
+
+    listTrackCopies(trackId, params?: PageParams, signal?: AbortSignal) {
+      return requestJSON(
+        "GET",
+        `/v1/admin/catalog/tracks/${encodeURIComponent(trackId)}/copies${buildPageQuery(params)}`,
+        readCatalogCopyPage,
+        {
+          allowRefreshRetry: true,
+          notifyAuthLoss: true,
+          signal,
+        },
+      )
+    },
+
+    getTrackAvailability(trackId, signal?: AbortSignal) {
+      return requestJSON(
+        "GET",
+        `/v1/admin/catalog/tracks/${encodeURIComponent(trackId)}/availability`,
+        readCatalogTrackAvailability,
+        {
+          allowRefreshRetry: true,
+          notifyAuthLoss: true,
+          signal,
+        },
+      )
+    },
+
+    delistTrack(trackId, signal?: AbortSignal) {
+      return requestJSON(
+        "POST",
+        `/v1/admin/catalog/tracks/${encodeURIComponent(trackId)}/delist`,
+        readCatalogTrackAvailability,
+        {
+          sendCsrf: true,
+          allowRefreshRetry: true,
+          notifyAuthLoss: true,
+          signal,
+        },
+      )
+    },
+
+    restoreTrack(trackId, signal?: AbortSignal) {
+      return requestJSON(
+        "POST",
+        `/v1/admin/catalog/tracks/${encodeURIComponent(trackId)}/restore`,
+        readCatalogTrackAvailability,
+        {
+          sendCsrf: true,
+          allowRefreshRetry: true,
+          notifyAuthLoss: true,
+          signal,
+        },
+      )
+    },
+
+    searchCatalog(query, params?: PageParams, signal?: AbortSignal) {
+      const qs = new URLSearchParams()
+      qs.set("q", query)
+      if (params?.limit !== undefined) qs.set("limit", String(params.limit))
+      if (params?.cursor) qs.set("cursor", params.cursor)
+      return requestJSON(
+        "GET",
+        `/v1/catalog/search?${qs.toString()}`,
+        readMemberSearchPage,
+        {
+          allowRefreshRetry: true,
+          notifyAuthLoss: true,
+          signal,
+        },
+      )
+    },
+
+    getMemberTrack(trackId, signal?: AbortSignal) {
+      return requestJSON(
+        "GET",
+        `/v1/catalog/tracks/${encodeURIComponent(trackId)}`,
+        readMemberTrack,
+        {
+          allowRefreshRetry: true,
+          notifyAuthLoss: true,
+          signal,
+        },
+      )
+    },
+
+    getUploadBatch(batchId, signal?: AbortSignal) {
+      return requestJSON(
+        "GET",
+        `/v1/admin/catalog/uploads/${encodeURIComponent(batchId)}`,
+        readCatalogUploadBatch,
+        {
+          allowRefreshRetry: true,
+          notifyAuthLoss: true,
+          signal,
+        },
+      )
+    },
+
+    async uploadBatch(batchId, itemIds, files, signal?: AbortSignal) {
+      const doUpload = async () => {
+        const form = new FormData()
+        form.append("itemIds", itemIds.join(","))
+        for (const file of files) {
+          form.append("files", file, file.name)
+        }
+        const headers = new Headers()
+        headers.set("Accept", "application/json")
+        const csrf = resolveCsrfToken()
+        if (csrf) {
+          headers.set(CSRF_HEADER_NAME, csrf)
+        }
+        let response: Response
+        try {
+          response = await fetchFn(`/v1/admin/catalog/uploads/${encodeURIComponent(batchId)}`, {
+            method: "POST",
+            credentials: "same-origin",
+            headers,
+            body: form,
+            signal,
+          })
+        } catch (err) {
+          if (isAbortError(err)) {
+            throw new ApiError({ kind: "aborted", detail: "Request aborted" })
+          }
+          throw new ApiError({ kind: "network", detail: "Network request failed" })
+        }
+        if (!response.ok) {
+          throw await parseErrorResponse(response)
+        }
+        const raw: unknown = await response.json()
+        try {
+          return readCatalogUploadBatch(raw)
+        } catch {
+          throw new ApiError({
+            kind: "contract",
+            detail: "Invalid upload response contract",
+            requestId: response.headers.get("X-Request-Id") ?? undefined,
+          })
+        }
+      }
+      try {
+        return await doUpload()
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401 && SESSION_LOST_401_CODES.has(err.code ?? "")) {
+          try {
+            await refreshSingleFlight(signal)
+            return await doUpload()
+          } catch (refreshErr) {
+            if (refreshErr instanceof ApiError && refreshErr.status === 401) {
+              options.onAuthInvalidated?.("unauthorized")
+            }
+            throw refreshErr
+          }
+        }
+        if (err instanceof ApiError && err.status === 403 && err.code === "forbidden") {
+          options.onAuthInvalidated?.("forbidden")
+        }
+        throw err
+      }
+    },
+
+    async probeAudio(trackId, quality, signal?: AbortSignal) {
+      const url = `/v1/audio/${encodeURIComponent(trackId)}?quality=${encodeURIComponent(quality)}`
+      let response: Response
+      try {
+        response = await fetchFn(url, {
+          method: "HEAD",
+          credentials: "same-origin",
+          signal,
+        })
+      } catch (err) {
+        if (isAbortError(err)) {
+          throw new ApiError({ kind: "aborted", detail: "Request aborted" })
+        }
+        throw new ApiError({ kind: "network", detail: "Network request failed" })
+      }
+      if (!response.ok) {
+        let code = response.status === 410 ? "track_delisted" : response.status === 409 ? "transcode_disabled" : response.status === 404 ? "track_missing" : response.status === 503 ? "audio_unavailable" : "audio_error"
+        throw new ApiError({
+          kind: "problem",
+          status: response.status,
+          code,
+          detail: code,
+          requestId: response.headers.get("X-Request-Id") ?? undefined,
+        })
+      }
+      const lenRaw = response.headers.get("Content-Length")
+      const lenParsed = lenRaw ? Number.parseInt(lenRaw, 10) : NaN
+      return {
+        status: response.status,
+        contentType: response.headers.get("Content-Type") ?? "",
+        contentLength: Number.isFinite(lenParsed) ? lenParsed : null,
+        actualQuality: response.headers.get("X-Quality") ?? quality,
+        acceptRanges: response.headers.get("Accept-Ranges") ?? "",
+        etag: response.headers.get("ETag") ?? "",
+      }
     },
 
     listMembers(params?: PageParams, signal?: AbortSignal) {

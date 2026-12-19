@@ -14,6 +14,7 @@ import (
 // Logger 输出受限白名单字段的 JSON 结构化诊断日志，禁止记录原始路径、URL、凭据或个人明细。
 type Logger struct {
 	base *slog.Logger
+	diag *diagnosticRing
 }
 
 // NewLogger 创建输出到 w 的结构化日志器。level 仅接受 debug、info、warn、error。
@@ -36,7 +37,10 @@ func NewLogger(w io.Writer, level string) (*Logger, error) {
 			return a
 		},
 	})
-	return &Logger{base: slog.New(handler)}, nil
+	return &Logger{
+		base: slog.New(handler),
+		diag: newDiagnosticRing(defaultDiagnosticRingCap),
+	}, nil
 }
 
 func parseLogLevel(raw string) (slog.Level, error) {
@@ -82,6 +86,23 @@ func (l *Logger) HTTPRequest(requestID, route string, status int, code string, l
 		attrs = append(attrs, slog.String("code", code))
 	}
 	l.base.LogAttrs(context.Background(), lvl, "http.request", attrs...)
+	if status >= 400 {
+		l.diag.record(DiagnosticError{
+			RequestID: requestID,
+			Route:     route,
+			Status:    status,
+			Code:      code,
+			LatencyMs: roundMs(latency),
+		})
+	}
+}
+
+// RecentErrors 返回最近脱敏错误事件的只读副本（按时间倒序）。
+func (l *Logger) RecentErrors(limit int) []DiagnosticError {
+	if l == nil {
+		return []DiagnosticError{}
+	}
+	return l.diag.snapshot(limit)
 }
 
 // StartupFailed 记录脱敏启动失败事件，仅包含固定错误码与安全中文说明。

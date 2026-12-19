@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/yongchangsong/easy-music/server/internal/adminops"
 	"github.com/yongchangsong/easy-music/server/internal/adminui"
 	"github.com/yongchangsong/easy-music/server/internal/auth"
 	"github.com/yongchangsong/easy-music/server/internal/catalogscan"
@@ -80,9 +81,16 @@ func main() {
 			uploads := catalogscan.StartUploads(ctx, scanner)
 			memberCatalog := catalogscan.NewMemberCatalog(store)
 			playHistory := playhistory.NewService(playhistory.ServiceOptions{Store: store})
+			adminOps := adminops.NewHandlers(adminops.Options{
+				CatalogStats:    scanner.OverviewStats,
+				TranscodeStatus: transcodeSvc.Status,
+				ConfigFields:    cfg.Fields,
+				RecentErrors:    logger.RecentErrors,
+			})
 			return func(mux *http.ServeMux) {
 				adminui.Register(mux)
 				authHTTP.Register(mux)
+				adminOps.Register(mux, authHTTP.RequireAdmin)
 				scanner.Register(mux, authHTTP.RequireAdmin)
 				uploads.Register(mux, authHTTP)
 				memberCatalog.Register(mux, authHTTP.RequireAuth, authHTTP.RequireAdmin)
