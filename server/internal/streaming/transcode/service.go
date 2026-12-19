@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 
@@ -104,17 +105,18 @@ type slotWaiter struct {
 }
 
 type inflightJob struct {
-	key       string
-	quality   Quality
-	epoch     uint64
-	ctx       context.Context
-	cancel    context.CancelFunc
-	done      chan struct{}
-	waiters   int32
-	completed bool
-	shared    *sharedFile
-	meta      cacheMetadata
-	err       error
+	key        string
+	quality    Quality
+	epoch      uint64
+	ctx        context.Context
+	cancel     context.CancelFunc
+	done       chan struct{}
+	slotWaiter *slotWaiter
+	waiters    int32
+	completed  bool
+	shared     *sharedFile
+	meta       cacheMetadata
+	err        error
 }
 
 // Service 管理并发去重的 AAC 转码任务、槽位队列与磁盘 LRU 缓存。
@@ -352,20 +354,21 @@ func (s *Service) Acquire(ctx context.Context, src *SourceInput, target Quality)
 
 	jobCtx, jobCancel := context.WithCancel(s.ctx)
 	job = &inflightJob{
-		key:     key,
-		quality: target,
-		epoch:   s.cache.currentEpoch(),
-		ctx:     jobCtx,
-		cancel:  jobCancel,
-		done:    make(chan struct{}),
-		waiters: 1,
+		key:        key,
+		quality:    target,
+		epoch:      s.cache.currentEpoch(),
+		ctx:        jobCtx,
+		cancel:     jobCancel,
+		done:       make(chan struct{}),
+		slotWaiter: waiter,
+		waiters:    1,
 	}
 	s.inflight[key] = job
 	s.waitingRequests++
 	s.wg.Add(1)
 	s.mu.Unlock()
 
-	go s.runJob(job, src, waiter)
+	go s.runJob(job, src)
 	return s.waitJob(ctx, job)
 }
 
@@ -398,6 +401,8 @@ func (s *Service) waitJob(ctx context.Context, job *inflightJob) (*Artifact, boo
 			if cur := s.inflight[job.key]; cur == job {
 				delete(s.inflight, job.key)
 			}
+			// 先释放排队名额，再向最后一个等待者返回取消。
+			s.removeSlotWaiterLocked(job.slotWaiter)
 			job.cancel()
 		}
 		s.mu.Unlock()
@@ -405,14 +410,14 @@ func (s *Service) waitJob(ctx context.Context, job *inflightJob) (*Artifact, boo
 	}
 }
 
-func (s *Service) runJob(job *inflightJob, src *SourceInput, waiter *slotWaiter) {
+func (s *Service) runJob(job *inflightJob, src *SourceInput) {
 	defer s.wg.Done()
 	defer job.cancel()
 	defer src.Close()
 
 	// 若尚未持有编码槽位，则在有界等待时间内等待槽位分配或取消。
-	if waiter != nil {
-		if err := s.awaitSlot(job.ctx, waiter); err != nil {
+	if job.slotWaiter != nil {
+		if err := s.awaitSlot(job.ctx, job.slotWaiter); err != nil {
 			s.finishJob(job, nil, cacheMetadata{}, err)
 			return
 		}
@@ -517,14 +522,7 @@ func (s *Service) awaitSlot(ctx context.Context, waiter *slotWaiter) error {
 
 func (s *Service) cancelSlotWaiter(waiter *slotWaiter) {
 	s.mu.Lock()
-	removed := false
-	for i, w := range s.slotQueue {
-		if w == waiter {
-			s.slotQueue = append(s.slotQueue[:i], s.slotQueue[i+1:]...)
-			removed = true
-			break
-		}
-	}
+	removed := s.removeSlotWaiterLocked(waiter)
 	s.mu.Unlock()
 	if !removed {
 		// 槽位已在取消前授予给该 waiter，必须立刻归还槽位避免泄露。
@@ -534,6 +532,16 @@ func (s *Service) cancelSlotWaiter(waiter *slotWaiter) {
 		default:
 		}
 	}
+}
+
+// removeSlotWaiterLocked 仅移除仍在队列中的等待项。已授予的编码槽位由工作协程归还。
+func (s *Service) removeSlotWaiterLocked(waiter *slotWaiter) bool {
+	index := slices.Index(s.slotQueue, waiter)
+	if index < 0 {
+		return false
+	}
+	s.slotQueue = slices.Delete(s.slotQueue, index, index+1)
+	return true
 }
 
 func (s *Service) releaseSlot() {

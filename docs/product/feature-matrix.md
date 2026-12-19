@@ -32,9 +32,9 @@
 | ID | 能力与去向 | 旧版证据 | 阶段 | 可观察的验收条件 | 结果 |
 | --- | --- | --- | --- | --- | --- |
 | M19 | R04 原音直传 · 保留 | AudioStreamingIntegrationTest、StreamResponsePlanTest | P1 | 原音逐字节一致，HEAD 无正文，单段、后缀、多段、越界分别校验 | P1 服务端通过。原音字节、HEAD、单段、后缀、多段、越界与条件续传通过。Android 播放留 P2。[V13、V21](../development/p1-decision.md#证据索引) |
-| M20 | R04 转码与缓存 · 保留 | TranscodeCacheIntegrationTest | P1 | 原音与 AAC 256/128 可用，同档同内容六请求只生成一次，失败可重试，缓存超额按 LRU 回收 | 已实现。档位、同档共享、失败重试、磁盘 LRU 与在读清理保护有证据。最终基线转码排队取消后回收失败，浏览器清理联验待补。[V14–V15、V20](../development/p1-decision.md#证据索引) |
+| M20 | R04 转码与缓存 · 保留 | TranscodeCacheIntegrationTest | P1 | 原音与 AAC 256/128 可用，同档同内容六请求只生成一次，失败可重试，缓存超额按 LRU 回收 | 已实现。档位、同档共享、失败重试、磁盘 LRU 与在读清理保护有证据。转码排队取消后名额回收已修复并复验，浏览器清理联验待补。[V14–V15、V20](../development/p1-decision.md#证据索引) |
 | M21 | R04 设备音质 · 重做 | SettingsScreen.kt、MemberLibraryIntegrationTest | P2 | Wi-Fi、蜂窝、离线分别选档，设备间不相互覆盖，原音优先 | 待验 |
-| M22 | R04 省流与限额 · 新增 | 旧版三档 | P4 | AAC 64、关闭转码、兼容低码率直传、转码并发限额可验证 | P1 局部覆盖。服务端 AAC 64、关闭转码、兼容直传与并发上限有验证，排队取消后的回收待修复。原生端省流策略留 P2/P4。[V14–V15](../development/p1-decision.md#证据索引) |
+| M22 | R04 省流与限额 · 新增 | 旧版三档 | P4 | AAC 64、关闭转码、兼容低码率直传、转码并发限额可验证 | P1 局部覆盖。服务端 AAC 64、关闭转码、兼容直传与并发上限有验证，排队取消后的名额回收已复验。原生端省流策略留 P2/P4。[V14–V15](../development/p1-decision.md#证据索引) |
 | M23 | R04 播放控制 · 保留 | EasyMusicPlayerController.kt、NowPlayingScreen.kt | P2 | 前后台切换、锁屏控制、拖动、上下首、短暂失败后从原位置重试、睡眠定时可用 | 待验 |
 | M24 | R04 播放队列 · 保留 | PlayQueueControllerTest、QueueDragSessionTest、PlaybackSnapshotTest | P2 | 重复项、拖动和取消、移除、清空、随机、循环、冷启动恢复暂停位置均正确 | 待验 |
 | M25 | R04 歌词 · 保留 | LyricsParserTest、LyricsViewPolicyTest | P2 | 双语合并、逐字定位和偏移正确，缺词、加载失败可继续播放 | 待验 |

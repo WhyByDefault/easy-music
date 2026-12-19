@@ -1,6 +1,6 @@
 # P1-16 · P1 结项裁决
 
-**裁决：暂停补验，P1 保持活跃，暂缓启动 P2 Android 迁移。** 最终基线为 [`2f975e5b31ba417757080ec14476c9b938e08566`](https://github.com/yongchangsong/easy-music/commit/2f975e5b31ba417757080ec14476c9b938e08566)，与复核时的远端 `main` 一致。首播专项通过。转码排队取消后的名额回收可重复失败，V23 正式长测缺完整轮次，后台实机验收还有缺口。阶段调整由维护者复核。此次只交付本地裁决和交接，旧服务继续独立运行。
+**裁决：暂停补验，P1 保持活跃，暂缓启动 P2 Android 迁移。** 最终基线为 [`2f975e5b31ba417757080ec14476c9b938e08566`](https://github.com/yongchangsong/easy-music/commit/2f975e5b31ba417757080ec14476c9b938e08566)，与复核时的远端 `main` 一致。首播专项通过。转码排队取消后的名额回收已修复。V23 正式长测缺完整轮次，后台实机验收和远端 CI 仍有缺口。阶段调整由维护者复核。修复和结项证据在本地交付，旧服务继续独立运行。
 
 [任务 #29](https://github.com/yongchangsong/easy-music/issues/29) · [V24 退出条件](../specs/p1.md#further-notes--执行和退出) · [已回填的迁移矩阵](../product/feature-matrix.md) · [阶段路线图](../product/roadmap.md)
 
@@ -25,7 +25,7 @@
 | V11 · #21 · `061eeea`，合并 `b5ac57c` | 容器，`test_member_catalog.py`、`bench_member_catalog.py`。五类浏览首中末页无漏重，隐藏曲目、封面与关联资源受保护。 [复现和采样](member-search.md#整改复验) | 通过 |
 | V12 · #21 · `061eeea`，合并 `b5ac57c` | 容器与 2 核 / 2 GiB 限额，沿用 V11 入口。拼音、歌词、多词、模糊上限和深分页通过。520 首三轮 1,800 次计时请求无误，超时后正常查询可用。 [任务记录](https://github.com/yongchangsong/easy-music/issues/21#issuecomment-7847276153) | 通过 |
 | V13 · #22 · `061eeea`，合并 `b5ac57c` | 容器，`./scripts/local.sh --media test_original`。HEAD、范围、越界、条件续传、多副本切换与中断诊断通过，慢读 21,476,543 字节摘要一致。 [任务记录](https://github.com/yongchangsong/easy-music/issues/22#issuecomment-7847274933) | 通过 |
-| V14 · #23 · `d11a90b` | 本机及容器，`go test -race ./internal/streaming/...`、`./scripts/local.sh --media test_transcode`。历史三档解码、同档六路共享、失败重试通过。最终基线取消排队后新曲目可被错误拒绝，见复跑记录。 [任务记录](https://github.com/yongchangsong/easy-music/issues/23#issuecomment-7849141873) | 失败（排队名额回收） |
+| V14 · #23 · `d11a90b` | 本机及容器，`go test -race ./internal/streaming/...`、`./scripts/local.sh --media test_transcode`。历史三档解码、同档六路共享、失败重试通过。结项基线复现取消后误报队列繁忙，后续修复已复验。 [任务记录](https://github.com/yongchangsong/easy-music/issues/23#issuecomment-7849141873) | 通过（排队名额回收已复验） |
 | V15 · #23 · `d11a90b` | 同一环境和入口，重启复用、LRU、超大单项、清理代际与已打开读取保护通过。 [工程记录](README.md#p1-10--并发共享-aac-转码与磁盘缓存) | 通过 |
 | V16 · #24 · `d11a90b` | 本机，`test_events.py`、`go test -race ./internal/playhistory/...`。本人事件分页、重复去重、冲突整批回滚、下架窗及强杀后已提交事件一致通过。 [任务记录](https://github.com/yongchangsong/easy-music/issues/24#issuecomment-7849143147) | 通过 |
 | V17 · #25 · `d11a90b`，补证 `fd1a496` | 本机，`npm --prefix admin run typecheck`、`npm --prefix admin test`、`test_admin_ui.py`。内嵌离线资源与权限清屏回归通过，V21 Chrome 补证空库页面初始化、登录和建号。#25 在桌面 1280×800 和手机视口 375×812 验证错令牌、错密、刷新、中英文、Tab 顺序和长文本换行。最终基线复跑了 API 和管理端测试。 [任务记录](https://github.com/yongchangsong/easy-music/issues/25#issuecomment-7849144789) · [浏览器记录](p1-first-play.md#验收记录) | 通过（历史浏览器与最终基线自动回归） |
@@ -48,6 +48,17 @@
 | 契约生成和实际响应 | `./scripts/local.sh --contract --android emulator-5586` | Node 和 Android 样例对齐 Go 服务能力、匿名检索 401、404/405、503 和恢复响应，以及复杂夹具的分页、批量和媒体响应。见 `contract-android-5586.log`。 |
 | 管理端独立校验 | `npm --prefix admin run typecheck`、`npm --prefix admin test` | Node 22.23.4 下类型检查通过，23 项单测通过。使用默认 Node 20 的初次单测失败，按工程入口切到 Node 22 后复验通过。见 `admin.log`。 |
 | 全量入口与转码队列 | `./scripts/check.sh`，另运行 `go -C server test -count=40 ./internal/streaming/transcode -run '^TestConcurrencyLimitBoundedWaitingAndCancelReleasesSlot$'` | 全量首轮在该用例失败。复跑全量入口退出 0，53 项正式 HTTP 回归通过、零跳过，构建记录为 `CGO_ENABLED=0`、`vcs.modified=false`。转码包单项重复 40 次有 25 次报 `job4 failed: 转码队列繁忙`。取消响应可以先于后台任务移除排队项，新曲目此时可能仍被拒绝。见 `linux-check-first.log`、`transcode-queue.log`、[服务实现](../../server/internal/streaming/transcode/service.go)。 |
+
+### V14 · 排队取消修复复验
+
+本次修复基于本地 `0d8aefa`。结项基线的 25/40 失败记录保留在上表。修复后，仍在排队的任务由最后一个等待者在返回取消前释放排队名额。已经获授的编码槽位由工作协程归还。还有等待者时，共享任务继续执行。参见[音频交付资源控制](../architecture/streaming.md#资源控制)。
+
+在断网 Linux arm64 容器，以 Go 1.26.12、FFmpeg/ffprobe 7.1.6 复验。输出保存在本地 `tmp/p1-29-queue/special-race-http.log` 和 `tmp/p1-29-queue/check.log`。V23 长测沿用已有记录，裁决仍为暂停补验。
+
+- `go -C server test -count=40 ./internal/streaming/transcode -run '^TestConcurrencyLimitBoundedWaitingAndCancelReleasesSlot$'` 重复 40 次全部通过。
+- `go -C server test -race -count=1 ./internal/streaming/...` 的原音和转码包均通过。
+- 使用 `go build -race` 构建正式服务并运行 `python3 -m unittest -v test_transcode test_first_play`，6 项真实 HTTP 回归通过，零跳过。覆盖六路同档共享、独立取消、跨曲排队、缓存清理和首播重启。
+- `./scripts/check.sh` 通过，53 项正式 HTTP 回归零跳过。
 
 ### 只读脱敏复核
 
@@ -86,7 +97,6 @@
 
 ## 最小复验与责任
 
-1. **服务端负责人**修复最后一个等待者取消后的排队回收。用现有取消用例在新基线重复及竞态复跑，另跑真实 HTTP 六路共享、跨曲排队、独立取消与缓存治理。复核最后一个等待者退出时下一曲目能接纳，仍有等待者时共享任务能完成。
-2. **Web 管理端负责人**在同一空库用桌面和触屏浏览器补 V18–V20。保留手机重置和停用后第二设备回读、并发撤销、离页回页、混合上传失败重试、下架确认与恢复的证据。实测拼音及歌词搜索、不可播重试、转码开关与限额、配置来源和部署锁定、缓存清理及脱敏追踪号。API 回读确认状态和文件保护。
-3. **性能负责人和阶段维护者**在排队问题修复后的同一提交确认长测窗口，按 [V23](p1-load.md#复现)完成三轮及原始采样，复核 50 MB 空闲 P95 偏差与内部写失败。保留准则版本、原始样本、退出码、命中和错误、叠加完成数及强杀回读。
-4. **阶段维护者**在最终候选 SHA 对照本表和迁移矩阵复验，运行常规、竞态、契约及获授权的远端检查。证据齐备后重做 V24 裁决。**Android 负责人**在确认进入 P2 后接手上述设备样例，着重核对账号隔离、播放恢复与离线归属。
+1. **Web 管理端负责人**在同一空库用桌面和触屏浏览器补 V18–V20。保留手机重置和停用后第二设备回读、并发撤销、离页回页、混合上传失败重试、下架确认与恢复的证据。实测拼音及歌词搜索、不可播重试、转码开关与限额、配置来源和部署锁定、缓存清理及脱敏追踪号。API 回读确认状态和文件保护。
+2. **性能负责人和阶段维护者**在含排队修复的候选提交上确认长测窗口，按 [V23](p1-load.md#复现)完成三轮及原始采样，复核 50 MB 空闲 P95 偏差与内部写失败。保留准则版本、原始样本、退出码、命中和错误、叠加完成数及强杀回读。
+3. **阶段维护者**在最终候选 SHA 对照本表和迁移矩阵复验，运行常规、竞态、契约及获授权的远端检查。证据齐备后重做 V24 裁决。**Android 负责人**在确认进入 P2 后接手上述设备样例，着重核对账号隔离、播放恢复与离线归属。
