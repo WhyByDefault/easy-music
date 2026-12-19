@@ -91,10 +91,10 @@ class SanitizedLogger(
         private val BEARER_PATTERN = Regex("(?i)Bearer\\s+[A-Za-z0-9._~+/=-]+")
         private val COOKIE_HEADER_PATTERN = Regex("(?i)(set-cookie|cookie)\\s*:\\s*[^\\r\\n]+")
         private val QUOTED_SECRET_PATTERN = Regex(
-            "(?i)(access[_-]?token|refresh[_-]?token|password|authorization|csrf[_-]?token)(\"?\\s*[=:]\\s*)(\"[^\"]*\"|'[^']*')"
+            "(?i)(access[_-]?token|refresh[_-]?token|current[_-]?password|new[_-]?password|password|authorization|csrf[_-]?token)(\"?\\s*[=:]\\s*)(\"[^\"]*\"|'[^']*')"
         )
         private val UNQUOTED_SECRET_PATTERN = Regex(
-            "(?i)(access[_-]?token|refresh[_-]?token|password|authorization|cookie|set-cookie|csrf[_-]?token)(\\s*[=:]\\s*)([^\\s\"',;&}]+)"
+            "(?i)(access[_-]?token|refresh[_-]?token|current[_-]?password|new[_-]?password|password|authorization|cookie|set-cookie|csrf[_-]?token)(\\s*[=:]\\s*)([^\\s\"',;&}]+)"
         )
 
         fun redactSensitive(raw: String): String {

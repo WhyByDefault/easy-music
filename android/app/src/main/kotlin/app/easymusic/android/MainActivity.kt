@@ -46,27 +46,43 @@ class MainActivity : ComponentActivity() {
             EasyMusicTheme {
                 var snapshot by remember { mutableStateOf(sessionCoordinator.currentSnapshot()) }
                 var addingServer by rememberSaveable { mutableStateOf(snapshot.activeServer == null) }
+                var pendingAddAddress by rememberSaveable { mutableStateOf("") }
 
                 if (addingServer || snapshot.activeServer == null) {
                     ServerOnboardingScreen(
                         prober = serverProber,
                         coordinator = sessionCoordinator,
+                        initialAddress = pendingAddAddress,
                         onLoginSuccess = { nextSnapshot ->
                             snapshot = nextSnapshot
+                            pendingAddAddress = ""
                             addingServer = false
                         },
                         onCancel = if (snapshot.activeServer != null) {
-                            { addingServer = false }
+                            {
+                                pendingAddAddress = ""
+                                addingServer = false
+                            }
                         } else {
                             null
                         },
                     )
                 } else {
                     MultiServerWorkspaceScreen(
+                        prober = serverProber,
                         coordinator = sessionCoordinator,
                         snapshot = snapshot,
-                        onSnapshotChange = { snapshot = it },
-                        onAddServer = { addingServer = true },
+                        onSnapshotChange = { next ->
+                            snapshot = next
+                            if (next.activeServer == null) {
+                                pendingAddAddress = ""
+                                addingServer = true
+                            }
+                        },
+                        onAddServer = { prefill ->
+                            pendingAddAddress = prefill
+                            addingServer = true
+                        },
                     )
                 }
             }

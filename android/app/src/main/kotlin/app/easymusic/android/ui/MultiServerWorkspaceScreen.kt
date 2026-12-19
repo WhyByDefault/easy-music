@@ -42,8 +42,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.easymusic.android.partition.PartitionUsageSummary
 import app.easymusic.android.partition.QueueItem
 import app.easymusic.android.partition.QueueSnapshot
+import app.easymusic.android.partition.ServerStorageSummary
+import app.easymusic.android.server.ServerProber
 import app.easymusic.android.session.ActiveSessionSnapshot
 import app.easymusic.android.session.SavedServerProfile
 import app.easymusic.android.session.ScopedCallResult
@@ -58,17 +61,18 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
- * 多后台已登录主工作区：
- * - 始终醒目展示当前服务器地址与当前登录个人账号；
- * - 支持一键在已登录的多个后台之间切换或添加新后台；
- * - 切换时取消旧任务并按 epoch/partition 隔离曲目、队列与搜索历史。
+ * 多后台主工作区与后台/会话管理：
+ * - 顶部账号卡遵循 M0-H 基线：集中展示账号与服务器地址，右侧登录后为描边「退出登录」、未登录/锁定为强调「登录服务器」；
+ * - 支持多后台切换、改址核验（同实例保留分区重登、不同实例引导独立添加）、换号登录、设备会话查看与撤销、修改本人密码；
+ * - 移除账号本机数据与删除后台均先展示下载占用与未同步待办并二次确认，严格限定本地清除范围。
  */
 @Composable
 fun MultiServerWorkspaceScreen(
+    prober: ServerProber,
     coordinator: SessionCoordinator,
     snapshot: ActiveSessionSnapshot,
     onSnapshotChange: (ActiveSessionSnapshot) -> Unit,
-    onAddServer: () -> Unit,
+    onAddServer: (prefillAddress: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val active = snapshot.activeServer ?: return
@@ -80,9 +84,28 @@ fun MultiServerWorkspaceScreen(
     var searchQuery by rememberSaveable(active.instanceId, active.account.userId) { mutableStateOf("") }
     var activeJob by remember { mutableStateOf<Job?>(null) }
     var requestSeq by remember { mutableLongStateOf(0L) }
+    var feedbackMessage by remember { mutableStateOf<String?>(null) }
+
+    // 各类管理弹窗状态
+    var showLogoutDialog by remember { mutableStateOf(false) }
+    var isLoggingOut by remember { mutableStateOf(false) }
+    var reloginMode by remember { mutableStateOf<String?>(null) } // "relogin" | "switch"
+    var showUpdateAddressDialog by remember { mutableStateOf(false) }
+    var showSessionsDialog by remember { mutableStateOf(false) }
+    var showChangePasswordDialog by remember { mutableStateOf(false) }
+    var pendingRemoveSummary by remember { mutableStateOf<PartitionUsageSummary?>(null) }
+    var isRemovingAccount by remember { mutableStateOf(false) }
+    var pendingDeleteServerSummary by remember { mutableStateOf<ServerStorageSummary?>(null) }
+    var isDeletingServer by remember { mutableStateOf(false) }
 
     fun triggerLoadTracks(targetEpoch: Long, targetProfile: SavedServerProfile) {
         activeJob?.cancel()
+        if (!targetProfile.health.allowsProtectedNetwork) {
+            tracks = emptyList()
+            loadError = null
+            isLoadingTracks = false
+            return
+        }
         val seq = requestSeq + 1L
         requestSeq = seq
         tracks = emptyList()
@@ -113,6 +136,10 @@ fun MultiServerWorkspaceScreen(
     }
 
     fun triggerSearch(rawQuery: String) {
+        if (!active.health.allowsProtectedNetwork) {
+            feedbackMessage = "当前会话未激活，请先登录服务器"
+            return
+        }
         val trimmed = rawQuery.trim()
         val currentEpoch = snapshot.epoch
         val currentProfile = active
@@ -150,8 +177,8 @@ fun MultiServerWorkspaceScreen(
         }
     }
 
-    // 切换后台或 epoch 变化时，清空旧视图态并拉取当前分区真实曲库
-    LaunchedEffect(snapshot.epoch, active.instanceId, active.account.userId) {
+    // 切换后台、登录状态或 epoch 变化时，清空旧视图态并按权限决定是否拉取当前分区曲库
+    LaunchedEffect(snapshot.epoch, active.instanceId, active.account.userId, active.health) {
         searchQuery = ""
         triggerLoadTracks(snapshot.epoch, active)
     }
@@ -168,22 +195,65 @@ fun MultiServerWorkspaceScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 16.dp),
         ) {
-            // 顶部当前账号与后台卡片
+            // 顶部当前账号与后台卡片（遵循 M0-H：右侧同位置登录后描边「退出登录」，退出/失效后主色「登录服务器」）
             CurrentAccountCard(
                 active = active,
-                onAddServer = onAddServer,
+                onLogoutClick = { showLogoutDialog = true },
+                onSignInClick = { reloginMode = "relogin" },
             )
+
+            val notice = feedbackMessage
+            if (!notice.isNullOrBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = notice,
+                            modifier = Modifier.weight(1f),
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        TextButton(
+                            onClick = { feedbackMessage = null },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("知道了")
+                        }
+                    }
+                }
+            }
 
             Spacer(Modifier.height(14.dp))
 
-            // 后台切换列表
-            Text(
-                text = "已登录后台（${snapshot.servers.size}）",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
+            // 后台切换列表 + 添加后台入口
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "已添加后台（${snapshot.servers.size}）",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(
+                    onClick = { onAddServer("") },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("+ 添加后台")
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -214,6 +284,7 @@ fun MultiServerWorkspaceScreen(
                         OutlinedButton(
                             onClick = {
                                 activeJob?.cancel()
+                                feedbackMessage = null
                                 val next = coordinator.switchServer(server.instanceId)
                                 onSnapshotChange(next)
                             },
@@ -226,29 +297,121 @@ fun MultiServerWorkspaceScreen(
                 }
             }
 
+            Spacer(Modifier.height(14.dp))
+
+            // 后台与会话管理区
+            ServerManagementPanel(
+                active = active,
+                onUpdateAddress = { showUpdateAddressDialog = true },
+                onSwitchAccount = { reloginMode = "switch" },
+                onManageSessions = { showSessionsDialog = true },
+                onChangePassword = { showChangePasswordDialog = true },
+                onRemoveAccountData = {
+                    scope.launch {
+                        val summary = withContext(Dispatchers.IO) {
+                            coordinator.inspectAccountStorage(active.instanceId, active.account.userId)
+                        }
+                        pendingRemoveSummary = summary
+                    }
+                },
+                onDeleteServer = {
+                    scope.launch {
+                        val summary = withContext(Dispatchers.IO) {
+                            coordinator.inspectServerStorage(active.instanceId)
+                        }
+                        pendingDeleteServerSummary = summary
+                    }
+                },
+            )
+
             Spacer(Modifier.height(16.dp))
 
-            // 当前分区隔离搜索
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                EasyMusicTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    label = "搜索当前后台曲库",
-                    placeholder = "输入歌名或关键词",
-                    modifier = Modifier.weight(1f),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { triggerSearch(searchQuery) }),
-                )
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = { triggerSearch(searchQuery) },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
+            // 锁定态 / 待重登态提示
+            if (active.health.isLocalDataLocked) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
                 ) {
-                    Text("搜索")
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = if (active.health == SessionHealth.SIGNED_OUT) {
+                                "已退出登录，当前账号本机数据已锁定"
+                            } else {
+                                "会话已撤销或账号已禁用，本机数据已锁定"
+                            },
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "已停止播放、下载与同步并清除本机凭据。重新登录原账号（@${active.account.username}）即可解锁恢复本机数据，或换号登录其他个人账号。",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        EasyMusicPrimaryButton(
+                            text = "登录服务器",
+                            onClick = { reloginMode = "relogin" },
+                        )
+                    }
+                }
+                return@Column
+            }
+
+            if (active.health == SessionHealth.REAUTH_REQUIRED) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "会话待重新验证",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "受保护的联网操作与播放记录同步已暂停；已有本机离线下载仍可继续播放。请重新登录原账号以恢复同步。",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        EasyMusicPrimaryButton(
+                            text = "登录服务器",
+                            onClick = { reloginMode = "relogin" },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            // 当前分区隔离搜索
+            if (active.health.allowsProtectedNetwork) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    EasyMusicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = "搜索当前后台曲库",
+                        placeholder = "输入歌名或关键词",
+                        modifier = Modifier.weight(1f),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { triggerSearch(searchQuery) }),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { triggerSearch(searchQuery) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("搜索")
+                    }
                 }
             }
 
@@ -283,6 +446,7 @@ fun MultiServerWorkspaceScreen(
                                 searchQuery = term
                                 triggerSearch(term)
                             },
+                            enabled = active.health.allowsProtectedNetwork,
                             modifier = Modifier.heightIn(min = 48.dp),
                             shape = RoundedCornerShape(20.dp),
                         ) {
@@ -321,6 +485,10 @@ fun MultiServerWorkspaceScreen(
                 }
             }
 
+            if (!active.health.allowsProtectedNetwork) {
+                return@Column
+            }
+
             Spacer(Modifier.height(16.dp))
 
             // 当前后台曲目列表
@@ -354,26 +522,15 @@ fun MultiServerWorkspaceScreen(
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = if (active.health != SessionHealth.ACTIVE) {
-                                    "当前会话已失效，受保护联网操作已停止，请重新登录以恢复同步。"
-                                } else {
-                                    "离线或后台不可达时无法即时获知账号是否被禁用，可稍后重试或手动切换其他后台。"
-                                },
+                                text = "离线或后台不可达时无法即时获知账号是否被禁用，可稍后重试或手动切换其他后台。",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
                             )
                             Spacer(Modifier.height(10.dp))
-                            if (active.health != SessionHealth.ACTIVE) {
-                                EasyMusicPrimaryButton(
-                                    text = "重新登录",
-                                    onClick = onAddServer,
-                                )
-                            } else {
-                                EasyMusicPrimaryButton(
-                                    text = "重试加载",
-                                    onClick = { triggerLoadTracks(snapshot.epoch, active) },
-                                )
-                            }
+                            EasyMusicPrimaryButton(
+                                text = "重试加载",
+                                onClick = { triggerLoadTracks(snapshot.epoch, active) },
+                            )
                         }
                     }
                 }
@@ -449,12 +606,158 @@ fun MultiServerWorkspaceScreen(
             }
         }
     }
+
+    // 确认退出弹窗
+    if (showLogoutDialog) {
+        LogoutConfirmDialog(
+            profile = active,
+            isBusy = isLoggingOut,
+            onDismiss = { showLogoutDialog = false },
+            onConfirm = {
+                if (isLoggingOut) return@LogoutConfirmDialog
+                isLoggingOut = true
+                activeJob?.cancel()
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        coordinator.logoutServer(active.instanceId)
+                    }
+                    isLoggingOut = false
+                    showLogoutDialog = false
+                    feedbackMessage = outcome.note ?: "已退出登录并锁定本机数据，重登原账号后自动恢复"
+                    onSnapshotChange(outcome.snapshot)
+                }
+            },
+        )
+    }
+
+    // 重新登录 / 换号登录弹窗
+    val mode = reloginMode
+    if (mode != null) {
+        val isSwitch = mode == "switch"
+        ReloginOrSwitchAccountDialog(
+            profile = active,
+            coordinator = coordinator,
+            prefillUsername = if (isSwitch) "" else active.account.username,
+            title = if (isSwitch) "换号登录" else "登录服务器",
+            subtitle = if (isSwitch) {
+                "使用同一后台的其他个人账号登录。原账号（@${active.account.username}）凭据将清除并锁定隔离，不删除原账号数据。"
+            } else {
+                "重新登录原账号（@${active.account.username}）可恢复原分区本机数据；输入其他账号则按换号隔离。"
+            },
+            onDismiss = { reloginMode = null },
+            onSuccess = { nextSnapshot, notice ->
+                reloginMode = null
+                feedbackMessage = notice
+                onSnapshotChange(nextSnapshot)
+            },
+        )
+    }
+
+    // 改址核验弹窗
+    if (showUpdateAddressDialog) {
+        UpdateServerAddressDialog(
+            profile = active,
+            prober = prober,
+            coordinator = coordinator,
+            onDismiss = { showUpdateAddressDialog = false },
+            onUpdatedNeedRelogin = { nextSnapshot ->
+                showUpdateAddressDialog = false
+                feedbackMessage = "实例一致，后台地址已更新；请重新登录原账号以恢复同步与本机数据"
+                onSnapshotChange(nextSnapshot)
+                reloginMode = "relogin"
+            },
+            onAddDifferentServer = { newUrl ->
+                showUpdateAddressDialog = false
+                onAddServer(newUrl)
+            },
+        )
+    }
+
+    // 设备会话查看与撤销弹窗
+    if (showSessionsDialog) {
+        DeviceSessionsDialog(
+            epoch = snapshot.epoch,
+            profile = active,
+            coordinator = coordinator,
+            onDismiss = { showSessionsDialog = false },
+            onSessionChanged = { nextSnapshot, notice ->
+                feedbackMessage = notice
+                onSnapshotChange(nextSnapshot)
+            },
+        )
+    }
+
+    // 修改本人密码弹窗
+    if (showChangePasswordDialog) {
+        ChangePasswordDialog(
+            epoch = snapshot.epoch,
+            profile = active,
+            coordinator = coordinator,
+            onDismiss = { showChangePasswordDialog = false },
+            onPasswordChanged = { nextSnapshot, notice ->
+                showChangePasswordDialog = false
+                feedbackMessage = notice
+                onSnapshotChange(nextSnapshot)
+            },
+        )
+    }
+
+    // 二次确认：移除当前账号本机数据
+    val removeSummary = pendingRemoveSummary
+    if (removeSummary != null) {
+        RemoveAccountDataDialog(
+            profile = active,
+            summary = removeSummary,
+            isBusy = isRemovingAccount,
+            onDismiss = { pendingRemoveSummary = null },
+            onConfirm = {
+                if (isRemovingAccount) return@RemoveAccountDataDialog
+                isRemovingAccount = true
+                activeJob?.cancel()
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        coordinator.removeAccountData(active.instanceId, active.account.userId)
+                    }
+                    isRemovingAccount = false
+                    pendingRemoveSummary = null
+                    feedbackMessage = "已清除 @${active.account.username} 的本机数据与凭据，服务端及其他账号不受影响"
+                    onSnapshotChange(outcome.snapshot)
+                }
+            },
+        )
+    }
+
+    // 二次确认：删除当前后台
+    val deleteSummary = pendingDeleteServerSummary
+    if (deleteSummary != null) {
+        DeleteServerDialog(
+            profile = active,
+            summary = deleteSummary,
+            isBusy = isDeletingServer,
+            onDismiss = { pendingDeleteServerSummary = null },
+            onConfirm = {
+                if (isDeletingServer) return@DeleteServerDialog
+                isDeletingServer = true
+                activeJob?.cancel()
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        coordinator.deleteServer(active.instanceId)
+                    }
+                    isDeletingServer = false
+                    pendingDeleteServerSummary = null
+                    feedbackMessage = "已从本设备删除该后台及其本机数据，服务器资产保持原状"
+                    onSnapshotChange(outcome.snapshot)
+                }
+            },
+        )
+    }
 }
 
 @Composable
 private fun CurrentAccountCard(
     active: SavedServerProfile,
-    onAddServer: () -> Unit,
+    onLogoutClick: () -> Unit,
+    onSignInClick: () -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -483,21 +786,32 @@ private fun CurrentAccountCard(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                OutlinedButton(
-                    onClick = onAddServer,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.primary,
-                    ),
-                ) {
-                    Text("添加后台")
+                // 遵循 android/DESIGN.md：顶部账号卡右侧同一位置，登录后使用描边「退出登录」，退出/失效后使用主色「登录服务器」。
+                if (active.health == SessionHealth.ACTIVE) {
+                    OutlinedButton(
+                        onClick = onLogoutClick,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.primary,
+                        ),
+                    ) {
+                        Text("退出登录")
+                    }
+                } else {
+                    Button(
+                        onClick = onSignInClick,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("登录服务器")
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
             val healthLabel = when (active.health) {
                 SessionHealth.ACTIVE -> "会话正常"
-                SessionHealth.REAUTH_REQUIRED -> "会话已过期，请重新登录"
-                SessionHealth.LOCKED -> "会话已撤销或禁用"
+                SessionHealth.REAUTH_REQUIRED -> "会话待重新验证（离线下载可用）"
+                SessionHealth.SIGNED_OUT -> "已退出登录（本机数据已锁定）"
+                SessionHealth.LOCKED -> "会话已撤销或禁用（本机数据已锁定）"
             }
             Text(
                 text = "实例 ${active.instanceId.take(12)} · $healthLabel",
@@ -508,6 +822,101 @@ private fun CurrentAccountCard(
                     MaterialTheme.colorScheme.error
                 },
             )
+        }
+    }
+}
+
+@Composable
+private fun ServerManagementPanel(
+    active: SavedServerProfile,
+    onUpdateAddress: () -> Unit,
+    onSwitchAccount: () -> Unit,
+    onManageSessions: () -> Unit,
+    onChangePassword: () -> Unit,
+    onRemoveAccountData: () -> Unit,
+    onDeleteServer: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = "后台与会话管理",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (active.account.role == "admin") {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "当前为管理员账号：Android 端仅开放成员音乐与本人账号管理，成员治理与曲库管理请前往 Web 管理后台。",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onUpdateAddress,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("修改地址")
+                }
+                OutlinedButton(
+                    onClick = onSwitchAccount,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("换号登录")
+                }
+                OutlinedButton(
+                    onClick = onManageSessions,
+                    enabled = active.health.allowsProtectedNetwork,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("设备会话")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onChangePassword,
+                    enabled = active.health.allowsProtectedNetwork,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("修改密码")
+                }
+                OutlinedButton(
+                    onClick = onRemoveAccountData,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Text("移除账号数据")
+                }
+                OutlinedButton(
+                    onClick = onDeleteServer,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Text("删除后台")
+                }
+            }
         }
     }
 }

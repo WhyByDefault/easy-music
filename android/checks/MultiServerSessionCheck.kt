@@ -218,6 +218,35 @@ private class StubSessionApiClient : SessionApiClient {
             )
         )
     }
+
+    override fun logout(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+    ): ApiCallResult<Unit> = ApiCallResult.Success(Unit)
+
+    override fun listSessions(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+        limit: Int,
+        cursor: String?,
+    ): ApiCallResult<SessionPage> = ApiCallResult.Success(SessionPage(items = emptyList(), nextCursor = null))
+
+    override fun revokeSession(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+        sessionId: String,
+    ): ApiCallResult<Unit> = ApiCallResult.Success(Unit)
+
+    override fun changePassword(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+        currentPassword: String,
+        newPassword: String,
+    ): ApiCallResult<AuthSessionResponse> = ApiCallResult.Failure(ApiError.HttpFailure(501, "not_stubbed", "unused"))
 }
 
 fun main() {

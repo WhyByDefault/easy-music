@@ -124,6 +124,31 @@ class CredentialStore(
         }
     }
 
+    /**
+     * 清除单个服务器实例下所有历史账号的加密凭据文件，严格校验规范路径边界。
+     */
+    fun clearServer(instanceId: String) {
+        if (instanceId.isBlank()) return
+        val instanceHash = PartitionKey.sha256Hex(instanceId)
+        synchronized(lock) {
+            val credsRoot = File(rootDir, "credentials")
+            val target = File(credsRoot, instanceHash)
+            if (target.exists()) {
+                try {
+                    val canonicalBase = credsRoot.canonicalFile
+                    val canonicalTarget = target.canonicalFile
+                    val basePath = canonicalBase.path.trimEnd(File.separatorChar) + File.separatorChar
+                    if (canonicalTarget.path.startsWith(basePath)) {
+                        canonicalTarget.deleteRecursively()
+                    }
+                } catch (_: Exception) {
+                    // 删除失败时保留安全状态
+                }
+            }
+            logger.info(event = "credentials.server_cleared", partitionTag = instanceHash.take(8))
+        }
+    }
+
     fun credentialFile(partition: PartitionKey): File =
         File(File(File(rootDir, "credentials"), partition.instanceHash), "${partition.userHash}.enc")
 }

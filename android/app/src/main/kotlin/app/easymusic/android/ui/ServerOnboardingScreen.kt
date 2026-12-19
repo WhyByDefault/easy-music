@@ -132,11 +132,12 @@ fun ServerOnboardingScreen(
     prober: ServerProber,
     coordinator: SessionCoordinator,
     onLoginSuccess: (ActiveSessionSnapshot) -> Unit,
+    initialAddress: String = "",
     onCancel: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    var state by rememberSaveable(stateSaver = ServerOnboardingStateSaver) {
-        mutableStateOf(ServerOnboardingState())
+    var state by rememberSaveable(initialAddress, stateSaver = ServerOnboardingStateSaver) {
+        mutableStateOf(ServerOnboardingState(input = initialAddress))
     }
     var probeGeneration by remember { mutableLongStateOf(0L) }
     val scope = rememberCoroutineScope()

@@ -5,6 +5,7 @@ import CurrentAuthResponse
 import MemberSearchPage
 import MemberTrackPage
 import Problem
+import SessionPage
 import app.easymusic.android.security.SanitizedLogger
 import app.easymusic.android.server.ServerAddress
 import app.easymusic.android.server.ServerProbeError
@@ -16,6 +17,7 @@ import readCurrentAuthResponse
 import readMemberSearchPage
 import readMemberTrackPage
 import readProblem
+import readSessionPage
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -92,6 +94,35 @@ interface SessionApiClient {
         query: String,
         limit: Int = 20,
     ): ApiCallResult<MemberSearchPage>
+
+    fun logout(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+    ): ApiCallResult<Unit>
+
+    fun listSessions(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+        limit: Int = 20,
+        cursor: String? = null,
+    ): ApiCallResult<SessionPage>
+
+    fun revokeSession(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+        sessionId: String,
+    ): ApiCallResult<Unit>
+
+    fun changePassword(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+        currentPassword: String,
+        newPassword: String,
+    ): ApiCallResult<AuthSessionResponse>
 }
 
 /**
@@ -205,6 +236,115 @@ class HttpSessionApiClient(
         )
     }
 
+    override fun logout(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+    ): ApiCallResult<Unit> = executeNoContent(
+        address = address,
+        cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+        method = "POST",
+        pathAndQuery = "/v1/auth/logout",
+        accessToken = accessToken,
+        requestBody = null,
+        actionName = "auth.logout",
+    )
+
+    override fun listSessions(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+        limit: Int,
+        cursor: String?,
+    ): ApiCallResult<SessionPage> {
+        val safeLimit = limit.coerceIn(1, 100)
+        val cursorPart = if (!cursor.isNullOrBlank()) {
+            "&cursor=${URLEncoder.encode(cursor, Charsets.UTF_8.name())}"
+        } else {
+            ""
+        }
+        return executeJson(
+            address = address,
+            cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+            method = "GET",
+            pathAndQuery = "/v1/auth/sessions?limit=$safeLimit$cursorPart",
+            accessToken = accessToken,
+            requestBody = null,
+            actionName = "auth.sessions",
+            parser = ::readSessionPage,
+        )
+    }
+
+    override fun revokeSession(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+        sessionId: String,
+    ): ApiCallResult<Unit> {
+        if (!SAFE_SESSION_ID.matches(sessionId)) {
+            logger.warn(event = "auth.revoke_invalid_session_id", errorCode = "validation_error")
+            return ApiCallResult.Failure(
+                ApiError.HttpFailure(
+                    status = 400,
+                    code = "validation_error",
+                    detail = "会话标识格式无效",
+                )
+            )
+        }
+        return executeNoContent(
+            address = address,
+            cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+            method = "DELETE",
+            pathAndQuery = "/v1/auth/sessions/$sessionId",
+            accessToken = accessToken,
+            requestBody = null,
+            actionName = "auth.revoke_session",
+        )
+    }
+
+    override fun changePassword(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+        currentPassword: String,
+        newPassword: String,
+    ): ApiCallResult<AuthSessionResponse> {
+        val body = JSONObject()
+            .put("currentPassword", currentPassword)
+            .put("newPassword", newPassword)
+            .toString()
+        return executeJson(
+            address = address,
+            cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+            method = "POST",
+            pathAndQuery = "/v1/auth/password",
+            accessToken = accessToken,
+            requestBody = body,
+            actionName = "auth.change_password",
+            parser = ::readAuthSessionResponse,
+        )
+    }
+
+    private fun executeNoContent(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        method: String,
+        pathAndQuery: String,
+        accessToken: String?,
+        requestBody: String?,
+        actionName: String,
+    ): ApiCallResult<Unit> = executeJson(
+        address = address,
+        cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+        method = method,
+        pathAndQuery = pathAndQuery,
+        accessToken = accessToken,
+        requestBody = requestBody,
+        actionName = actionName,
+        expectJsonBody = false,
+        parser = { Unit },
+    )
+
     private fun <T> executeJson(
         address: ServerAddress,
         cleartextConfirmedOrigin: String?,
@@ -213,6 +353,7 @@ class HttpSessionApiClient(
         accessToken: String?,
         requestBody: String?,
         actionName: String,
+        expectJsonBody: Boolean = true,
         parser: (JSONObject) -> T,
     ): ApiCallResult<T> {
         if (address.isCleartext && cleartextConfirmedOrigin != address.cleartextOriginKey) {
@@ -252,6 +393,11 @@ class HttpSessionApiClient(
             val body = if (stream != null) readBoundedUtf8(stream) else ""
 
             if (status in 200..299) {
+                if (!expectJsonBody) {
+                    logger.info(event = "$actionName.ok", httpStatus = status, requestId = requestId)
+                    @Suppress("UNCHECKED_CAST")
+                    return ApiCallResult.Success(Unit as T, requestId)
+                }
                 val parsed = try {
                     parser(JSONObject(body))
                 } catch (_: JSONException) {
@@ -380,5 +526,6 @@ class HttpSessionApiClient(
 
     private companion object {
         const val MAX_RESPONSE_BYTES = 512 * 1024
+        val SAFE_SESSION_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
     }
 }

@@ -58,6 +58,49 @@ data class PendingPlayEvent(
 )
 
 /**
+ * 单个账号分区的本机存储占用与待办统计（删除前向用户展示）。
+ */
+data class PartitionUsageSummary(
+    val downloadFileCount: Int = 0,
+    val downloadBytes: Long = 0L,
+    val cacheBytes: Long = 0L,
+    val pendingEventCount: Int = 0,
+    val queueItemCount: Int = 0,
+    val searchHistoryCount: Int = 0,
+) {
+    val totalBytes: Long
+        get() = downloadBytes + cacheBytes
+}
+
+/**
+ * 单个服务器实例下所有历史账号分区的汇总统计（删除后台前向用户展示）。
+ */
+data class ServerStorageSummary(
+    val instanceId: String,
+    val accountPartitionCount: Int = 0,
+    val downloadFileCount: Int = 0,
+    val downloadBytes: Long = 0L,
+    val cacheBytes: Long = 0L,
+    val pendingEventCount: Int = 0,
+    val queueItemCount: Int = 0,
+    val searchHistoryCount: Int = 0,
+) {
+    val totalBytes: Long
+        get() = downloadBytes + cacheBytes
+}
+
+fun formatStorageBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(java.util.Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(java.util.Locale.US, "%.1f MB", mb)
+    val gb = mb / 1024.0
+    return String.format(java.util.Locale.US, "%.2f GB", gb)
+}
+
+/**
  * 按 (instanceId, userId) 物理隔离的本地分区存储：
  * 队列、搜索历史、缓存、下载与待报事件分别落盘在 partitions/<instanceHash>/<userHash>/ 下，
  * 即使两套后台存在相同曲目 ID 也不会串读或覆盖。
@@ -214,6 +257,123 @@ class PartitionStorage(
         }
         writeAtomicBytes(pendingEventsFile(key), SimpleJson.encode(envelope).toByteArray(Charsets.UTF_8))
         return next
+    }
+
+    fun summarizePartition(key: PartitionKey): PartitionUsageSummary = synchronized(ioLock) {
+        summarizePartitionDirectory(partitionDir(key))
+    }
+
+    fun summarizeServer(instanceId: String): ServerStorageSummary = synchronized(ioLock) {
+        if (instanceId.isBlank()) return ServerStorageSummary(instanceId = instanceId)
+        val instanceDir = File(File(rootDir, "partitions"), PartitionKey.sha256Hex(instanceId))
+        val children = instanceDir.listFiles()?.filter { it.isDirectory }.orEmpty()
+        var downloads = 0
+        var downloadBytes = 0L
+        var cacheBytes = 0L
+        var pendingEvents = 0
+        var queueItems = 0
+        var searchHistory = 0
+        for (dir in children) {
+            val part = summarizePartitionDirectory(dir)
+            downloads += part.downloadFileCount
+            downloadBytes += part.downloadBytes
+            cacheBytes += part.cacheBytes
+            pendingEvents += part.pendingEventCount
+            queueItems += part.queueItemCount
+            searchHistory += part.searchHistoryCount
+        }
+        ServerStorageSummary(
+            instanceId = instanceId,
+            accountPartitionCount = children.size,
+            downloadFileCount = downloads,
+            downloadBytes = downloadBytes,
+            cacheBytes = cacheBytes,
+            pendingEventCount = pendingEvents,
+            queueItemCount = queueItems,
+            searchHistoryCount = searchHistory,
+        )
+    }
+
+    /**
+     * 仅清除单个 (instanceId, userId) 账号分区目录，严格限制规范路径位于 rootDir/partitions/<instanceHash>/ 内。
+     */
+    fun deletePartition(key: PartitionKey): Boolean = synchronized(ioLock) {
+        val instanceDir = File(File(rootDir, "partitions"), key.instanceHash)
+        val target = partitionDir(key)
+        deleteScopedDirectory(baseDir = instanceDir, target = target)
+    }
+
+    /**
+     * 清除单个服务器实例下所有账号的本机分区目录，严格限制规范路径位于 rootDir/partitions/ 内。
+     */
+    fun deleteServerPartitions(instanceId: String): Boolean = synchronized(ioLock) {
+        if (instanceId.isBlank()) return false
+        val partitionsRoot = File(rootDir, "partitions")
+        val target = File(partitionsRoot, PartitionKey.sha256Hex(instanceId))
+        deleteScopedDirectory(baseDir = partitionsRoot, target = target)
+    }
+
+    private fun summarizePartitionDirectory(dir: File): PartitionUsageSummary {
+        if (!dir.isDirectory) return PartitionUsageSummary()
+        val (dlCount, dlBytes) = measureDirFiles(File(dir, "downloads"))
+        val (_, cacheBytes) = measureDirFiles(File(dir, "cache"))
+        val pendingCount = countEnvelopeArray(File(dir, "pending_events.json"), "events")
+        val queueCount = countEnvelopeArray(File(dir, "queue.json"), "items")
+        val searchCount = countEnvelopeArray(File(dir, "search_history.json"), "queries")
+        return PartitionUsageSummary(
+            downloadFileCount = dlCount,
+            downloadBytes = dlBytes,
+            cacheBytes = cacheBytes,
+            pendingEventCount = pendingCount,
+            queueItemCount = queueCount,
+            searchHistoryCount = searchCount,
+        )
+    }
+
+    private fun measureDirFiles(dir: File): Pair<Int, Long> {
+        if (!dir.isDirectory) return 0 to 0L
+        var count = 0
+        var bytes = 0L
+        val stack = ArrayDeque<File>()
+        stack.addLast(dir)
+        while (stack.isNotEmpty()) {
+            val current = stack.removeLast()
+            val files = current.listFiles() ?: continue
+            for (f in files) {
+                if (f.isDirectory) {
+                    stack.addLast(f)
+                } else if (f.isFile) {
+                    count += 1
+                    bytes += f.length().coerceAtLeast(0L)
+                }
+            }
+        }
+        return count to bytes
+    }
+
+    private fun countEnvelopeArray(file: File, key: String): Int {
+        if (!file.isFile) return 0
+        return try {
+            val obj = SimpleJson.parseObject(file.readText(Charsets.UTF_8))
+            (obj[key] as? List<*>)?.size ?: 0
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private fun deleteScopedDirectory(baseDir: File, target: File): Boolean {
+        if (!target.exists()) return true
+        return try {
+            val canonicalBase = baseDir.canonicalFile
+            val canonicalTarget = target.canonicalFile
+            val basePath = canonicalBase.path.trimEnd(File.separatorChar) + File.separatorChar
+            if (!canonicalTarget.path.startsWith(basePath)) {
+                return false
+            }
+            canonicalTarget.deleteRecursively()
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun newEnvelope(key: PartitionKey): LinkedHashMap<String, Any?> = linkedMapOf(
