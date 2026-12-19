@@ -868,6 +868,19 @@ class SessionCoordinator(
         buildSnapshotLocked()
     }
 
+    /** 仅向发起播放时的活跃分区保存队列。 */
+    fun saveActiveQueue(
+        epoch: Long,
+        profile: SavedServerProfile,
+        snapshot: QueueSnapshot,
+    ): ActiveSessionSnapshot? = synchronized(stateLock) {
+        if (!isCurrentLocked(epoch, profile.partitionKey)) return null
+        val active = activeInstanceId?.let { profiles[it] } ?: return null
+        if (!active.health.allowsOfflineDataAccess) return null
+        partitionStorage.writeQueue(active.partitionKey, snapshot)
+        buildSnapshotLocked()
+    }
+
     fun <T> executeProtected(
         epoch: Long,
         profile: SavedServerProfile,

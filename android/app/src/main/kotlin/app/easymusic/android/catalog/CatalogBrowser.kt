@@ -74,6 +74,7 @@ class CatalogBrowser(
         fuzzy: Boolean = false,
         limit: Int = DEFAULT_PAGE_LIMIT,
         cursor: String? = null,
+        recordHistory: Boolean = true,
     ): CatalogPageOutcome<MemberTrack> {
         val validation = CatalogQueryValidator.validate(rawQuery, fuzzy)
         if (validation is SearchQueryValidation.Invalid) {
@@ -130,7 +131,7 @@ class CatalogBrowser(
             },
         )
 
-        if (outcome is CatalogPageOutcome.Loaded && !hadCursor) {
+        if (outcome is CatalogPageOutcome.Loaded && !hadCursor && recordHistory) {
             val recorded = coordinator.recordActiveSearchHistory(epoch, profile, valid.normalizedQuery)
             if (recorded == null) {
                 return CatalogPageOutcome.StaleDiscarded
@@ -187,6 +188,21 @@ class CatalogBrowser(
                 )
             },
         )
+    }
+
+    /** 下钻时分别返回子目录与曲目首页的结果。 */
+    fun loadFolderPage(
+        epoch: Long,
+        profile: SavedServerProfile,
+        folderId: String,
+    ): Pair<CatalogPageOutcome<MemberCatalogGroup>, CatalogPageOutcome<MemberTrack>?> {
+        val groups = loadGroupsPage(epoch, profile, CatalogGroupKind.FOLDER, parentId = folderId)
+        val tracks = if (groups is CatalogPageOutcome.Loaded) {
+            loadTracksPage(epoch, profile, TrackFilter(folderId = folderId))
+        } else {
+            null
+        }
+        return groups to tracks
     }
 
     fun loadTrackDetail(

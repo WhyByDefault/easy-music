@@ -30,10 +30,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +47,8 @@ import app.easymusic.android.catalog.CatalogBrowser
 import app.easymusic.android.partition.PartitionUsageSummary
 import app.easymusic.android.partition.ServerStorageSummary
 import app.easymusic.android.playback.PlaybackController
+import app.easymusic.android.playback.PlaybackState
+import app.easymusic.android.playback.PlaybackStatus
 import app.easymusic.android.playback.PlaybackTrack
 import app.easymusic.android.server.ServerProber
 import app.easymusic.android.session.ActiveSessionSnapshot
@@ -98,20 +103,39 @@ fun MultiServerWorkspaceScreen(
     var currentTab by rememberSaveable { mutableStateOf(WorkspaceTab.LIBRARY) }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
 
-    // 播放状态监听
-    var playbackState by remember { mutableStateOf(playbackController.currentState()) }
+    val catalogStateHolder = key(snapshot.epoch, active.instanceId, active.account.userId) {
+        rememberSaveableStateHolder()
+    }
+
+    // 在界面协程中读取最新状态，避免后台回调跨线程写入或迟到覆盖。
+    var playbackState by remember(playbackController) { mutableStateOf(playbackController.currentState()) }
     var showNowPlayingDialog by remember { mutableStateOf(false) }
+    val onLatestSnapshotChange by rememberUpdatedState(onSnapshotChange)
 
     DisposableEffect(playbackController) {
-        val listener: (app.easymusic.android.playback.PlaybackState) -> Unit = { next ->
-            playbackState = next
-            if (next.reauthRequired) {
-                onSnapshotChange(coordinator.currentSnapshot())
+        var observing = true
+        val listener: (PlaybackState) -> Unit = {
+            scope.launch {
+                if (!observing) return@launch
+                val next = playbackController.currentState()
+                val wasReauthRequired = playbackState.reauthRequired
+                playbackState = next
+                if (next.track == null) showNowPlayingDialog = false
+                if (next.reauthRequired && !wasReauthRequired) {
+                    onLatestSnapshotChange(coordinator.currentSnapshot())
+                }
             }
         }
         playbackController.addStateListener(listener)
         onDispose {
+            observing = false
             playbackController.removeStateListener(listener)
+        }
+    }
+
+    val retryPlayback: () -> Unit = {
+        scope.launch(Dispatchers.IO) {
+            playbackController.retryCurrentTrack(snapshot.epoch, active)
         }
     }
 
@@ -177,16 +201,17 @@ fun MultiServerWorkspaceScreen(
                 }
 
                 when (currentTab) {
-                    WorkspaceTab.LIBRARY -> {
+                    WorkspaceTab.LIBRARY -> catalogStateHolder.SaveableStateProvider("catalog") {
                         CatalogLibrarySection(
                             coordinator = coordinator,
                             catalogBrowser = catalogBrowser,
                             snapshot = snapshot,
                             active = active,
-                            playingTrackId = playbackState.track?.trackId,
+                            playingTrackId = playbackState.track?.trackId?.takeIf {
+                                playbackState.status == PlaybackStatus.PLAYING && playbackState.partitionKey == active.partitionKey
+                            },
                             onSnapshotChange = onSnapshotChange,
                             onPlayTrack = { trackList, index ->
-                                val target = trackList.getOrNull(index) ?: return@CatalogLibrarySection
                                 val queueModels = trackList.map { PlaybackTrack.fromMemberTrack(it) }
                                 val targetModel = queueModels[index]
                                 val targetEpoch = snapshot.epoch
@@ -430,21 +455,7 @@ fun MultiServerWorkspaceScreen(
                     state = playbackState,
                     onExpand = { showNowPlayingDialog = true },
                     onTogglePlayPause = { playbackController.togglePlayPause() },
-                    onRetry = {
-                        val currentTrack = playbackState.track ?: return@MiniPlayerBar
-                        val targetEpoch = snapshot.epoch
-                        val targetProfile = active
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                playbackController.playTrack(
-                                    epoch = targetEpoch,
-                                    profile = targetProfile,
-                                    track = currentTrack,
-                                    overrideQuality = playbackState.requestedQuality,
-                                )
-                            }
-                        }
-                    },
+                    onRetry = retryPlayback,
                 )
             }
 
@@ -492,21 +503,7 @@ fun MultiServerWorkspaceScreen(
             onDismiss = { showNowPlayingDialog = false },
             onTogglePlayPause = { playbackController.togglePlayPause() },
             onSeekTo = { posMs -> playbackController.seekTo(posMs) },
-            onRetry = {
-                val currentTrack = playbackState.track ?: return@NowPlayingDialog
-                val targetEpoch = snapshot.epoch
-                val targetProfile = active
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        playbackController.playTrack(
-                            epoch = targetEpoch,
-                            profile = targetProfile,
-                            track = currentTrack,
-                            overrideQuality = playbackState.requestedQuality,
-                        )
-                    }
-                }
-            },
+            onRetry = retryPlayback,
             onStop = {
                 playbackController.stop()
                 showNowPlayingDialog = false
@@ -535,12 +532,13 @@ fun MultiServerWorkspaceScreen(
             onConfirm = {
                 scope.launch {
                     withContext(Dispatchers.IO) {
-                        playbackController.confirmFallback()
+                        playbackController.confirmFallback(pendingFallback)
                     }
                 }
             },
             onCancel = {
-                playbackController.cancelFallback()
+                playbackController.cancelFallback(pendingFallback)
+                feedbackMessage = playbackController.currentState().notice
             },
         )
     }

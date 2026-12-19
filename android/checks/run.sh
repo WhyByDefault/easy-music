@@ -43,6 +43,7 @@ cp android/contract/Wire.kt \
     android/app/src/main/kotlin/app/easymusic/android/playback/AudioQuality.kt \
     android/app/src/main/kotlin/app/easymusic/android/playback/AudioStreamApiClient.kt \
     android/app/src/main/kotlin/app/easymusic/android/playback/PlaybackController.kt \
+    android/app/src/main/kotlin/app/easymusic/android/playback/AndroidMediaPlayerEngine.kt \
     android/checks/ServerAddressCheck.kt \
     android/checks/ServerOnboardingCheck.kt \
     android/checks/MultiServerSessionCheck.kt \

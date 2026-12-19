@@ -365,8 +365,7 @@ fun NowPlayingDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     for (quality in AudioQuality.DISPLAY_ORDER) {
-                        val selected = state.actualQuality == quality && !state.isPassthrough ||
-                            (state.status == PlaybackStatus.LOADING && state.requestedQuality == quality)
+                        val selected = state.selectedQuality == quality
                         if (selected) {
                             Button(
                                 onClick = { onSelectQuality(quality) },

@@ -4,7 +4,7 @@
   启动两套独立真实 Go EasyMusic 服务：
   * Server A（开启真实 FFmpeg 转码，EASYMUSIC_TRANSCODE_MAX_JOBS=2）：含 5 首 FLAC（中文/拼音/多词/艺人/专辑/流派/子目录）+ 1 首 96k M4A（兼容 AAC 直传）；
   * Server B（关闭转码，EASYMUSIC_TRANSCODE_MAX_JOBS=0）：含 2 首 FLAC；
-- 在 Android 15 模拟器（echo_api35）经 dalvikvm 运行真实客户端源码与真实 Android MediaPlayer：
+- 在 Android 15 模拟器（echo_api35）经 app_process 运行真实客户端源码与真实 Android MediaPlayer：
   1. 艺人/专辑/流派/文件夹及子目录浏览；
   2. 多词检索（周杰伦 重庆）、拼音检索（chongqing）与 limit=1 完整分页无漏重；
   3. 真实曲库手工下架推进投影版本触发 400 stale_cursor，验证自动从第 1 页重读；
@@ -122,6 +122,7 @@ def build_dex(tmp_dir: str) -> str:
         os.path.join(ROOT, "android/app/src/main/kotlin/app/easymusic/android/playback/AudioStreamApiClient.kt"),
         os.path.join(ROOT, "android/app/src/main/kotlin/app/easymusic/android/playback/PlaybackController.kt"),
         os.path.join(ROOT, "android/app/src/main/kotlin/app/easymusic/android/playback/AndroidMediaPlayerEngine.kt"),
+        os.path.join(ROOT, "android/checks/PlaybackQualityCheck.kt"),
         os.path.join(ROOT, "android/checks/BrowsePlayRuntimeCheck.kt"),
     ]
     java_bin = shutil.which("java") or "java"
@@ -441,11 +442,11 @@ def main():
                 "alice", alice_pass,
                 "bob", bob_pass,
             ]
-            res = subprocess.run(cmd, text=True, capture_output=True)
+            res = subprocess.run(cmd, text=True, capture_output=True, timeout=90)
             print(res.stdout)
             if res.stderr:
                 print(res.stderr, file=sys.stderr)
-            assert res.returncode == 0, f"dalvikvm 集成校验失败 (rc={res.returncode})"
+            assert res.returncode == 0, f"app_process 集成校验失败 (rc={res.returncode})"
             assert "ALL_P2_05_RUNTIME_CHECKS_PASSED" in res.stdout
 
             # 核对真实服务端日志零明文密码与搜索词泄漏

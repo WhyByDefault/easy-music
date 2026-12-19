@@ -104,17 +104,15 @@ class HttpAudioStreamApiClient(
                 val contentType = connection.getHeaderField("Content-Type").orEmpty().ifBlank { "application/octet-stream" }
                 val etag = connection.getHeaderField("ETag")?.takeIf { it.isNotBlank() }
                 val acceptRangesHeader = connection.getHeaderField("Accept-Ranges").orEmpty()
-                val contentRange = connection.getHeaderField("Content-Range")
-                val totalLength = parseTotalLength(status, contentRange, connection.contentLengthLong)
+                val totalLength = if (status == 206) {
+                    val range = validateContentRange(connection, 0L, 0L)
+                    connection.inputStream.use { readExactRange(it, 1, requireEof = true) }
+                    range.total
+                } else {
+                    validateFullResponse(connection)
+                }
                 val acceptsRanges = status == 206 || acceptRangesHeader.equals("bytes", ignoreCase = true)
 
-                // 206 仅 1 字节，迅速排空以便连接复用；200 则不消耗正文直接断开。
-                if (status == 206) {
-                    connection.inputStream?.use { input ->
-                        val drain = ByteArray(16)
-                        input.read(drain)
-                    }
-                }
                 logger.info(event = "audio.probe.ok", httpStatus = status, requestId = requestId)
                 ApiCallResult.Success(
                     AudioStreamMeta(
@@ -148,7 +146,7 @@ class HttpAudioStreamApiClient(
         ifRangeEtag: String?,
     ): ApiCallResult<AudioRangeChunk> {
         validateRequest(address, cleartextConfirmedOrigin, trackId, "audio.range")?.let { return it }
-        if (startByte < 0L || endByteInclusive < startByte) {
+        if (startByte < 0L || endByteInclusive < startByte || endByteInclusive - startByte >= MAX_CHUNK_BYTES) {
             return ApiCallResult.Failure(ApiError.HttpFailure(400, "invalid_range", "请求的字节区间无效"))
         }
 
@@ -157,7 +155,7 @@ class HttpAudioStreamApiClient(
             val url = URL("${address.displayUrl}/v1/audio/$trackId?quality=${quality.wireValue}")
             connection = openAudioConnection(url, accessToken, chunkReadTimeoutMs).apply {
                 setRequestProperty("Range", "bytes=$startByte-$endByteInclusive")
-                if (!ifRangeEtag.isNullOrBlank()) {
+                if (isStrongEtag(ifRangeEtag)) {
                     setRequestProperty("If-Range", ifRangeEtag)
                 }
             }
@@ -167,13 +165,26 @@ class HttpAudioStreamApiClient(
             if (status == 206 || status == 200) {
                 val actualQuality = AudioQuality.fromWire(connection.getHeaderField("X-Quality"))
                 val etag = connection.getHeaderField("ETag")?.takeIf { it.isNotBlank() }
-                val totalLength = parseTotalLength(status, connection.getHeaderField("Content-Range"), connection.contentLengthLong)
-                val maxRead = if (status == 206) {
-                    (endByteInclusive - startByte + 1L).coerceAtMost(MAX_CHUNK_BYTES.toLong()).toInt()
-                } else {
-                    MAX_FULL_RANGE_FALLBACK_BYTES
+                if (isStrongEtag(ifRangeEtag) &&
+                    ((etag != null && etag != ifRangeEtag) || (status == 200 && etag != ifRangeEtag))) {
+                    throw InvalidAudioRange("音频版本已变更，请重试")
                 }
-                val bytes = connection.inputStream.use { readBoundedBytes(it, maxRead) }
+                val totalLength: Long
+                val bytes: ByteArray
+                if (status == 206) {
+                    val range = validateContentRange(connection, startByte, endByteInclusive)
+                    totalLength = range.total
+                    bytes = connection.inputStream.use { readExactRange(it, range.length, requireEof = true) }
+                } else {
+                    // 后台忽略 Range 时流式跳过前缀，只保留所需窗口。
+                    totalLength = validateFullResponse(connection)
+                    val end = if (totalLength >= 0) minOf(endByteInclusive, totalLength - 1) else endByteInclusive
+                    if (end < startByte) throw InvalidAudioRange()
+                    bytes = connection.inputStream.use {
+                        skipRangePrefix(it, startByte)
+                        readExactRange(it, (end - startByte + 1).toInt(), requireEof = end == totalLength - 1)
+                    }
+                }
                 ApiCallResult.Success(
                     AudioRangeChunk(
                         bytes = bytes,
@@ -218,7 +229,7 @@ class HttpAudioStreamApiClient(
                 val actualQuality = AudioQuality.fromWire(connection.getHeaderField("X-Quality")) ?: quality
                 val contentType = connection.getHeaderField("Content-Type").orEmpty().ifBlank { "application/octet-stream" }
                 val etag = connection.getHeaderField("ETag")?.takeIf { it.isNotBlank() }
-                val expectedLen = connection.contentLengthLong
+                val expectedLen = validateFullResponse(connection)
                 var written = 0L
                 connection.inputStream.use { input ->
                     FileOutputStream(tmpFile).use { output ->
@@ -298,6 +309,7 @@ class HttpAudioStreamApiClient(
             instanceFollowRedirects = false
             useCaches = false
             setRequestProperty("Accept", "*/*")
+            setRequestProperty("Accept-Encoding", "identity")
             setRequestProperty("Authorization", "Bearer $accessToken")
         }
 
@@ -347,6 +359,10 @@ class HttpAudioStreamApiClient(
     }
 
     private fun classifyException(error: Exception, actionName: String): ApiCallResult.Failure {
+        if (error is InvalidAudioRange) {
+            logger.warn(event = "$actionName.invalid_range", errorCode = "invalid_audio_range")
+            return ApiCallResult.Failure(ApiError.HttpFailure(502, "invalid_audio_range", error.message.orEmpty()))
+        }
         val classified = classifyProbeException(error)
         val (apiErr, errCode) = when (classified) {
             is ServerProbeError.CertificateError -> ApiError.CertificateError(classified.detail) to "cert_error"
@@ -356,16 +372,59 @@ class HttpAudioStreamApiClient(
         return ApiCallResult.Failure(apiErr)
     }
 
-    private fun parseTotalLength(status: Int, contentRange: String?, contentLength: Long): Long {
-        if (status == 206 && !contentRange.isNullOrBlank()) {
-            val slashIdx = contentRange.lastIndexOf('/')
-            if (slashIdx >= 0 && slashIdx + 1 < contentRange.length) {
-                val totalStr = contentRange.substring(slashIdx + 1).trim()
-                totalStr.toLongOrNull()?.let { if (it >= 0L) return it }
-            }
-        }
-        return if (contentLength >= 0L) contentLength else -1L
+    private data class ResponseRange(val length: Int, val total: Long)
+
+    private class InvalidAudioRange(detail: String = "后台返回的音频字节范围不完整，请重试") : Exception(detail)
+
+    private fun validateContentRange(connection: HttpURLConnection, requestedStart: Long, requestedEnd: Long): ResponseRange {
+        val match = CONTENT_RANGE.matchEntire(connection.getHeaderField("Content-Range").orEmpty().trim())
+            ?: throw InvalidAudioRange()
+        val (rawStart, rawEnd, rawTotal) = match.destructured
+        val start = rawStart.toLongOrNull() ?: throw InvalidAudioRange()
+        val end = rawEnd.toLongOrNull() ?: throw InvalidAudioRange()
+        val total = if (rawTotal == "*") -1L else rawTotal.toLongOrNull() ?: throw InvalidAudioRange()
+        val expectedEnd = if (total >= 0) minOf(requestedEnd, total - 1) else requestedEnd
+        if (start != requestedStart || end < start || end != expectedEnd) throw InvalidAudioRange()
+        val length = end - start + 1
+        val contentLength = readContentLength(connection)
+        if (contentLength >= 0 && contentLength != length) throw InvalidAudioRange()
+        return ResponseRange(length.toInt(), total)
     }
+
+    private fun validateFullResponse(connection: HttpURLConnection): Long {
+        if (connection.getHeaderField("Content-Range") != null) throw InvalidAudioRange()
+        return readContentLength(connection)
+    }
+
+    private fun readContentLength(connection: HttpURLConnection): Long =
+        connection.getHeaderField("Content-Length")?.trim()?.let { raw ->
+            raw.toLongOrNull()?.takeIf { it >= 0 } ?: throw InvalidAudioRange()
+        } ?: -1L
+
+    private fun readExactRange(input: InputStream, length: Int, requireEof: Boolean): ByteArray {
+        val bytes = ByteArray(length)
+        var offset = 0
+        while (offset < length) {
+            val count = input.read(bytes, offset, length - offset)
+            if (count <= 0) throw InvalidAudioRange()
+            offset += count
+        }
+        if (requireEof && input.read() != -1) throw InvalidAudioRange()
+        return bytes
+    }
+
+    private fun skipRangePrefix(input: InputStream, size: Long) {
+        var remaining = size
+        while (remaining > 0) {
+            val skipped = input.skip(remaining)
+            if (skipped > 0) remaining -= skipped
+            else if (input.read() == -1) throw InvalidAudioRange()
+            else remaining--
+        }
+    }
+
+    private fun isStrongEtag(etag: String?): Boolean =
+        etag != null && etag.length >= 2 && etag.first() == '"' && etag.last() == '"'
 
     private fun tryParseProblem(body: String): Problem? = try {
         if (body.isBlank()) null else readProblem(JSONObject(body))
@@ -393,7 +452,7 @@ class HttpAudioStreamApiClient(
         val SAFE_TRACK_ID = Regex("^[0-9a-f]{64}$")
         const val MAX_PROBLEM_BYTES = 128 * 1024
         const val MAX_CHUNK_BYTES = 2 * 1024 * 1024
-        const val MAX_FULL_RANGE_FALLBACK_BYTES = 16 * 1024 * 1024
+        val CONTENT_RANGE = Regex("bytes ([0-9]+)-([0-9]+)/(\\*|[0-9]+)", RegexOption.IGNORE_CASE)
         const val MAX_FALLBACK_FILE_BYTES = 128L * 1024L * 1024L
     }
 }

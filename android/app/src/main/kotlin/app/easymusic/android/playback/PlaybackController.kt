@@ -5,13 +5,12 @@ import app.easymusic.android.partition.PartitionKey
 import app.easymusic.android.partition.QueueItem
 import app.easymusic.android.partition.QueueSnapshot
 import app.easymusic.android.security.SanitizedLogger
-import app.easymusic.android.session.ApiError
 import app.easymusic.android.session.SavedServerProfile
 import app.easymusic.android.session.ScopedCallResult
 import app.easymusic.android.session.SessionCoordinator
+import app.easymusic.android.session.SessionStopReason
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicLong
 
 data class PlaybackTrack(
     val trackId: String,
@@ -88,11 +87,15 @@ data class PlaybackState(
     val reauthRequired: Boolean = false,
     val notice: String? = null,
 ) {
+    val selectedQuality: AudioQuality? get() = actualQuality ?: requestedQuality
+
     fun actualQualityDisplay(): String? {
         val actual = actualQuality ?: return null
         return if (isPassthrough) "${actual.shortLabel} · 直传" else actual.shortLabel
     }
 }
+
+data class PlaybackFailure(val detail: String, val reauthRequired: Boolean = false)
 
 interface AudioPlayerEngine {
     fun prepareAndPlay(
@@ -100,7 +103,7 @@ interface AudioPlayerEngine {
         onPrepared: (durationMs: Long) -> Unit,
         onProgress: (positionMs: Long, durationMs: Long) -> Unit,
         onCompleted: () -> Unit,
-        onError: (detail: String) -> Unit,
+        onError: (PlaybackFailure) -> Unit,
     )
 
     fun pause()
@@ -126,7 +129,8 @@ class PlaybackController(
     private val logger: SanitizedLogger = SanitizedLogger(),
 ) {
     private val stateLock = Any()
-    private val seqCounter = AtomicLong(0L)
+    private var playbackEpoch: Long? = null
+    private var released = false
     private val listeners = CopyOnWriteArrayList<(PlaybackState) -> Unit>()
 
     @Volatile
@@ -134,10 +138,20 @@ class PlaybackController(
         preferences = preferenceStore.load(),
     )
 
-    init {
-        coordinator.addSessionStopListener { _, _ ->
-            stopForSessionChange()
+    private val sessionStopListener: (PartitionKey, SessionStopReason) -> Unit = { partition, reason ->
+        val stopped = synchronized(stateLock) {
+            if (state.partitionKey != partition || playbackEpoch?.let { coordinator.isCurrent(it, partition) } == true) {
+                false
+            } else {
+                resetPlaybackLocked(reauthRequired = reason == SessionStopReason.REVOKED)
+                true
+            }
         }
+        if (stopped) notifyListeners()
+    }
+
+    init {
+        coordinator.addSessionStopListener(sessionStopListener)
     }
 
     fun currentState(): PlaybackState = state
@@ -172,49 +186,45 @@ class PlaybackController(
         startIndex: Int = 0,
         overrideQuality: AudioQuality? = null,
     ) {
-        if (!coordinator.isCurrent(epoch, profile.partitionKey)) {
-            return
+        val effectiveTracks = queueTracks.ifEmpty { listOf(track) }
+        val queue = QueueSnapshot(
+            items = effectiveTracks.map { QueueItem(UUID.randomUUID().toString(), it.trackId, it.title, it.artist) },
+            currentIndex = startIndex.coerceIn(0, effectiveTracks.lastIndex),
+        )
+        val request = synchronized(stateLock) {
+            if (released) return
+            coordinator.saveActiveQueue(epoch, profile, queue) ?: return
+            beginPlaybackLocked(epoch, profile, track, overrideQuality) ?: return
         }
-        val seq = seqCounter.incrementAndGet()
+        probePlayback(epoch, profile, track, request)
+    }
+
+    private fun beginPlaybackLocked(
+        epoch: Long,
+        profile: SavedServerProfile,
+        track: PlaybackTrack,
+        overrideQuality: AudioQuality?,
+    ): PlaybackState? {
+        if (released || !coordinator.isCurrent(epoch, profile.partitionKey)) return null
         engine.stop()
+        playbackEpoch = epoch
+        state = PlaybackState(
+            playbackSeq = state.playbackSeq + 1,
+            partitionKey = profile.partitionKey,
+            track = track,
+            status = PlaybackStatus.LOADING,
+            networkRoute = state.networkRoute,
+            preferences = state.preferences,
+            requestedQuality = overrideQuality ?: state.preferences.preferredFor(state.networkRoute),
+        )
+        return state
+    }
 
-        val requested = synchronized(stateLock) {
-            val chosen = overrideQuality ?: state.preferences.preferredFor(state.networkRoute)
-            state = state.copy(
-                playbackSeq = seq,
-                partitionKey = profile.partitionKey,
-                track = track,
-                status = PlaybackStatus.LOADING,
-                requestedQuality = chosen,
-                actualQuality = null,
-                isPassthrough = false,
-                contentType = null,
-                contentLengthBytes = -1L,
-                positionMs = 0L,
-                durationMs = 0L,
-                pendingFallback = null,
-                errorDetail = null,
-                reauthRequired = false,
-                notice = null,
-            )
-            chosen
-        }
+    private fun probePlayback(epoch: Long, profile: SavedServerProfile, track: PlaybackTrack, request: PlaybackState) {
+        val seq = request.playbackSeq
+        val requested = checkNotNull(request.requestedQuality)
         notifyListeners()
-
-        // 规格：「播放」重建队列并从选中曲目开始
-        val effectiveTracks = if (queueTracks.isEmpty()) listOf(track) else queueTracks
-        val safeIdx = startIndex.coerceIn(0, effectiveTracks.lastIndex)
-        val queueItems = effectiveTracks.map { item ->
-            QueueItem(
-                itemId = UUID.randomUUID().toString(),
-                trackId = item.trackId,
-                title = item.title,
-                artist = item.artist,
-            )
-        }
-        if (coordinator.isCurrent(epoch, profile.partitionKey) && seqCounter.get() == seq) {
-            coordinator.saveActiveQueue(QueueSnapshot(items = queueItems, currentIndex = safeIdx))
-        }
+        if (!isPlaybackCurrent(seq, epoch, profile.partitionKey)) return
 
         // 探测请求音质（GET + Range: bytes=0-0）
         val probeResult = coordinator.executeProtected(epoch, profile) { token ->
@@ -236,7 +246,12 @@ class PlaybackController(
             is ScopedCallResult.StaleDiscarded -> Unit
             is ScopedCallResult.Success -> {
                 val meta = probeResult.value
-                val passthrough = requested != AudioQuality.ORIGINAL && meta.actualQuality == AudioQuality.ORIGINAL
+                val passthrough = requested != AudioQuality.ORIGINAL && meta.actualQuality == AudioQuality.ORIGINAL &&
+                    meta.contentType.substringBefore(';').trim().lowercase() in setOf("audio/mp4", "audio/aac")
+                if (meta.actualQuality.exceedsBudgetOf(requested) && !passthrough) {
+                    requestFallback(seq, epoch, profile, track, requested, meta, "unexpected_quality", "后台返回的档位超出所选预算")
+                    return
+                }
                 startEngine(
                     seq = seq,
                     epoch = epoch,
@@ -272,32 +287,9 @@ class PlaybackController(
                             val origMeta = originalProbe.value
                             val fallbackQuality = origMeta.actualQuality
                             if (fallbackQuality.exceedsBudgetOf(requested)) {
-                                val confirmation = FallbackConfirmation(
-                                    playbackSeq = seq,
-                                    sessionEpoch = epoch,
-                                    profile = profile,
-                                    track = track,
-                                    requestedQuality = requested,
-                                    fallbackQuality = fallbackQuality,
-                                    reasonCode = code ?: "transcode_unavailable",
-                                    reasonDetail = fallbackReasonLabel(code, err.detail),
-                                    fallbackContentType = origMeta.contentType,
-                                    fallbackBytes = origMeta.contentLength,
-                                    fallbackEtag = origMeta.etag,
-                                    fallbackAcceptsRanges = origMeta.acceptsRanges,
-                                )
-                                updateStateIfCurrent(seq, epoch, profile.partitionKey) { cur ->
-                                    cur.copy(
-                                        status = PlaybackStatus.AWAITING_FALLBACK_CONFIRM,
-                                        pendingFallback = confirmation,
-                                        errorDetail = null,
-                                        notice = null,
-                                    )
-                                }
-                                logger.info(
-                                    event = "playback.fallback_confirm_required",
-                                    partitionTag = profile.partitionKey.shortTag,
-                                    errorCode = code,
+                                requestFallback(
+                                    seq, epoch, profile, track, requested, origMeta,
+                                    code ?: "transcode_unavailable", fallbackReasonLabel(code, err.detail),
                                 )
                             } else {
                                 startEngine(
@@ -337,14 +329,31 @@ class PlaybackController(
         }
     }
 
+    private fun requestFallback(
+        seq: Long,
+        epoch: Long,
+        profile: SavedServerProfile,
+        track: PlaybackTrack,
+        requested: AudioQuality,
+        meta: AudioStreamMeta,
+        code: String,
+        detail: String,
+    ) {
+        val confirmation = FallbackConfirmation(
+            seq, epoch, profile, track, requested, meta.actualQuality, code, detail,
+            meta.contentType, meta.contentLength, meta.etag, meta.acceptsRanges,
+        )
+        updateStateIfCurrent(seq, epoch, profile.partitionKey) {
+            it.copy(status = PlaybackStatus.AWAITING_FALLBACK_CONFIRM, pendingFallback = confirmation)
+        }
+        logger.info(event = "playback.fallback_confirm_required", partitionTag = profile.partitionKey.shortTag, errorCode = code)
+    }
+
     /**
      * 用户显式确认超预算回退后，以原音启动播放。
      */
-    fun confirmFallback() {
-        val pending = synchronized(stateLock) { state.pendingFallback } ?: return
-        if (!isPlaybackCurrent(pending.playbackSeq, pending.sessionEpoch, pending.profile.partitionKey)) {
-            return
-        }
+    fun confirmFallback(pending: FallbackConfirmation? = state.pendingFallback) {
+        if (pending == null) return
         val meta = AudioStreamMeta(
             actualQuality = pending.fallbackQuality,
             contentType = pending.fallbackContentType,
@@ -361,75 +370,56 @@ class PlaybackController(
             meta = meta,
             isPassthrough = false,
             notice = "已确认回退至${pending.fallbackQuality.label}播放",
+            confirmation = pending,
         )
     }
 
     /**
      * 用户取消超预算回退：保持停止状态，不消耗额外流量。
      */
-    fun cancelFallback() {
-        val current = state
-        val pending = current.pendingFallback ?: return
-        if (seqCounter.get() != pending.playbackSeq) return
-        seqCounter.incrementAndGet()
-        engine.stop()
-        updateState { cur ->
-            cur.copy(
-                status = PlaybackStatus.IDLE,
-                pendingFallback = null,
-                errorDetail = null,
-                notice = "已取消超预算回退，播放保持停止",
-            )
+    fun cancelFallback(pending: FallbackConfirmation? = state.pendingFallback) {
+        if (pending == null) return
+        synchronized(stateLock) {
+            if (state.pendingFallback !== pending ||
+                !isPlaybackCurrent(pending.playbackSeq, pending.sessionEpoch, pending.profile.partitionKey)) return
+            resetPlaybackLocked(notice = "已取消超预算回退，播放保持停止")
         }
+        notifyListeners()
     }
 
-    /**
-     * 为当前曲目切换本次播放音质（递增 playbackSeq，旧响应自动丢弃）。
-     */
-    fun switchQualityForCurrentTrack(
-        epoch: Long,
-        profile: SavedServerProfile,
-        newQuality: AudioQuality,
-    ) {
-        val currentTrack = synchronized(stateLock) { state.track } ?: return
-        playTrack(
-            epoch = epoch,
-            profile = profile,
-            track = currentTrack,
-            queueTracks = listOf(currentTrack),
-            startIndex = 0,
-            overrideQuality = newQuality,
-        )
+    fun switchQualityForCurrentTrack(epoch: Long, profile: SavedServerProfile, newQuality: AudioQuality) {
+        restartCurrentTrack(epoch, profile, newQuality)
+    }
+
+    fun retryCurrentTrack(epoch: Long, profile: SavedServerProfile) {
+        restartCurrentTrack(epoch, profile, null)
+    }
+
+    private fun restartCurrentTrack(epoch: Long, profile: SavedServerProfile, quality: AudioQuality?) {
+        val request = synchronized(stateLock) {
+            val track = state.track ?: return
+            if (state.partitionKey != profile.partitionKey || playbackEpoch != epoch) return
+            beginPlaybackLocked(epoch, profile, track, quality ?: state.requestedQuality) ?: return
+        }
+        probePlayback(epoch, profile, checkNotNull(request.track), request)
     }
 
     fun pause() {
-        val shouldPause = synchronized(stateLock) {
-            if (state.status == PlaybackStatus.PLAYING) {
-                state = state.copy(status = PlaybackStatus.PAUSED)
-                true
-            } else {
-                false
-            }
-        }
-        if (shouldPause) {
+        synchronized(stateLock) {
+            if (state.status != PlaybackStatus.PLAYING) return
+            state = state.copy(status = PlaybackStatus.PAUSED)
             engine.pause()
-            notifyListeners()
         }
+        notifyListeners()
     }
 
     fun resume() {
-        val shouldResume = synchronized(stateLock) {
-            if (state.status == PlaybackStatus.PAUSED) {
-                state = state.copy(status = PlaybackStatus.PLAYING)
-                true
-            } else {
-                false
-            }
-        }
-        if (shouldResume) {
+        synchronized(stateLock) {
+            if (state.status != PlaybackStatus.PAUSED) return
+            state = state.copy(status = PlaybackStatus.PLAYING)
             engine.resume()
-            notifyListeners()
         }
+        notifyListeners()
     }
 
     fun togglePlayPause() {
@@ -441,49 +431,40 @@ class PlaybackController(
     }
 
     fun seekTo(positionMs: Long) {
-        val clamped = synchronized(stateLock) {
-            val dur = state.durationMs
-            val target = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
-            if (state.status == PlaybackStatus.PLAYING || state.status == PlaybackStatus.PAUSED || state.status == PlaybackStatus.COMPLETED) {
-                state = state.copy(positionMs = target)
-                target
-            } else {
-                null
-            }
-        } ?: return
-        engine.seekTo(clamped)
+        synchronized(stateLock) {
+            if (state.status !in setOf(PlaybackStatus.PLAYING, PlaybackStatus.PAUSED, PlaybackStatus.COMPLETED)) return
+            val target = positionMs.coerceIn(0L, state.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
+            state = state.copy(positionMs = target)
+            engine.seekTo(target)
+        }
         notifyListeners()
     }
 
     fun stop() {
-        seqCounter.incrementAndGet()
-        engine.stop()
-        updateState { cur ->
-            cur.copy(
-                playbackSeq = seqCounter.get(),
-                status = PlaybackStatus.IDLE,
-                positionMs = 0L,
-                pendingFallback = null,
-                errorDetail = null,
-            )
-        }
+        synchronized(stateLock) { resetPlaybackLocked() }
+        notifyListeners()
     }
 
-    fun stopForSessionChange() {
-        seqCounter.incrementAndGet()
+    private fun resetPlaybackLocked(notice: String? = null, reauthRequired: Boolean = false) {
         engine.stop()
-        updateState { cur ->
-            PlaybackState(
-                playbackSeq = seqCounter.get(),
-                networkRoute = cur.networkRoute,
-                preferences = cur.preferences,
-            )
-        }
+        playbackEpoch = null
+        state = PlaybackState(
+            playbackSeq = state.playbackSeq + 1,
+            networkRoute = state.networkRoute,
+            preferences = state.preferences,
+            notice = notice,
+            reauthRequired = reauthRequired,
+        )
     }
 
     fun release() {
-        seqCounter.incrementAndGet()
-        engine.release()
+        synchronized(stateLock) {
+            if (released) return
+            released = true
+            resetPlaybackLocked()
+            engine.release()
+        }
+        coordinator.removeSessionStopListener(sessionStopListener)
     }
 
     private fun startEngine(
@@ -495,6 +476,7 @@ class PlaybackController(
         meta: AudioStreamMeta,
         isPassthrough: Boolean,
         notice: String?,
+        confirmation: FallbackConfirmation? = null,
     ) {
         val source = PlayableAudioSource(
             playbackSeq = seq,
@@ -508,8 +490,10 @@ class PlaybackController(
             etag = meta.etag,
             acceptsRanges = meta.acceptsRanges,
         )
-        updateStateIfCurrent(seq, epoch, profile.partitionKey) { cur ->
-            cur.copy(
+        synchronized(stateLock) {
+            if (!isPlaybackCurrent(seq, epoch, profile.partitionKey) ||
+                state.pendingFallback !== confirmation) return
+            state = state.copy(
                 status = PlaybackStatus.LOADING,
                 requestedQuality = requestedQuality,
                 actualQuality = meta.actualQuality,
@@ -521,47 +505,52 @@ class PlaybackController(
                 notice = notice,
             )
         }
+        notifyListeners()
 
-        engine.prepareAndPlay(
-            source = source,
-            onPrepared = { durationMs ->
-                updateStateIfCurrent(seq, epoch, profile.partitionKey) { cur ->
-                    cur.copy(
-                        status = PlaybackStatus.PLAYING,
-                        durationMs = durationMs.coerceAtLeast(0L),
-                        errorDetail = null,
-                    )
-                }
-            },
-            onProgress = { posMs, durMs ->
-                updateStateIfCurrent(seq, epoch, profile.partitionKey) { cur ->
-                    cur.copy(
-                        positionMs = posMs.coerceAtLeast(0L),
-                        durationMs = if (durMs > 0L) durMs else cur.durationMs,
-                    )
-                }
-            },
-            onCompleted = {
-                updateStateIfCurrent(seq, epoch, profile.partitionKey) { cur ->
-                    cur.copy(
-                        status = PlaybackStatus.COMPLETED,
-                        positionMs = cur.durationMs,
-                    )
-                }
-            },
-            onError = { detail ->
-                updateStateIfCurrent(seq, epoch, profile.partitionKey) { cur ->
-                    cur.copy(
-                        status = PlaybackStatus.ERROR,
-                        errorDetail = detail,
-                    )
-                }
-            },
-        )
+        synchronized(stateLock) {
+            if (!isPlaybackCurrent(seq, epoch, profile.partitionKey)) return
+            engine.prepareAndPlay(
+                source = source,
+                onPrepared = { durationMs ->
+                    updateStateIfCurrent(seq, epoch, profile.partitionKey) { cur ->
+                        cur.copy(
+                            status = PlaybackStatus.PLAYING,
+                            durationMs = durationMs.coerceAtLeast(0L),
+                            errorDetail = null,
+                        )
+                    }
+                },
+                onProgress = { posMs, durMs ->
+                    updateStateIfCurrent(seq, epoch, profile.partitionKey) { cur ->
+                        cur.copy(
+                            positionMs = posMs.coerceAtLeast(0L),
+                            durationMs = if (durMs > 0L) durMs else cur.durationMs,
+                        )
+                    }
+                },
+                onCompleted = {
+                    updateStateIfCurrent(seq, epoch, profile.partitionKey) { cur ->
+                        cur.copy(
+                            status = PlaybackStatus.COMPLETED,
+                            positionMs = cur.durationMs,
+                        )
+                    }
+                },
+                onError = { failure ->
+                    updateStateIfCurrent(seq, epoch, profile.partitionKey) { cur ->
+                        cur.copy(
+                            status = PlaybackStatus.ERROR,
+                            errorDetail = failure.detail,
+                            reauthRequired = failure.reauthRequired,
+                        )
+                    }
+                },
+            )
+        }
     }
 
     private fun isPlaybackCurrent(seq: Long, epoch: Long, partition: PartitionKey): Boolean =
-        seqCounter.get() == seq && coordinator.isCurrent(epoch, partition)
+        state.playbackSeq == seq && coordinator.isCurrent(epoch, partition)
 
     private fun isTranscodeFallbackCode(code: String?): Boolean =
         code == CODE_TRANSCODE_DISABLED || code == CODE_TRANSCODE_BUSY || code == CODE_TRANSCODE_FAILED

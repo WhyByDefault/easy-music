@@ -1,12 +1,17 @@
 import app.easymusic.android.partition.PartitionStorage
+import app.easymusic.android.partition.QueueSnapshot
+import app.easymusic.android.playback.AndroidMediaPlayerEngine
 import app.easymusic.android.playback.AudioPlayerEngine
 import app.easymusic.android.playback.AudioQuality
 import app.easymusic.android.playback.AudioRangeChunk
 import app.easymusic.android.playback.AudioStreamApiClient
 import app.easymusic.android.playback.AudioStreamMeta
+import app.easymusic.android.playback.HttpAudioStreamApiClient
 import app.easymusic.android.playback.NetworkRoute
 import app.easymusic.android.playback.PlayableAudioSource
 import app.easymusic.android.playback.PlaybackController
+import app.easymusic.android.playback.PlaybackFailure
+import app.easymusic.android.playback.PlaybackState
 import app.easymusic.android.playback.PlaybackStatus
 import app.easymusic.android.playback.PlaybackTrack
 import app.easymusic.android.playback.QualityPreferenceStore
@@ -24,11 +29,15 @@ import app.easymusic.android.session.ApiError
 import app.easymusic.android.session.LoginOutcome
 import app.easymusic.android.session.SessionApiClient
 import app.easymusic.android.session.SessionCoordinator
+import app.easymusic.android.session.SessionStopReason
+import com.sun.net.httpserver.HttpServer
 import java.io.File
+import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -108,6 +117,7 @@ private class PlaybackAuthClient : SessionApiClient {
 private class FakeAudioStreamClient : AudioStreamApiClient {
     var transcodeEnabledForAlpha = true
     var passthroughTrackId: String? = null
+    var passthroughMime = "audio/mp4"
     var slowProbeTrackId: String? = null
     var slowProbeEntered: CountDownLatch? = null
     var slowProbeGate: CountDownLatch? = null
@@ -128,7 +138,7 @@ private class FakeAudioStreamClient : AudioStreamApiClient {
             return ApiCallResult.Success(
                 AudioStreamMeta(
                     actualQuality = AudioQuality.ORIGINAL,
-                    contentType = "audio/mp4",
+                    contentType = passthroughMime,
                     contentLength = 1_200_000L,
                     etag = "\"etag_passthrough\"",
                     acceptsRanges = true,
@@ -195,7 +205,7 @@ private class FakePlayerEngine : AudioPlayerEngine {
         onPrepared: (durationMs: Long) -> Unit,
         onProgress: (positionMs: Long, durationMs: Long) -> Unit,
         onCompleted: () -> Unit,
-        onError: (detail: String) -> Unit,
+        onError: (PlaybackFailure) -> Unit,
     ) {
         preparedSources.add(source)
         paused = false
@@ -301,6 +311,8 @@ fun main() {
             "兼容 AAC 直传应直接播放并显示实际档位原音（直传）: $stPt"
         }
 
+        check(stPt.selectedQuality == AudioQuality.ORIGINAL) { "直传时应选中实际原音档" }
+
         // 4. 超预算回退前先确认：关闭转码，在蜂窝 AAC_64 下播放 FLAC，必须停在 AWAITING_FALLBACK_CONFIRM 且绝不自动播放原音
         streamApi.transcodeEnabledForAlpha = false
         val preparedBeforeFallback = engine.preparedSources.size
@@ -321,6 +333,7 @@ fun main() {
         controller.cancelFallback()
         check(controller.currentState().status == PlaybackStatus.IDLE && controller.currentState().pendingFallback == null)
         check(engine.preparedSources.size == preparedBeforeFallback)
+        check(controller.currentState().track == null) { "取消回退后应隐藏迷你条并清除曲目高亮" }
 
         // 再次触发并确认回退 -> 播放原音并显示实际档位 ORIGINAL
         controller.playTrack(snapAlpha.epoch, profAlpha, track2)
@@ -389,6 +402,97 @@ fun main() {
         }
         check(engine.stopCalls.get() > stopsBeforeSwitch) { "切换后台必须停止底层播放引擎" }
 
+        val regressions = mutableListOf<String>()
+        fun regression(name: String, verify: () -> Unit) {
+            try {
+                verify()
+                println("PASS $name")
+            } catch (error: Exception) {
+                println("FAIL $name — ${error.message}")
+                regressions.add(name)
+            }
+        }
+        val beta = loginBeta.snapshot.activeServer!!
+        val epoch = loginBeta.snapshot.epoch
+
+        regression("1 新曲目替换旧曲目后，旧探测不能再启动引擎") {
+            var replaced = false
+            val listener: (PlaybackState) -> Unit = {
+                if (!replaced && it.track == track1 && it.status == PlaybackStatus.LOADING && it.actualQuality != null) {
+                    replaced = true
+                    controller.playTrack(epoch, beta, track2, overrideQuality = AudioQuality.ORIGINAL)
+                }
+            }
+            controller.addStateListener(listener)
+            try {
+                controller.playTrack(epoch, beta, track1, overrideQuality = AudioQuality.ORIGINAL)
+                check(replaced && engine.preparedSources.last().track == track2)
+            } finally {
+                controller.removeStateListener(listener)
+            }
+        }
+        regression("2 非当前后台的撤销事件不能停止播放") {
+            controller.playTrack(epoch, beta, track2, overrideQuality = AudioQuality.ORIGINAL)
+            val before = engine.stopCalls.get()
+            // 模拟后台 A 的会话检查在切换到 B 后才报告撤销。
+            val notify = SessionCoordinator::class.java.getDeclaredMethod(
+                "notifySessionStopped", profAlpha.partitionKey.javaClass,
+                SessionStopReason::class.java,
+            ).apply { isAccessible = true }
+            notify.invoke(coordinator, profAlpha.partitionKey, SessionStopReason.REVOKED)
+            check(controller.currentState().status == PlaybackStatus.PLAYING && engine.stopCalls.get() == before)
+        }
+        regression("3 切换后台后拒绝旧 epoch 保存队列") {
+            val before = coordinator.currentSnapshot().queue
+            val result = coordinator.saveActiveQueue(snapAlpha.epoch, profAlpha, QueueSnapshot())
+            check(result == null && coordinator.currentSnapshot().queue == before)
+        }
+        regression("4 播放引擎释放后忽略已排队的播放请求") {
+            val platform = AndroidMediaPlayerEngine(coordinator, streamApi, logger)
+            platform.release()
+            platform.prepareAndPlay(engine.preparedSources.last(), {}, { _, _ -> }, {}, { _ -> })
+            platform.stop()
+            platform.release()
+        }
+        regression("5 Range 元数据和正文完整性，200 回落读取超过 16 MiB 的偏移") {
+            checkAudioRanges()
+        }
+        regression("6 切音质保留队列条目标识和当前位置") {
+            controller.playTrack(epoch, beta, track2, listOf(track1, track2), startIndex = 1, overrideQuality = AudioQuality.ORIGINAL)
+            val before = coordinator.currentSnapshot().queue
+            controller.switchQualityForCurrentTrack(epoch, beta, AudioQuality.AAC_128)
+            check(coordinator.currentSnapshot().queue == before)
+            controller.retryCurrentTrack(epoch, beta)
+            check(coordinator.currentSnapshot().queue == before)
+        }
+        regression("7 FLAC 原音响应超预算时仍然要求确认") {
+            streamApi.passthroughMime = "audio/flac"
+            val before = engine.preparedSources.size
+            controller.playTrack(epoch, beta, trackPassthrough, overrideQuality = AudioQuality.AAC_128)
+            check(controller.currentState().status == PlaybackStatus.AWAITING_FALLBACK_CONFIRM)
+            check(engine.preparedSources.size == before)
+            controller.cancelFallback()
+        }
+        regression("迟到的回退操作不能批准或取消另一个确认框") {
+            controller.playTrack(epoch, beta, track1, overrideQuality = AudioQuality.AAC_128)
+            val previous = checkNotNull(controller.currentState().pendingFallback)
+            controller.playTrack(epoch, beta, track2, overrideQuality = AudioQuality.AAC_128)
+            val next = checkNotNull(controller.currentState().pendingFallback)
+            val before = engine.preparedSources.size
+            controller.confirmFallback(previous)
+            controller.cancelFallback(previous)
+            check(controller.currentState().pendingFallback === next && engine.preparedSources.size == before)
+            controller.confirmFallback(next)
+            controller.confirmFallback(next)
+            check(engine.preparedSources.size == before + 1)
+        }
+        regression("停止后清除迷你条和曲目高亮") {
+            controller.playTrack(epoch, beta, track2, overrideQuality = AudioQuality.ORIGINAL)
+            controller.stop()
+            check(controller.currentState().track == null)
+        }
+        check(regressions.isEmpty()) { "回归失败 $regressions" }
+
         // 8. 脱敏核验
         for (line in logSink.lines) {
             check(!line.contains("pb_access_") && !line.contains("PasswordAlpha")) {
@@ -396,8 +500,153 @@ fun main() {
             }
         }
 
-        println("PlaybackQualityCheck PASSED (8 scenarios)")
+        println("PlaybackQualityCheck PASSED (17 scenarios)")
     } finally {
         rootDir.deleteRecursively()
+    }
+}
+
+private fun checkAudioRanges() {
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    val largeOffset = 17 * 1024 * 1024L
+    server.createContext("/v1/audio/") { exchange ->
+        exchange.use {
+            it.responseHeaders.add("Content-Type", "audio/flac")
+            when (it.requestURI.path.last()) {
+                '1' -> {
+                    it.responseHeaders.add("Content-Range", "bytes 0-0/*")
+                    it.sendResponseHeaders(206, 1)
+                    it.responseBody.write(7)
+                }
+                '2' -> {
+                    it.responseHeaders.add("Content-Range", "bytes 1-1/2")
+                    it.sendResponseHeaders(206, 1)
+                    it.responseBody.write(7)
+                }
+                '3' -> {
+                    it.responseHeaders.add("Content-Range", "bytes 0-1/2")
+                    it.sendResponseHeaders(206, 0)
+                    it.responseBody.write(7)
+                }
+                '4' -> {
+                    check(it.requestHeaders.getFirst("If-Range") == "\"test-etag\"")
+                    it.responseHeaders.add("ETag", "\"test-etag\"")
+                    it.sendResponseHeaders(200, largeOffset + 2)
+                    val zeros = ByteArray(8192)
+                    repeat((largeOffset / zeros.size).toInt()) { _ -> it.responseBody.write(zeros) }
+                    it.responseBody.write(byteArrayOf(7, 8))
+                }
+                '5' -> {
+                    it.responseHeaders.add("ETag", "\"new-etag\"")
+                    it.sendResponseHeaders(200, 1)
+                    it.responseBody.write(7)
+                }
+                '6' -> {
+                    it.responseHeaders.add("Content-Range", "bytes 0-1/2")
+                    it.sendResponseHeaders(206, 1)
+                    it.responseBody.write(7)
+                }
+            }
+        }
+    }
+    server.start()
+    try {
+        val address = pbAddr("http://127.0.0.1:${server.address.port}")
+        val client = HttpAudioStreamApiClient(SanitizedLogger(sink = PlaybackLogSink()))
+        val probe = client.probeAudio(address, address.cleartextOriginKey, "test", "1".repeat(64), AudioQuality.ORIGINAL)
+        val wrongStart = client.probeAudio(address, address.cleartextOriginKey, "test", "2".repeat(64), AudioQuality.ORIGINAL)
+        val truncated = client.readAudioRange(address, address.cleartextOriginKey, "test", "3".repeat(64), AudioQuality.ORIGINAL, 0, 1, null)
+        val full = client.readAudioRange(address, address.cleartextOriginKey, "test", "4".repeat(64), AudioQuality.ORIGINAL, largeOffset, largeOffset + 1, "\"test-etag\"")
+        val changed = client.readAudioRange(address, address.cleartextOriginKey, "test", "5".repeat(64), AudioQuality.ORIGINAL, 0, 0, "\"old-etag\"")
+        val wrongLength = client.readAudioRange(address, address.cleartextOriginKey, "test", "6".repeat(64), AudioQuality.ORIGINAL, 0, 1, null)
+        val failures = listOfNotNull(
+            "未知总长被当作分块长度".takeUnless { probe is ApiCallResult.Success && probe.value.contentLength == -1L },
+            "错误的范围起点被接受".takeUnless { wrongStart is ApiCallResult.Failure },
+            "截断的 206 被接受".takeUnless { truncated is ApiCallResult.Failure },
+            "200 回落截断大文件".takeUnless { full is ApiCallResult.Success && full.value.bytes.contentEquals(byteArrayOf(7, 8)) },
+            "200 回落接受变更后的文件".takeUnless { changed is ApiCallResult.Failure },
+            "Content-Length 与 Content-Range 不一致被接受".takeUnless { wrongLength is ApiCallResult.Failure },
+        )
+        check(failures.isEmpty()) { failures.joinToString() }
+    } finally {
+        server.stop(0)
+    }
+}
+
+/** 模拟器使用真实播放器验证后台准备、失败回收和 Range 错误传播。 */
+fun checkPlatformPlaybackFailures(rootDir: File, logger: SanitizedLogger) {
+    val coordinator = SessionCoordinator(
+        rootDir, PlaybackAuthClient(), CredentialStore(rootDir, PlaybackTestCipher(), logger),
+        PartitionStorage(rootDir), logger,
+    )
+    val login = coordinator.loginAndSaveServer(
+        server = pbServer("https://alpha.example", "inst_pb_alpha", transcode = true),
+        cleartextConfirmedOrigin = null,
+        username = "audio-test",
+        password = "fixture",
+    ) as LoginOutcome.Success
+    val snapshot = login.snapshot
+    val profile = checkNotNull(snapshot.activeServer)
+    val slowDownloadEntered = CountDownLatch(1)
+    val slowDownloadGate = CountDownLatch(1)
+    val cacheDir = coordinator.partitionStorage.cacheDir(profile.partitionKey)
+    val transport = object : AudioStreamApiClient by FakeAudioStreamClient() {
+        override fun downloadAudioToFile(
+            address: ServerAddress, cleartextConfirmedOrigin: String?, accessToken: String, trackId: String,
+            quality: AudioQuality, destinationFile: File, isCancelled: () -> Boolean,
+        ): ApiCallResult<AudioStreamMeta> {
+            if (trackId.startsWith("1")) {
+                slowDownloadEntered.countDown()
+                check(slowDownloadGate.await(10, TimeUnit.SECONDS))
+            }
+            destinationFile.writeBytes(ByteArray(32))
+            return ApiCallResult.Success(AudioStreamMeta(quality, "audio/flac", 32, null, false))
+        }
+
+        override fun readAudioRange(
+            address: ServerAddress, cleartextConfirmedOrigin: String?, accessToken: String, trackId: String,
+            quality: AudioQuality, startByte: Long, endByteInclusive: Long, ifRangeEtag: String?,
+        ): ApiCallResult<AudioRangeChunk> = ApiCallResult.Failure(
+            when (trackId.first()) {
+                '3' -> ApiError.HttpFailure(410, "track_unavailable", "曲目已下架")
+                '4' -> ApiError.HttpFailure(503, "stream_unavailable", "音频服务暂不可用")
+                else -> ApiError.Unauthorized("access_expired", "会话已过期")
+            }
+        )
+    }
+    val engine = AndroidMediaPlayerEngine(coordinator, transport, logger)
+    fun prepare(id: String, ranges: Boolean): LinkedBlockingQueue<PlaybackFailure> {
+        val errors = LinkedBlockingQueue<PlaybackFailure>()
+        val source = PlayableAudioSource(
+            1L, snapshot.epoch, profile, PlaybackTrack(id.repeat(64), "测试音频", "测试"),
+            AudioQuality.ORIGINAL, AudioQuality.ORIGINAL, "audio/flac",
+            if (ranges) 256_000L else 32L, null, ranges,
+        )
+        engine.prepareAndPlay(
+            source, { error("故障音频不应进入播放态") }, { _, _ -> }, {},
+            onError = { errors.add(it) },
+        )
+        return errors
+    }
+
+    try {
+        val staleErrors = prepare("1", ranges = false)
+        check(slowDownloadEntered.await(3, TimeUnit.SECONDS))
+        val broken = prepare("2", ranges = false)
+        check(broken.poll(5, TimeUnit.SECONDS) != null) { "旧下载仍在等待时，新曲目应独立完成准备" }
+        check(cacheDir.listFiles().orEmpty().size == 1) { "失败曲目的临时文件应已释放" }
+        slowDownloadGate.countDown()
+
+        for ((id, detail) in listOf("3" to "曲目已下架", "4" to "音频服务暂不可用")) {
+            val failure = prepare(id, ranges = true).poll(5, TimeUnit.SECONDS)
+            check(failure?.detail == detail && !failure.reauthRequired) { "应保留 Range 失败原因: $failure" }
+        }
+        val expired = prepare("5", ranges = true).poll(5, TimeUnit.SECONDS)
+        check(expired?.reauthRequired == true) { "Range 401 后续期失败应保留重登标志: $expired" }
+        check(staleErrors.isEmpty() && cacheDir.listFiles().orEmpty().isEmpty()) { "取消的旧下载应清理其文件且不回调错误" }
+        println("STEP_7_PLAYER_FAILURE_CLEANUP_AND_RANGE_ERRORS_OK")
+    } finally {
+        slowDownloadGate.countDown()
+        engine.release()
     }
 }

@@ -282,6 +282,8 @@ fun main(args: Array<String>) {
 
         playback.stop()
 
+        checkPlatformPlaybackFailures(File(storeDir, "player-failure-check"), logger)
+
         // 8. 客户端日志脱敏复核
         for (line in logSink.lines) {
             check(!line.contains(alicePass) && !line.contains(bobPass) && !line.contains("周杰伦")) {

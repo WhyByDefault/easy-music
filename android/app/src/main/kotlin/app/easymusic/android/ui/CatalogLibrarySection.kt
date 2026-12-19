@@ -50,9 +50,6 @@ import app.easymusic.android.catalog.CatalogPageOutcome
 import app.easymusic.android.catalog.CatalogQueryValidator
 import app.easymusic.android.catalog.TrackFilter
 import app.easymusic.android.catalog.mergeTrackPages
-import app.easymusic.android.partition.QueueItem
-import app.easymusic.android.partition.QueueSnapshot
-import app.easymusic.android.playback.PlaybackTrack
 import app.easymusic.android.session.ActiveSessionSnapshot
 import app.easymusic.android.session.SavedServerProfile
 import app.easymusic.android.session.SessionCoordinator
@@ -62,7 +59,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.UUID
 
 private data class SelectedGroupContext(
     val kind: CatalogGroupKind,
@@ -73,7 +69,7 @@ private data class SelectedGroupContext(
  * 正式曲库浏览与搜索页面（P2-05）：
  * - 支持曲目、艺人、专辑、流派、文件夹五类浏览与分组下钻（含文件夹子目录）；
  * - 支持多词搜索、模糊匹配开关（单 4 字符词可用）、本机分区搜索历史与隔离清空；
- * - 支持游标分页加载更多、过期游标自动从第 1 页重读并提示，以及点击曲目立即播放或加入队列。
+ * - 支持游标分页加载更多、过期游标自动从第 1 页重读并提示，以及点击曲目立即播放。
  */
 @Composable
 fun CatalogLibrarySection(
@@ -141,10 +137,9 @@ fun CatalogLibrarySection(
         activeJob?.cancel()
         val seq = requestSeq + 1L
         requestSeq = seq
-        if (append) {
-            isLoadingMore = true
-        } else {
-            isLoading = true
+        isLoading = !append
+        isLoadingMore = append
+        if (!append) {
             tracks = emptyList()
             trackNextCursor = null
             trackTotal = null
@@ -161,9 +156,13 @@ fun CatalogLibrarySection(
                     cursor = cursor,
                 )
             }
-            if (requestSeq != seq || !coordinator.isCurrent(epoch, profile.partitionKey)) return@launch
+            if (requestSeq != seq) return@launch
             isLoading = false
             isLoadingMore = false
+            if (!coordinator.isCurrent(epoch, profile.partitionKey)) {
+                onSnapshotChange(coordinator.currentSnapshot())
+                return@launch
+            }
             when (outcome) {
                 is CatalogPageOutcome.StaleDiscarded -> Unit
                 is CatalogPageOutcome.Loaded -> {
@@ -194,14 +193,14 @@ fun CatalogLibrarySection(
         fuzzy: Boolean,
         cursor: String?,
         append: Boolean,
+        recordHistory: Boolean = true,
     ) {
         activeJob?.cancel()
         val seq = requestSeq + 1L
         requestSeq = seq
-        if (append) {
-            isLoadingMore = true
-        } else {
-            isLoading = true
+        isLoading = !append
+        isLoadingMore = append
+        if (!append) {
             tracks = emptyList()
             trackNextCursor = null
             trackTotal = null
@@ -217,11 +216,16 @@ fun CatalogLibrarySection(
                     fuzzy = fuzzy,
                     limit = CatalogBrowser.DEFAULT_PAGE_LIMIT,
                     cursor = cursor,
+                    recordHistory = recordHistory,
                 )
             }
-            if (requestSeq != seq || !coordinator.isCurrent(epoch, profile.partitionKey)) return@launch
+            if (requestSeq != seq) return@launch
             isLoading = false
             isLoadingMore = false
+            if (!coordinator.isCurrent(epoch, profile.partitionKey)) {
+                onSnapshotChange(coordinator.currentSnapshot())
+                return@launch
+            }
             when (outcome) {
                 is CatalogPageOutcome.StaleDiscarded -> Unit
                 is CatalogPageOutcome.Loaded -> {
@@ -260,48 +264,33 @@ fun CatalogLibrarySection(
         activeJob?.cancel()
         val seq = requestSeq + 1L
         requestSeq = seq
-        if (append) {
-            isLoadingMore = true
-        } else {
-            isLoading = true
+        isLoading = !append
+        isLoadingMore = append
+        if (!append) {
             groups = emptyList()
             groupNextCursor = null
             groupTotal = null
-            if (!alsoLoadFolderTracks) {
-                tracks = emptyList()
-                trackNextCursor = null
-                trackTotal = null
-            }
+            tracks = emptyList()
+            trackNextCursor = null
+            trackTotal = null
             noticeBanner = null
         }
         errorDetail = null
         activeJob = scope.launch {
-            val groupOutcome = withContext(Dispatchers.IO) {
-                catalogBrowser.loadGroupsPage(
-                    epoch = epoch,
-                    profile = profile,
-                    kind = kind,
-                    parentId = parentId,
-                    limit = CatalogBrowser.DEFAULT_PAGE_LIMIT,
-                    cursor = cursor,
-                )
-            }
-            val folderTracksOutcome = if (alsoLoadFolderTracks && !parentId.isNullOrBlank()) {
-                withContext(Dispatchers.IO) {
-                    catalogBrowser.loadTracksPage(
-                        epoch = epoch,
-                        profile = profile,
-                        filter = TrackFilter(folderId = parentId),
-                        limit = CatalogBrowser.DEFAULT_PAGE_LIMIT,
-                        cursor = null,
-                    )
+            val (groupOutcome, folderTracksOutcome) = withContext(Dispatchers.IO) {
+                if (alsoLoadFolderTracks && parentId != null) {
+                    catalogBrowser.loadFolderPage(epoch, profile, parentId)
+                } else {
+                    catalogBrowser.loadGroupsPage(epoch, profile, kind, parentId, cursor = cursor) to null
                 }
-            } else {
-                null
             }
-            if (requestSeq != seq || !coordinator.isCurrent(epoch, profile.partitionKey)) return@launch
+            if (requestSeq != seq) return@launch
             isLoading = false
             isLoadingMore = false
+            if (!coordinator.isCurrent(epoch, profile.partitionKey)) {
+                onSnapshotChange(coordinator.currentSnapshot())
+                return@launch
+            }
             when (groupOutcome) {
                 is CatalogPageOutcome.StaleDiscarded -> Unit
                 is CatalogPageOutcome.Loaded -> {
@@ -323,20 +312,30 @@ fun CatalogLibrarySection(
                     }
                 }
             }
-            if (folderTracksOutcome is CatalogPageOutcome.Loaded) {
-                tracks = folderTracksOutcome.items
-                trackNextCursor = folderTracksOutcome.nextCursor
-                trackTotal = folderTracksOutcome.total
-                if (noticeBanner == null) noticeBanner = folderTracksOutcome.notice
+            when (folderTracksOutcome) {
+                is CatalogPageOutcome.Loaded -> {
+                    tracks = folderTracksOutcome.items
+                    trackNextCursor = folderTracksOutcome.nextCursor
+                    trackTotal = folderTracksOutcome.total
+                    if (noticeBanner == null) noticeBanner = folderTracksOutcome.notice
+                }
+                is CatalogPageOutcome.Failure -> {
+                    errorDetail = folderTracksOutcome.detail
+                    if (folderTracksOutcome.reauthRequired) onSnapshotChange(coordinator.currentSnapshot())
+                }
+                CatalogPageOutcome.StaleDiscarded, null -> Unit
             }
         }
     }
 
-    fun reloadCurrentView() {
+    fun reloadCurrentView(recordSearchHistory: Boolean = true) {
         if (!active.health.allowsProtectedNetwork) return
         val q = activeSearchQuery
         if (!q.isNullOrBlank()) {
-            loadSearch(snapshot.epoch, active, q, fuzzyEnabled, cursor = null, append = false)
+            loadSearch(
+                snapshot.epoch, active, q, fuzzyEnabled, cursor = null, append = false,
+                recordHistory = recordSearchHistory,
+            )
             return
         }
         val grp = selectedGroup
@@ -378,22 +377,13 @@ fun CatalogLibrarySection(
         loadSearch(snapshot.epoch, active, trimmed, fuzzyEnabled, cursor = null, append = false)
     }
 
-    // 切换后台、账号或会话健康度变化时重置曲库状态并重新加载
-    LaunchedEffect(snapshot.epoch, active.instanceId, active.account.userId, active.health) {
+    // 返回曲库时按保存的分类或查询重新读取，会话切换由外层重新建立页面状态。
+    LaunchedEffect(snapshot.epoch, active.health) {
         activeJob?.cancel()
-        searchInput = ""
-        activeSearchQuery = null
-        fuzzyEnabled = false
-        selectedTab = CatalogBrowseTab.TRACKS
-        selectedGroup = null
-        folderStack = emptyList()
-        tracks = emptyList()
-        groups = emptyList()
-        errorDetail = null
-        noticeBanner = null
-        if (active.health.allowsProtectedNetwork) {
-            loadTracks(snapshot.epoch, active, TrackFilter(), cursor = null, append = false)
-        }
+        requestSeq++
+        isLoading = false
+        isLoadingMore = false
+        reloadCurrentView(recordSearchHistory = false)
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -892,20 +882,6 @@ fun CatalogLibrarySection(
                                     track = track,
                                     isCurrentPlaying = track.id == playingTrackId,
                                     onPlay = { onPlayTrack(tracks, index) },
-                                    onAddToQueue = {
-                                        val pt = PlaybackTrack.fromMemberTrack(track)
-                                        val item = QueueItem(
-                                            itemId = UUID.randomUUID().toString(),
-                                            trackId = pt.trackId,
-                                            title = pt.title,
-                                            artist = pt.artist,
-                                        )
-                                        val nextQueue = QueueSnapshot(
-                                            items = snapshot.queue.items + item,
-                                            currentIndex = if (snapshot.queue.currentIndex < 0) 0 else snapshot.queue.currentIndex,
-                                        )
-                                        onSnapshotChange(coordinator.saveActiveQueue(nextQueue))
-                                    },
                                 )
                             }
                         }
@@ -1028,7 +1004,6 @@ private fun CatalogTrackRow(
     track: MemberTrack,
     isCurrentPlaying: Boolean,
     onPlay: () -> Unit,
-    onAddToQueue: () -> Unit,
 ) {
     val title = track.metadata.title.value
     val artist = track.metadata.artists?.value?.joinToString(" / ").orEmpty().ifBlank { "未知艺人" }
@@ -1104,15 +1079,6 @@ private fun CatalogTrackRow(
                 shape = RoundedCornerShape(10.dp),
             ) {
                 Text(if (isCurrentPlaying) "播放中" else "播放", fontSize = 12.sp)
-            }
-            Spacer(Modifier.width(6.dp))
-            OutlinedButton(
-                onClick = onAddToQueue,
-                enabled = !unavailable,
-                modifier = Modifier.heightIn(min = 48.dp),
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                Text("+", fontSize = 14.sp)
             }
         }
     }

@@ -142,6 +142,7 @@ private class FakeCatalogApiClient : CatalogApiClient {
     var slowSearchEntered: CountDownLatch? = null
     var slowSearchGate: CountDownLatch? = null
     var simulateSearchTimeout = false
+    var failFolderTracks = false
 
     override fun listTracks(
         address: ServerAddress,
@@ -151,6 +152,9 @@ private class FakeCatalogApiClient : CatalogApiClient {
         cursor: String?,
         filter: TrackFilter,
     ): ApiCallResult<MemberTrackPage> {
+        if (failFolderTracks && filter.folderId != null) {
+            return ApiCallResult.Failure(ApiError.HttpFailure(503, "folder_tracks_unavailable", "暂时无法加载文件夹曲目"))
+        }
         val dataset = if (revision == 1) tracksRev1 else tracksRev2
         val filtered = if (filter.artistId == "artist_lin") {
             dataset.filter { it.metadata.artists?.value?.contains("林俊杰") == true }
@@ -359,6 +363,15 @@ fun main() {
         val foldersChild = browser.loadGroupsPage(switchedA.epoch, switchedA.activeServer!!, CatalogGroupKind.FOLDER, parentId = "folder_root", limit = 10, cursor = null)
         check(foldersChild is CatalogPageOutcome.Loaded && foldersChild.items.single().relativePath == "Mandopop")
 
+        // 子文件夹可读但曲目加载失败时，重试前必须保留明确的失败结果。
+        catalogApi.failFolderTracks = true
+        val (folderGroups, failedFolderTracks) = browser.loadFolderPage(switchedA.epoch, switchedA.activeServer!!, "folder_root")
+        check(folderGroups is CatalogPageOutcome.Loaded)
+        check(failedFolderTracks is CatalogPageOutcome.Failure && failedFolderTracks.errorCode == "folder_tracks_unavailable")
+        catalogApi.failFolderTracks = false
+        val (_, recoveredFolderTracks) = browser.loadFolderPage(switchedA.epoch, switchedA.activeServer!!, "folder_root")
+        check(recoveredFolderTracks is CatalogPageOutcome.Loaded && recoveredFolderTracks.items.isNotEmpty())
+
         // 6. 搜索超时提示（503 search_timeout）
         catalogApi.simulateSearchTimeout = true
         val timeoutRes = browser.searchTracksPage(switchedA.epoch, switchedA.activeServer!!, "周杰伦", fuzzy = false, limit = 20, cursor = null)
@@ -370,6 +383,12 @@ fun main() {
         // 7. 清空当前后台（A）搜索历史，绝不影响其他后台（B）
         val clearedA = coordinator.clearActiveSearchHistory()
         check(clearedA.searchHistory.isEmpty()) { "后台 A 搜索历史应已清空" }
+        val restoredSearch = browser.searchTracksPage(
+            switchedA.epoch, switchedA.activeServer!!, "周杰伦", recordHistory = false,
+        )
+        check(restoredSearch is CatalogPageOutcome.Loaded && coordinator.currentSnapshot().searchHistory.isEmpty()) {
+            "返回曲库重读当前查询时不得恢复已清空的搜索历史"
+        }
         val backToB = coordinator.switchServer(profileB.instanceId)
         check(backToB.searchHistory == listOf("山城")) {
             "清空后台 A 历史不得影响后台 B 历史，实际=${backToB.searchHistory}"
@@ -410,7 +429,7 @@ fun main() {
             }
         }
 
-        println("CatalogBrowseCheck PASSED (9 scenarios)")
+        println("CatalogBrowseCheck PASSED (10 scenarios)")
     } finally {
         rootDir.deleteRecursively()
     }
