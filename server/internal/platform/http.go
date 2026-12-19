@@ -11,10 +11,11 @@ import (
 
 // Capabilities 描述当前实例真实可用的公开能力开关。
 type Capabilities struct {
-	Version   string
-	Audio     bool
-	Transcode bool
-	Relay     bool
+	Version    string
+	Audio      bool
+	Transcode  bool
+	Relay      bool
+	InstanceID string
 }
 
 // HTTPOptions 提供正式 HTTP 入口的依赖。
@@ -40,12 +41,18 @@ func NewHTTPHandler(opts HTTPOptions) http.Handler {
 	}
 	transcode := opts.Capabilities.Transcode
 	relay := opts.Capabilities.Relay
+	var instanceID *string
+	if opts.Capabilities.InstanceID != "" {
+		id := opts.Capabilities.InstanceID
+		instanceID = &id
+	}
 	infoPayload := contract.ServiceInfo{
 		APIVersion: "v1",
 		Version:    version,
 		Audio:      opts.Capabilities.Audio,
 		Transcode:  &transcode,
 		Relay:      &relay,
+		InstanceID: instanceID,
 	}
 
 	mux.HandleFunc("GET /v1/health", readinessHandler(opts.DataDir, opts.DBDir, opts.Store, contract.HealthStatus{Ready: true}, true))

@@ -24,21 +24,29 @@ fun main() {
     val httpsAddr = validAddress("https://music.example:8443/proxy")
     val realResult = evaluateServiceInfo(
         httpsAddr,
-        ServiceInfo(apiVersion = "v1", version = "0.1.0-dev", audio = true, transcode = true, relay = false),
+        ServiceInfo(
+            apiVersion = "v1",
+            version = "0.1.0-dev",
+            audio = true,
+            transcode = true,
+            relay = false,
+            instanceId = "em_0123456789abcdef0123456789abcdef",
+        ),
     )
     check(realResult is ServerProbeResult.Compatible) { "真实后台应判兼容: $realResult" }
     check(realResult.server.apiVersion == "v1" && realResult.server.audio && realResult.server.transcode && !realResult.server.relay)
+    check(realResult.server.instanceId == "em_0123456789abcdef0123456789abcdef")
 
     val minimalResult = evaluateServiceInfo(
         httpsAddr,
-        ServiceInfo(apiVersion = "v1", version = "compat-1", audio = true, transcode = null, relay = null),
+        ServiceInfo(apiVersion = "v1", version = "compat-1", audio = true, transcode = null, relay = null, instanceId = null),
     )
     check(minimalResult is ServerProbeResult.Compatible) { "缺省可选能力的兼容后台应判兼容: $minimalResult" }
-    check(!minimalResult.server.transcode && !minimalResult.server.relay)
+    check(!minimalResult.server.transcode && !minimalResult.server.relay && minimalResult.server.instanceId == null)
 
     val badVersion = evaluateServiceInfo(
         httpsAddr,
-        ServiceInfo(apiVersion = "v2", version = "2.0.0", audio = true, transcode = true, relay = false),
+        ServiceInfo(apiVersion = "v2", version = "2.0.0", audio = true, transcode = true, relay = false, instanceId = null),
         requestIdHeader = "req-v2",
     )
     check(badVersion is ServerProbeResult.Failure && badVersion.error is ServerProbeError.Incompatible)
@@ -46,7 +54,7 @@ fun main() {
 
     val noAudio = evaluateServiceInfo(
         httpsAddr,
-        ServiceInfo(apiVersion = "v1", version = "0.1.0", audio = false, transcode = false, relay = false),
+        ServiceInfo(apiVersion = "v1", version = "0.1.0", audio = false, transcode = false, relay = false, instanceId = null),
     )
     check(noAudio is ServerProbeResult.Failure && noAudio.error is ServerProbeError.Incompatible)
 

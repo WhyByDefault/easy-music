@@ -1,0 +1,243 @@
+package app.easymusic.android.partition
+
+import app.easymusic.android.security.SimpleJson
+import app.easymusic.android.security.writeAtomicBytes
+import java.io.File
+import java.security.MessageDigest
+
+/**
+ * 按服务器实例稳定标识与成员稳定标识共同界定的本地隔离分区键。
+ */
+data class PartitionKey(
+    val instanceId: String,
+    val userId: String,
+) {
+    init {
+        require(instanceId.isNotBlank()) { "instanceId must not be blank" }
+        require(userId.isNotBlank()) { "userId must not be blank" }
+    }
+
+    val instanceHash: String = sha256Hex(instanceId)
+    val userHash: String = sha256Hex(userId)
+
+    /** 仅用于脱敏诊断日志的短哈希标签，不包含原始实例或账号信息。 */
+    val shortTag: String = "${instanceHash.take(8)}/${userHash.take(8)}"
+
+    companion object {
+        fun sha256Hex(value: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(value.toByteArray(Charsets.UTF_8))
+            val sb = StringBuilder(digest.size * 2)
+            for (b in digest) {
+                val hex = (b.toInt() and 0xFF).toString(16)
+                if (hex.length == 1) sb.append('0')
+                sb.append(hex)
+            }
+            return sb.toString()
+        }
+    }
+}
+
+data class QueueItem(
+    val itemId: String,
+    val trackId: String,
+    val title: String,
+    val artist: String,
+)
+
+data class QueueSnapshot(
+    val items: List<QueueItem> = emptyList(),
+    val currentIndex: Int = -1,
+)
+
+data class PendingPlayEvent(
+    val eventId: String,
+    val trackId: String,
+    val playedAtUtc: String,
+    val durationMs: Long,
+)
+
+/**
+ * 按 (instanceId, userId) 物理隔离的本地分区存储：
+ * 队列、搜索历史、缓存、下载与待报事件分别落盘在 partitions/<instanceHash>/<userHash>/ 下，
+ * 即使两套后台存在相同曲目 ID 也不会串读或覆盖。
+ */
+class PartitionStorage(
+    private val rootDir: File,
+) {
+    private val ioLock = Any()
+    fun partitionDir(key: PartitionKey): File =
+        File(File(File(rootDir, "partitions"), key.instanceHash), key.userHash)
+
+    fun cacheDir(key: PartitionKey): File = File(partitionDir(key), "cache")
+
+    fun downloadsDir(key: PartitionKey): File = File(partitionDir(key), "downloads")
+
+    private fun queueFile(key: PartitionKey): File = File(partitionDir(key), "queue.json")
+
+    private fun searchHistoryFile(key: PartitionKey): File = File(partitionDir(key), "search_history.json")
+
+    private fun pendingEventsFile(key: PartitionKey): File = File(partitionDir(key), "pending_events.json")
+
+    fun readQueue(key: PartitionKey): QueueSnapshot {
+        val obj = readPartitionEnvelope(queueFile(key), key) ?: return QueueSnapshot()
+        val arr = obj["items"] as? List<*> ?: emptyList<Any?>()
+        val items = ArrayList<QueueItem>(arr.size)
+        for (entry in arr) {
+            val item = entry as? Map<*, *> ?: continue
+            items.add(
+                QueueItem(
+                    itemId = (item["itemId"] as? String).orEmpty(),
+                    trackId = (item["trackId"] as? String).orEmpty(),
+                    title = (item["title"] as? String).orEmpty(),
+                    artist = (item["artist"] as? String).orEmpty(),
+                )
+            )
+        }
+        val idx = (obj["currentIndex"] as? Number)?.toInt() ?: -1
+        val safeIdx = if (idx in items.indices) idx else if (items.isEmpty()) -1 else 0
+        return QueueSnapshot(items = items, currentIndex = safeIdx)
+    }
+
+    fun writeQueue(key: PartitionKey, snapshot: QueueSnapshot) {
+        val arr = snapshot.items.map { item ->
+            linkedMapOf(
+                "itemId" to item.itemId,
+                "trackId" to item.trackId,
+                "title" to item.title,
+                "artist" to item.artist,
+            )
+        }
+        val envelope = newEnvelope(key).apply {
+            put("currentIndex", snapshot.currentIndex)
+            put("items", arr)
+        }
+        writeAtomicBytes(queueFile(key), SimpleJson.encode(envelope).toByteArray(Charsets.UTF_8))
+    }
+
+    fun readSearchHistory(key: PartitionKey): List<String> {
+        val obj = readPartitionEnvelope(searchHistoryFile(key), key) ?: return emptyList()
+        val arr = obj["queries"] as? List<*> ?: return emptyList()
+        val out = ArrayList<String>(arr.size)
+        for (entry in arr) {
+            val q = (entry as? String)?.trim().orEmpty()
+            if (q.isNotEmpty()) out.add(q)
+        }
+        return out
+    }
+
+    fun appendSearchHistory(key: PartitionKey, query: String): List<String> = synchronized(ioLock) {
+        val trimmed = query.trim()
+        val current = readSearchHistory(key)
+        if (trimmed.isEmpty()) return current
+        val next = buildList {
+            add(trimmed)
+            for (item in current) {
+                if (!item.equals(trimmed, ignoreCase = false)) add(item)
+                if (size >= MAX_SEARCH_HISTORY) break
+            }
+        }
+        val envelope = newEnvelope(key).apply {
+            put("queries", next)
+        }
+        writeAtomicBytes(searchHistoryFile(key), SimpleJson.encode(envelope).toByteArray(Charsets.UTF_8))
+        return next
+    }
+
+    fun clearSearchHistory(key: PartitionKey) = synchronized(ioLock) {
+        val file = searchHistoryFile(key)
+        if (file.exists()) {
+            file.delete()
+        }
+    }
+
+    fun writeCachePayload(key: PartitionKey, trackId: String, payload: ByteArray): File {
+        require(trackId.isNotBlank()) { "trackId must not be blank" }
+        val file = File(cacheDir(key), "${PartitionKey.sha256Hex(trackId)}.cache")
+        writeAtomicBytes(file, payload)
+        return file
+    }
+
+    fun readCachePayload(key: PartitionKey, trackId: String): ByteArray? {
+        if (trackId.isBlank()) return null
+        val file = File(cacheDir(key), "${PartitionKey.sha256Hex(trackId)}.cache")
+        return if (file.isFile) file.readBytes() else null
+    }
+
+    fun writeDownloadPayload(key: PartitionKey, trackId: String, payload: ByteArray): File {
+        require(trackId.isNotBlank()) { "trackId must not be blank" }
+        val file = File(downloadsDir(key), "${PartitionKey.sha256Hex(trackId)}.dl")
+        writeAtomicBytes(file, payload)
+        return file
+    }
+
+    fun readDownloadPayload(key: PartitionKey, trackId: String): ByteArray? {
+        if (trackId.isBlank()) return null
+        val file = File(downloadsDir(key), "${PartitionKey.sha256Hex(trackId)}.dl")
+        return if (file.isFile) file.readBytes() else null
+    }
+
+    fun readPendingEvents(key: PartitionKey): List<PendingPlayEvent> {
+        val obj = readPartitionEnvelope(pendingEventsFile(key), key) ?: return emptyList()
+        val arr = obj["events"] as? List<*> ?: return emptyList()
+        val out = ArrayList<PendingPlayEvent>(arr.size)
+        for (entry in arr) {
+            val item = entry as? Map<*, *> ?: continue
+            out.add(
+                PendingPlayEvent(
+                    eventId = (item["eventId"] as? String).orEmpty(),
+                    trackId = (item["trackId"] as? String).orEmpty(),
+                    playedAtUtc = (item["playedAtUtc"] as? String).orEmpty(),
+                    durationMs = (item["durationMs"] as? Number)?.toLong() ?: 0L,
+                )
+            )
+        }
+        return out
+    }
+
+    fun appendPendingEvent(key: PartitionKey, event: PendingPlayEvent): List<PendingPlayEvent> = synchronized(ioLock) {
+        val current = readPendingEvents(key)
+        if (current.any { it.eventId == event.eventId }) {
+            return current
+        }
+        val next = current + event
+        val arr = next.map { item ->
+            linkedMapOf(
+                "eventId" to item.eventId,
+                "trackId" to item.trackId,
+                "playedAtUtc" to item.playedAtUtc,
+                "durationMs" to item.durationMs,
+            )
+        }
+        val envelope = newEnvelope(key).apply {
+            put("events", arr)
+        }
+        writeAtomicBytes(pendingEventsFile(key), SimpleJson.encode(envelope).toByteArray(Charsets.UTF_8))
+        return next
+    }
+
+    private fun newEnvelope(key: PartitionKey): LinkedHashMap<String, Any?> = linkedMapOf(
+        "instanceId" to key.instanceId,
+        "userId" to key.userId,
+    )
+
+    private fun readPartitionEnvelope(file: File, expected: PartitionKey): Map<String, Any?>? {
+        if (!file.isFile) return null
+        return try {
+            val obj = SimpleJson.parseObject(file.readText(Charsets.UTF_8))
+            if (obj["instanceId"] as? String != expected.instanceId ||
+                obj["userId"] as? String != expected.userId
+            ) {
+                null
+            } else {
+                obj
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private companion object {
+        const val MAX_SEARCH_HISTORY = 30
+    }
+}

@@ -30,6 +30,7 @@ data class DetectedServer(
     val audio: Boolean,
     val transcode: Boolean,
     val relay: Boolean,
+    val instanceId: String? = null,
 )
 
 sealed interface ServerProbeError {
@@ -96,6 +97,7 @@ fun evaluateServiceInfo(
             audio = info.audio,
             transcode = info.transcode ?: false,
             relay = info.relay ?: false,
+            instanceId = info.instanceId?.takeIf { it.isNotBlank() },
         )
     )
 }

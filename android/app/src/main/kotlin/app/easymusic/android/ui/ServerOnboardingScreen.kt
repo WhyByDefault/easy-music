@@ -47,6 +47,9 @@ import app.easymusic.android.server.ServerAddressResult
 import app.easymusic.android.server.ServerOnboardingState
 import app.easymusic.android.server.ServerProbeError
 import app.easymusic.android.server.ServerProber
+import app.easymusic.android.session.ActiveSessionSnapshot
+import app.easymusic.android.session.LoginOutcome
+import app.easymusic.android.session.SessionCoordinator
 import app.easymusic.android.ui.components.EasyMusicPrimaryButton
 import app.easymusic.android.ui.components.EasyMusicTextField
 import kotlinx.coroutines.Dispatchers
@@ -76,6 +79,7 @@ private val ServerOnboardingStateSaver: Saver<ServerOnboardingState, List<Any?>>
             detected?.audio,
             detected?.transcode,
             detected?.relay,
+            detected?.instanceId,
         )
     },
     restore = { saved ->
@@ -106,6 +110,7 @@ private val ServerOnboardingStateSaver: Saver<ServerOnboardingState, List<Any?>>
                     audio = saved[8] as Boolean,
                     transcode = saved[9] as Boolean,
                     relay = saved[10] as Boolean,
+                    instanceId = saved.getOrNull(11) as String?,
                 )
             } else {
                 null
@@ -125,6 +130,9 @@ private val ServerOnboardingStateSaver: Saver<ServerOnboardingState, List<Any?>>
 @Composable
 fun ServerOnboardingScreen(
     prober: ServerProber,
+    coordinator: SessionCoordinator,
+    onLoginSuccess: (ActiveSessionSnapshot) -> Unit,
+    onCancel: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var state by rememberSaveable(stateSaver = ServerOnboardingStateSaver) {
@@ -163,14 +171,18 @@ fun ServerOnboardingScreen(
                     state = state.onInputChange(next)
                 },
                 onSubmit = ::submitAddress,
+                onCancel = onCancel,
             )
         } else {
             PersonalLoginStep(
                 server = detected,
+                cleartextConfirmedOrigin = state.confirmedCleartextOrigin,
+                coordinator = coordinator,
                 onEditServer = {
                     probeGeneration += 1L
                     state = state.editServer()
                 },
+                onLoginSuccess = onLoginSuccess,
             )
         }
     }
@@ -217,6 +229,7 @@ private fun AddServerStep(
     state: ServerOnboardingState,
     onInputChange: (String) -> Unit,
     onSubmit: () -> Unit,
+    onCancel: (() -> Unit)?,
 ) {
     Column(
         modifier = Modifier
@@ -226,7 +239,22 @@ private fun AddServerStep(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 20.dp),
     ) {
-        Spacer(Modifier.height(28.dp))
+        if (onCancel != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Start,
+            ) {
+                TextButton(
+                    onClick = onCancel,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("返回当前后台")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        } else {
+            Spacer(Modifier.height(28.dp))
+        }
         Text(
             text = "添加音乐服务器",
             fontSize = 22.sp,
@@ -309,18 +337,51 @@ private fun ProbeErrorCard(error: ServerProbeError) {
 @Composable
 private fun PersonalLoginStep(
     server: DetectedServer,
+    cleartextConfirmedOrigin: String?,
+    coordinator: SessionCoordinator,
     onEditServer: () -> Unit,
+    onLoginSuccess: (ActiveSessionSnapshot) -> Unit,
 ) {
     var username by rememberSaveable { mutableStateOf("") }
+    // 密码仅存于内存态，严禁使用 rememberSaveable 持久化到 Bundle。
     var password by remember { mutableStateOf("") }
-    var notice by remember { mutableStateOf("") }
+    var isLoggingIn by remember { mutableStateOf(false) }
+    var errorDetail by remember { mutableStateOf<String?>(null) }
+    var errorRequestId by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
     fun submitLogin() {
-        notice = if (username.isBlank() || password.isBlank()) {
-            "请填写账号和密码"
-        } else {
-            password = ""
-            "后台已通过兼容检测，个人账号登录与会话管理将在下一阶段接入。"
+        if (isLoggingIn) return
+        if (username.isBlank() || password.isBlank()) {
+            errorDetail = "请填写账号和密码"
+            errorRequestId = null
+            return
+        }
+        val pwdSnapshot = password
+        isLoggingIn = true
+        errorDetail = null
+        errorRequestId = null
+        scope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                coordinator.loginAndSaveServer(
+                    server = server,
+                    cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+                    username = username,
+                    password = pwdSnapshot,
+                )
+            }
+            isLoggingIn = false
+            when (outcome) {
+                is LoginOutcome.Success -> {
+                    password = ""
+                    onLoginSuccess(outcome.snapshot)
+                }
+                is LoginOutcome.Failure -> {
+                    password = ""
+                    errorDetail = outcome.detail
+                    errorRequestId = outcome.requestId
+                }
+            }
         }
     }
 
@@ -362,6 +423,7 @@ private fun PersonalLoginStep(
                     Spacer(Modifier.width(8.dp))
                     OutlinedButton(
                         onClick = onEditServer,
+                        enabled = !isLoggingIn,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text("更换后台")
@@ -374,6 +436,9 @@ private fun PersonalLoginStep(
                     add("基础播放")
                     if (server.transcode) add("转码")
                     if (server.relay) add("外部导入")
+                    if (!server.instanceId.isNullOrBlank()) {
+                        add("实例 ${server.instanceId.take(10)}")
+                    }
                 }.joinToString(" · ")
                 Text(
                     text = capabilities,
@@ -392,7 +457,7 @@ private fun PersonalLoginStep(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "账号由服务器管理员创建，请使用已有个人账号登录。",
+            text = "账号由服务器管理员创建，请使用已有个人账号登录。每个后台独立保存个人账号与本地数据。",
             fontSize = 13.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -402,9 +467,11 @@ private fun PersonalLoginStep(
             value = username,
             onValueChange = {
                 username = it
-                notice = ""
+                errorDetail = null
+                errorRequestId = null
             },
             label = "账号",
+            enabled = !isLoggingIn,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
         )
         Spacer(Modifier.height(12.dp))
@@ -412,9 +479,11 @@ private fun PersonalLoginStep(
             value = password,
             onValueChange = {
                 password = it
-                notice = ""
+                errorDetail = null
+                errorRequestId = null
             },
             label = "密码",
+            enabled = !isLoggingIn,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Password,
@@ -423,20 +492,41 @@ private fun PersonalLoginStep(
             keyboardActions = KeyboardActions(onDone = { submitLogin() }),
         )
 
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = notice,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 22.dp),
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(12.dp))
+        val err = errorDetail
+        if (!err.isNullOrBlank()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = err,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                    val reqId = errorRequestId
+                    if (!reqId.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "追踪号：$reqId",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+        } else {
+            Spacer(Modifier.height(8.dp))
+        }
 
         EasyMusicPrimaryButton(
             text = "登录",
             onClick = ::submitLogin,
+            loading = isLoggingIn,
+            loadingText = "正在登录…",
         )
     }
 }

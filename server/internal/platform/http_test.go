@@ -38,10 +38,11 @@ func TestHTTPHealthInfoReadinessAndNoExperimentalRoutes(t *testing.T) {
 		Store:   store,
 		Logger:  logger,
 		Capabilities: Capabilities{
-			Version:   "0.1.0-test",
-			Audio:     false,
-			Transcode: false,
-			Relay:     false,
+			Version:    "0.1.0-test",
+			Audio:      false,
+			Transcode:  false,
+			Relay:      false,
+			InstanceID: "em_0123456789abcdef0123456789abcdef",
 		},
 	})
 
@@ -81,7 +82,7 @@ func TestHTTPHealthInfoReadinessAndNoExperimentalRoutes(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
 		t.Fatalf("decode info: %v", err)
 	}
-	if info.APIVersion != "v1" || info.Version != "0.1.0-test" || info.Audio || info.Transcode == nil || *info.Transcode || info.Relay == nil || *info.Relay {
+	if info.APIVersion != "v1" || info.Version != "0.1.0-test" || info.Audio || info.Transcode == nil || *info.Transcode || info.Relay == nil || *info.Relay || info.InstanceID == nil || *info.InstanceID != "em_0123456789abcdef0123456789abcdef" {
 		t.Fatalf("unexpected info: %+v", info)
 	}
 

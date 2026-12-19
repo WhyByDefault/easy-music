@@ -67,11 +67,12 @@ type HealthStatus struct {
 }
 
 type ServiceInfo struct {
-	APIVersion string `json:"apiVersion"`
-	Version    string `json:"version"`
-	Audio      bool   `json:"audio"`
-	Transcode  *bool  `json:"transcode,omitempty"`
-	Relay      *bool  `json:"relay,omitempty"`
+	APIVersion string  `json:"apiVersion"`
+	Version    string  `json:"version"`
+	Audio      bool    `json:"audio"`
+	Transcode  *bool   `json:"transcode,omitempty"`
+	Relay      *bool   `json:"relay,omitempty"`
+	InstanceID *string `json:"instanceId,omitempty"`
 }
 
 type FieldError struct {

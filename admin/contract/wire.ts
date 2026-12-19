@@ -197,6 +197,7 @@ export interface ServiceInfo {
   audio: boolean
   transcode?: boolean
   relay?: boolean
+  instanceId?: string
 }
 export function isServiceInfo(value: unknown): value is ServiceInfo {
   if (!isRecord(value)) return false
@@ -205,7 +206,8 @@ export function isServiceInfo(value: unknown): value is ServiceInfo {
     typeof o.version === "string" &&
     typeof o.audio === "boolean" &&
     (o.transcode === undefined || typeof o.transcode === "boolean") &&
-    (o.relay === undefined || typeof o.relay === "boolean")
+    (o.relay === undefined || typeof o.relay === "boolean") &&
+    (o.instanceId === undefined || (typeof o.instanceId === "string" && o.instanceId.length >= 8 && o.instanceId.length <= 64))
 }
 export function readServiceInfo(value: unknown): ServiceInfo {
   if (!isServiceInfo(value)) throw Error("契约不匹配")

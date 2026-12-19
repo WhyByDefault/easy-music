@@ -91,7 +91,12 @@ func RunWithOptions(ctx context.Context, opts RunOptions) error {
 		_ = store.Close(cctx)
 	}
 
-	// 3. 第二阶段合并库内可变运行配置
+	// 3. 第二阶段合并库内可变运行配置并初始化稳定实例标识
+	instanceID, err := store.EnsureInstanceID(openCtx)
+	if err != nil {
+		closeStore(5 * time.Second)
+		return fail(&StoreError{Code: "store_write_failed", Message: "初始化实例标识失败", cause: err})
+	}
 	dbSettings, err := store.Settings(openCtx)
 	if err != nil {
 		closeStore(5 * time.Second)
@@ -139,10 +144,11 @@ func RunWithOptions(ctx context.Context, opts RunOptions) error {
 		Store:   store,
 		Logger:  logger,
 		Capabilities: Capabilities{
-			Version:   opts.Version,
-			Audio:     opts.Audio,
-			Transcode: transcodeReady,
-			Relay:     false,
+			Version:    opts.Version,
+			Audio:      opts.Audio,
+			Transcode:  transcodeReady,
+			Relay:      false,
+			InstanceID: instanceID,
 		},
 		Register: registerRoutes,
 	})

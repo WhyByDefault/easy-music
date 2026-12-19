@@ -7518,6 +7518,12 @@
           "relay": {
             "type": "boolean",
             "description": "是否配置外部导入服务，不表示上游健康"
+          },
+          "instanceId": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 64,
+            "description": "服务器实例的稳定不透明标识，用于客户端按实例隔离本地数据"
           }
         }
       },

@@ -28,9 +28,19 @@ cp android/contract/Wire.kt \
     android/app/src/main/kotlin/app/easymusic/android/server/ServerAddress.kt \
     android/app/src/main/kotlin/app/easymusic/android/server/ServerCompatibility.kt \
     android/app/src/main/kotlin/app/easymusic/android/server/ServerOnboardingState.kt \
+    android/app/src/main/kotlin/app/easymusic/android/security/SanitizedLogger.kt \
+    android/app/src/main/kotlin/app/easymusic/android/security/SimpleJson.kt \
+    android/app/src/main/kotlin/app/easymusic/android/security/AtomicFileIO.kt \
+    android/app/src/main/kotlin/app/easymusic/android/security/CredentialCipher.kt \
+    android/app/src/main/kotlin/app/easymusic/android/security/CredentialStore.kt \
+    android/app/src/main/kotlin/app/easymusic/android/partition/AccountPartition.kt \
+    android/app/src/main/kotlin/app/easymusic/android/session/AuthApiClient.kt \
+    android/app/src/main/kotlin/app/easymusic/android/session/SessionCoordinator.kt \
     android/checks/ServerAddressCheck.kt \
     android/checks/ServerOnboardingCheck.kt \
+    android/checks/MultiServerSessionCheck.kt \
     "$out/"
 KOTLIN_SRC_DIR="$out" sh scripts/contract/android.sh "$out/client.jar" --compile-only
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" ServerAddressCheckKt
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" ServerOnboardingCheckKt
+java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" MultiServerSessionCheckKt

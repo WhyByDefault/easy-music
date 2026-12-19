@@ -704,6 +704,67 @@ func TestStoreDownScriptMissingDownUncheckpointedWALAndCloseTimeout(t *testing.T
 	})
 }
 
+func TestStoreEnsureInstanceIDStableAcrossReopen(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbA := filepath.Join(dir, "a.db")
+	dbB := filepath.Join(dir, "b.db")
+
+	storeA, err := OpenStore(ctx, StoreOptions{Path: dbA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id1, err := storeA.EnsureInstanceID(ctx)
+	if err != nil {
+		t.Fatalf("EnsureInstanceID first call: %v", err)
+	}
+	if !strings.HasPrefix(id1, "em_") || len(id1) != 35 {
+		t.Fatalf("unexpected instanceId format: %q", id1)
+	}
+	id2, err := storeA.EnsureInstanceID(ctx)
+	if err != nil || id2 != id1 {
+		t.Fatalf("EnsureInstanceID second call = %q, %v; want %q", id2, err, id1)
+	}
+	// 内部实例标识不得泄露进可变运行配置，也不得触发 unknown_config
+	settings, err := storeA.Settings(ctx)
+	if err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	for k := range settings {
+		if strings.Contains(k, "instance") {
+			t.Fatalf("Settings leaked internal key %q", k)
+		}
+	}
+	if err := storeA.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 重启重开仍保持同一 instanceId
+	reopened, err := OpenStore(ctx, StoreOptions{Path: dbA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close(ctx)
+	idReopened, err := reopened.EnsureInstanceID(ctx)
+	if err != nil || idReopened != id1 {
+		t.Fatalf("EnsureInstanceID after reopen = %q, %v; want %q", idReopened, err, id1)
+	}
+
+	// 另一独立实例生成不同标识
+	storeB, err := OpenStore(ctx, StoreOptions{Path: dbB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeB.Close(ctx)
+	idB, err := storeB.EnsureInstanceID(ctx)
+	if err != nil {
+		t.Fatalf("EnsureInstanceID storeB: %v", err)
+	}
+	if idB == id1 {
+		t.Fatalf("distinct stores collided on instanceId %q", idB)
+	}
+}
+
 func crashTestMigrations() []Migration {
 	return append(DefaultMigrations(), Migration{
 		Version: 2,

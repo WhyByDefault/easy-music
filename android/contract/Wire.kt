@@ -193,13 +193,15 @@ data class ServiceInfo(
     val audio: Boolean,
     val transcode: Boolean?,
     val relay: Boolean?,
+    val instanceId: String?,
 )
 fun readServiceInfo(o: JSONObject) = ServiceInfo(
     o.get("apiVersion") as String,
     o.get("version") as String,
     o.get("audio") as Boolean,
     if (o.has("transcode")) o.get("transcode") as Boolean else null,
-    if (o.has("relay")) o.get("relay") as Boolean else null
+    if (o.has("relay")) o.get("relay") as Boolean else null,
+    if (o.has("instanceId")) readString(o.get("instanceId"), 8, 64, null, null, false) else null
 )
 
 data class FieldError(

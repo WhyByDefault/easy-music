@@ -2,9 +2,11 @@ package platform
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	_ "embed"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,6 +30,9 @@ const (
 
 	sqliteDriver  = "sqlite"
 	sqlitePragmas = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)"
+
+	internalSettingPrefix = "_system."
+	internalInstanceIDKey = "_system.instance_id"
 )
 
 //go:embed sql/001_platform.up.sql
@@ -695,7 +701,7 @@ func (s *Store) Metrics() StoreMetrics {
 	}
 }
 
-// Settings 通过只读事务读取全部后台持久化运行配置。
+// Settings 通过只读事务读取全部后台持久化可变运行配置（排除内部系统元数据键）。
 func (s *Store) Settings(ctx context.Context) (map[string]string, error) {
 	out := make(map[string]string)
 	err := s.ReadTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -704,11 +710,56 @@ func (s *Store) Settings(ctx context.Context) (map[string]string, error) {
 			return err
 		}
 		for _, row := range rows {
+			if strings.HasPrefix(row.Key, internalSettingPrefix) {
+				continue
+			}
 			out[row.Key] = row.Value
 		}
 		return nil
 	})
 	return out, err
+}
+
+// EnsureInstanceID 读取或原子初始化当前服务器实例的稳定不透明标识（写入 platform_settings，不新增表结构）。
+func (s *Store) EnsureInstanceID(ctx context.Context) (string, error) {
+	var existing string
+	err := s.ReadTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx, `SELECT value FROM platform_settings WHERE key = ?`, internalInstanceIDKey).Scan(&existing)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(existing) != "" {
+		return existing, nil
+	}
+
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	candidate := "em_" + hex.EncodeToString(raw[:])
+
+	var resolved string
+	err = s.WriteTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT OR IGNORE INTO platform_settings (key, value, updated_at) VALUES (?, ?, ?)`,
+			internalInstanceIDKey,
+			candidate,
+			time.Now().UTC().Format(time.RFC3339Nano),
+		); err != nil {
+			return err
+		}
+		return tx.QueryRowContext(ctx, `SELECT value FROM platform_settings WHERE key = ?`, internalInstanceIDKey).Scan(&resolved)
+	})
+	if err != nil {
+		return "", err
+	}
+	return resolved, nil
 }
 
 // UpsertSetting 校验键与锁定状态后持久化单个可变业务配置。
