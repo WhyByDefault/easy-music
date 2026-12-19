@@ -3,7 +3,7 @@
 set -eu
 
 if [ "$#" -eq 0 ]; then
-    set -- test_catalog test_uploads test_member_catalog test_original test_transcode
+    set -- test_catalog test_uploads test_member_catalog test_original test_transcode test_first_play
 fi
 
 for tool in go docker; do

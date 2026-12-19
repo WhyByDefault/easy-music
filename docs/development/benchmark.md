@@ -1,5 +1,7 @@
 # V11 · Go 性能基线与本机证据
 
+本文的 P0 实验使用 [P0 隔离检出](p1-first-play.md#p0-隔离复验)运行。
+
 本票依据 [#11](https://github.com/yongchangsong/easy-music/issues/11)、[V11](../specs/p0.md) 和[性能实验协议](../specs/benchmark.md)。用户已确认仅验证 Go 性能，Java 对照不再是验收条件。仓库规格与任务卡已同步；远端 Issue 未修改。性能超目标和未覆盖场景继续保留，P0-12 仍需独立评审。
 
 ## 对象和环境

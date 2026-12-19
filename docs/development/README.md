@@ -1,14 +1,16 @@
 # 本地工程入口
 
-使用 Git、Python 3.9+、sqlc v1.31.1、C 编译器和 Go 1.26.12（模块最低 1.26.0）。在仓库根目录执行，允许本机回环连接。
+使用 Git、Python 3.9+、sqlc v1.31.1 和 Go 1.26.12（模块最低 1.26.0）。在仓库根目录执行，允许本机回环连接。
 
 ```sh
 ./scripts/check.sh
 ```
 
-脚本检查文档链接、P0 任务依赖与生成文件，运行 Go 静态检查、测试和构建，分别对 P1 服务和 P0 原型执行回环测试。CI 使用同一入口。[P1 任务依赖](../tasks/p1/README.md)按[任务跟踪规则](../agents/issue-tracker.md)在 GitHub 核对。新增文件也参与检查，交付前另查 `git status --short --untracked-files=all`。性能实验只使用隔离合成数据。
+脚本检查文档链接、P0 任务依赖与生成文件，运行 Go 静态检查、测试和构建，并对正式服务执行回环测试。CI 使用同一入口，并提供 FFmpeg 与 ffprobe。竞态检查另需 C 编译器。历史实验回归见 [P0 隔离复验](p1-first-play.md#p0-隔离复验)。[P1 任务依赖](../tasks/p1/README.md)按[任务跟踪规则](../agents/issue-tracker.md)在 GitHub 核对。新增文件也参与检查，交付前另查 `git status --short --untracked-files=all`。性能实验只使用隔离合成数据。
 
 ## 本地媒体验收
+
+[首播验收和 P0 测试覆盖对照](p1-first-play.md)记录正式构建切换后的复现步骤。
 
 宿主机没有 FFmpeg 时，用现有本地实验镜像运行正式服务的扫描、上传、成员检索和原音回归。入口根据镜像架构交叉构建 Linux 服务，在断网容器里使用合成媒体、临时 SQLite 和容器内回环端口。[本地媒体验收脚本](../../scripts/p1/check-media.sh)
 
@@ -53,7 +55,7 @@ EASYMUSIC_DATA_DIR="$DATA_DIR" EASYMUSIC_PORT=8080 server/bin/easymusic
 
 ## P1-02 · 三端校验正式接口契约
 
-正式契约以 [api/openapi/v1.json](../../api/openapi/v1.json) 为唯一定义、[api/openapi/v1.baseline.json](../../api/openapi/v1.baseline.json) 为兼容底线，由 [scripts/contract/generate.py](../../scripts/contract/generate.py) 生成 [server/internal/contract/wire.go](../../server/internal/contract/wire.go)、[admin/contract/wire.ts](../../admin/contract/wire.ts)、[android/contract/Wire.kt](../../android/contract/Wire.kt)（过渡期同步生成 `server/cmd/p0/wire.go`）。`server/internal/platform` 直接使用 `server/internal/contract` 生成类型。复杂结构（嵌套对象、二维数组、鉴权、游标分页、逐项与原子批量、二进制媒体及 `HEAD`/`204` 响应头）放在隔离夹具 [scripts/contract/fixtures/complex_v1.json](../../scripts/contract/fixtures/complex_v1.json)，仅在临时目录生成和编译，不进入正式构建。
+正式契约以 [api/openapi/v1.json](../../api/openapi/v1.json) 为唯一定义、[api/openapi/v1.baseline.json](../../api/openapi/v1.baseline.json) 为兼容底线，由 [scripts/contract/generate.py](../../scripts/contract/generate.py) 生成 [server/internal/contract/wire.go](../../server/internal/contract/wire.go)、[admin/contract/wire.ts](../../admin/contract/wire.ts)、[android/contract/Wire.kt](../../android/contract/Wire.kt)。`server/internal/platform` 直接使用 `server/internal/contract` 生成类型。复杂结构（嵌套对象、二维数组、鉴权、游标分页、逐项与原子批量、二进制媒体及 `HEAD`/`204` 响应头）放在隔离夹具 [scripts/contract/fixtures/complex_v1.json](../../scripts/contract/fixtures/complex_v1.json)，仅在临时目录生成和编译，不进入正式构建。
 
 ```sh
 # 修改契约后重建三端传输类型，并校验无漂移与向下兼容
@@ -260,6 +262,8 @@ PATH="${FNM_DIR:-$HOME/.local/share/fnm}/node-versions/v22.23.4/installation/bin
 
 ## P0 历史记录 · 2026-12-18 本地复验
 
+以下 P0 命令和路径均以 [P0 隔离检出](p1-first-play.md#p0-隔离复验)为工作目录与基线。
+
 以下为 [P0 技术验证](../specs/p0.md)的复验记录与复现步骤，场景编号仅在 P0 内有效。阶段结论见 [P0-12 结项复核](p0-decision.md)。
 
 本次以 `6ce0898` 加未提交的 AAC、HTTP 和工程检查整改为准。V05、V08 的首轮本仓执行 SHA 未核实，历史实现分别见 `4cf8d7a`、`59de741` 和 `3a6f113`、`a295fc2`。V09 的历史记录对应 `be13b7e`、`5a68da4`，跨端入口在 `a094e1b` 纳入仓库。下表均为本轮实测，旧版数据保留在相应章节。
@@ -411,7 +415,7 @@ V06 的 30 秒 WAV 与三档 AAC 全部解码，时长偏差在 0.1 秒内。低
 
 ## V09 · 服务能力契约
 
-以 [v1.json](../../api/openapi/v1.json) 为唯一生成输入。仓内 [Python 生成器](../../scripts/contract/generate.py)仅处理本接口的扁平对象和字符串、整数、布尔字段。[Go](../../server/cmd/p0/wire.go)、[TypeScript](../../admin/contract/wire.ts) 和 [Kotlin](../../android/contract/Wire.kt) 传输类型及客户端读取函数随代码提交，禁止手改。服务端的能力计算、客户端降级、错误提示和各端领域模型保持手写。
+以 [v1.json](../../api/openapi/v1.json) 为唯一生成输入。仓内 [Python 生成器](../../scripts/contract/generate.py)仅处理本接口的扁平对象和字符串、整数、布尔字段。P0 Go 生成物（`server/cmd/p0/wire.go`）、[TypeScript](../../admin/contract/wire.ts) 和 [Kotlin](../../android/contract/Wire.kt) 传输类型及客户端读取函数随代码提交，禁止手改。服务端的能力计算、客户端降级、错误提示和各端领域模型保持手写。
 
 从仓库根目录运行。仅修改契约后需要第一行。生成与检查均核对状态码集合、响应引用、v1 历史字段及必填性。响应模式只能直接引用对应对象，不能在引用旁添加约束。新增字段只能可选，名称须以小写英文字母开头，仅含英文字母和数字，避开 Kotlin 硬关键字和 JavaScript 对象原型成员。破坏性改动应另立版本，不能重写旧版本基线来放行。
 
@@ -441,10 +445,10 @@ PATH 同时有 ffmpeg 和 ffprobe 时，样例启动 `-sample -jobs 1` 的 Go �
 
 历史 V09 另用隔离的无界面 Chrome 159.0.8154.108 验证同源读取。使用上述 tsc 命令，将 `--allowImportingTsExtensions --noEmit` 换为 `--rewriteRelativeImportExtensions --outDir tmp/web`。在临时静态页中以模块方式导入 `sample.js` 的 `sample`，将同源 `/v1/info` 转发到 Go 回环端口并保留追踪头。临时移走隔离数据目录后再恢复，`await sample("/v1/info")` 的结果依次为 `v1 p0 false false false`、`503 not_ready`、`v1 p0 false false false`。这项手工验证未纳入 CI。未覆盖 Android 真机和完整应用。
 
-## 本地检查环境
+## 正式构建的本地检查环境
 
-已有 Go、sqlc 可放在项目 tmp/tools/go/bin 和 tmp/tools 或使用 PATH。执行 `./scripts/local.sh` 检查工具并创建项目缓存，再用 `./scripts/local.sh ./scripts/check.sh` 和 `./scripts/local.sh sh scripts/checks/race.sh` 分别运行常规与竞态检查。脚本不安装工具。[生成检查](../../scripts/checks/generated.sh)核对各模块上行 SQL 清单（含 P0 实验 `001`–`005`、P1 `platform` 基线 `001_platform` 与 `auth` 基线 `002_auth`），在临时副本对照 `catalog`、`history`、`platform` 与 `auth` 四个生成目录，失败时在 server 运行 sqlc generate 并审读差异。
+已有 Go、sqlc 可放在项目 tmp/tools/go/bin 和 tmp/tools 或使用 PATH。执行 `./scripts/local.sh` 检查工具并创建项目缓存，再用 `./scripts/local.sh ./scripts/check.sh` 和 `./scripts/local.sh sh scripts/checks/race.sh` 分别运行常规与竞态检查。脚本不安装工具。[生成检查](../../scripts/checks/generated.sh)核对各模块上行 SQL 清单（P1 `001`–`007`），在临时副本对照 `platform`、`auth`、`catalogscan` 与 `playhistory` 四个生成目录，失败时在 server 运行 sqlc generate 并审读差异。
 
-[曲库查询](../../server/internal/catalog/sql/queries.sql)包括来源绑定、扫描批量关联、手工下架、导入任务登记与复用、歌词补全和追加歌单。两模块共享建表输入，仅生成各自用到的模型。FTS、逐行读取及可用性聚合仍使用显式 SQL。隔离副本移除 003 或分别修改两个模块的生成文件均被拒绝，未修改 v5 结构和迁移脚本。
+P0 隔离检出中的曲库查询历史记录包括来源绑定、扫描批量关联、手工下架、导入任务登记与复用、歌词补全和追加歌单。两模块共享建表输入，仅生成各自用到的模型。FTS、逐行读取及可用性聚合仍使用显式 SQL。隔离副本移除 003 或分别修改两个模块的生成文件均被拒绝，未修改 v5 结构和迁移脚本。
 
 [驱动](../../scripts/p0/linux-drivers.sh)和[检索](../../scripts/p0/linux-search.sh)基准退出时输出已有采样并清理本次临时目录。调用方需在目录外保留标准输出、标准错误和退出码，仅完整三轮且退出码为 0 时采信。[清理回归](../../scripts/checks/test_benchmark_cleanup.py)在 macOS 和 Linux 模拟正常结束、构建失败、测量失败和 TERM 中断，原有文件均保留。强制断电或 SIGKILL 无法触发退出清理。

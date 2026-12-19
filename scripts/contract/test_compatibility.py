@@ -28,7 +28,6 @@ class Compatibility(unittest.TestCase):
         self.schemas = self.doc["components"]["schemas"]
         for directory in [
             "server/internal/contract",
-            "server/cmd/p0",
             "admin/contract",
             "android/contract",
         ]:
@@ -58,7 +57,6 @@ class Compatibility(unittest.TestCase):
         self.assertEqual(self.run_generate(write=False).returncode, 0)
         targets = [
             "server/internal/contract/wire.go",
-            "server/cmd/p0/wire.go",
             "admin/contract/wire.ts",
             "android/contract/Wire.kt",
         ]

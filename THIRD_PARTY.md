@@ -14,15 +14,15 @@ The planning snapshot contains no repackaged application code, music, fonts, art
 ## P0 实验工具与驱动
 
 - [modernc.org/sqlite v1.64.0](https://pkg.go.dev/modernc.org/sqlite@v1.64.0)，BSD-3-Clause，The Sqlite Authors，纯 Go 候选。原声明位于模块 LICENSE。
-- [mattn/go-sqlite3 v1.14.55](https://github.com/mattn/go-sqlite3/tree/v1.14.55)，MIT，Yasuhiro Matsumoto，启用 FTS5 的 CGO 候选。原声明位于模块 LICENSE。
-- [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/tree/v1.31.1)，MIT，仅构建时生成[曲库查询](server/internal/catalog/queries/)与[历史查询](server/internal/history/queries/)，保留生成标记。Go 1.26.12 与官方 golang:1.26.12 镜像用于构建测试。
-- 两种 SQLite 实现均未经修改，每个实验二进制只链接其一。传递依赖与校验记录见 [go.mod](server/go.mod) 和 [go.sum](server/go.sum)。当前仅验证，不分发工具、驱动或二进制，选型后需按实际随包依赖收齐声明。
+- [mattn/go-sqlite3 v1.14.55](https://github.com/mattn/go-sqlite3/tree/v1.14.55)，MIT，Yasuhiro Matsumoto，P0 隔离检出中启用 FTS5 的 CGO 候选。原声明位于该模块 LICENSE。
+- [sqlc v1.31.1](https://github.com/sqlc-dev/sqlc/tree/v1.31.1)，MIT，仅构建时生成[曲库查询](server/internal/catalogscan/queries/)与[历史查询](server/internal/playhistory/queries/)，保留生成标记。Go 1.26.12 与官方 golang:1.26.12 镜像用于构建测试。
+- 两种 SQLite 实现均未经修改，每个实验二进制只链接其一。P0 两种驱动的依赖与校验记录见隔离检出的 `server/go.mod` 和 `server/go.sum`。当前仅验证，不分发工具、驱动或二进制，选型后需按实际随包依赖收齐声明。
 - V05、V07、V08 使用 Debian 13 提供的 [FFmpeg 与 ffprobe](https://ffmpeg.org/) 7.1.6，独立命令行工具，未修改。实验只调用本机工具，未随服务二进制打包。分发镜像前须核对具体构建开关、许可和源码提供义务。
 
 ## 跨端与外部联调
 
 - V09 使用 Node.js 22.23.4 和 TypeScript 5.9.3 做样例运行与类型检查。CI 的[归档校验](scripts/contract/ci-typescript.sh)固定 npm 发行包及 SHA-256。本地复验用 Kotlin 2.0.20 编译器和标准库、OpenJDK 21.0.5、Android SDK Platform 35、Build Tools 35.0.1、ADB 37.0.3 和 API 35 模拟器。标准库仅进入临时运行样例。工具、SDK、样例 JAR 和 DEX 均不随仓库分发。
-- [Go](server/cmd/p0/wire.go)、[TypeScript](admin/contract/wire.ts) 与 [Kotlin](android/contract/Wire.kt) 文件由[仓内生成器](scripts/contract/generate.py)读取[本仓契约](api/openapi/v1.json)产生，保留生成标记。编译器和独立运行时的原始许可及声明留在各自发行包，正式打包前按实际随附内容复核。
+- [Go](server/internal/contract/wire.go)、[TypeScript](admin/contract/wire.ts) 与 [Kotlin](android/contract/Wire.kt) 文件由[仓内生成器](scripts/contract/generate.py)读取[本仓契约](api/openapi/v1.json)产生，保留生成标记。编译器和独立运行时的原始许可及声明留在各自发行包，正式打包前按实际随附内容复核。
 - V08 使用独立服务 `ghcr.io/yongchangsong/audiorelay@sha256:11034e0ff70943cfc9766f60f437292bc5ba9fd40191076e68e3c88d0e773b58`，镜像标注上游版本 `b7657b52b3c88265047eeb6dcbac4921b0a30b37`。仅以本地 amd64 镜像和[合成插件](scripts/relay/synthetic.py)断网联调。未修改、打包或再分发该镜像，未接入商业音源。
 
 ## P1 正式曲库检索
@@ -47,6 +47,6 @@ The planning snapshot contains no repackaged application code, music, fonts, art
 
 ## V10 本地镜像
 
-[Dockerfile](scripts/p0/Dockerfile)以 Debian trixie-slim 为基础，按多架构摘要固定基础层和 [mwader/static-ffmpeg](https://github.com/wader/static-ffmpeg) 7.1.1。仅原样复制 FFmpeg 和 ffprobe 两个命令到 /usr/bin，独立进程调用。工具声明 Copyright (c) the FFmpeg developers，启用 --enable-gpl 和 --enable-version3。基础系统声明见镜像 /usr/share/doc，构建目录 packages.txt、ffmpeg.txt、ffprobe.txt 分别记录系统包和工具构建选项。Go 依赖由 server/go.mod 和 go.sum 固定。仅本地验证，未分发镜像。分发前仍须逐项复核静态链接库、许可文本及对应源码提供义务。
+[P0 隔离检出](docs/development/p1-first-play.md#p0-隔离复验)中的 Dockerfile 以 Debian trixie-slim 为基础，按多架构摘要固定基础层和 [mwader/static-ffmpeg](https://github.com/wader/static-ffmpeg) 7.1.1。仅原样复制 FFmpeg 和 ffprobe 两个命令到 /usr/bin，独立进程调用。工具声明 Copyright (c) the FFmpeg developers，启用 --enable-gpl 和 --enable-version3。基础系统声明见镜像 /usr/share/doc，构建目录 packages.txt、ffmpeg.txt、ffprobe.txt 分别记录系统包和工具构建选项。Go 依赖由 server/go.mod 和 go.sum 固定。仅本地验证，未分发镜像。分发前仍须逐项复核静态链接库、许可文本及对应源码提供义务。
 
 Local validation only. The Debian image includes unmodified FFmpeg and ffprobe 7.1.1 executables from mwader/static-ffmpeg. Review all bundled libraries, notices and corresponding source obligations before distribution.

@@ -1,4 +1,4 @@
-"""用正式服务（easymusic）与复杂契约夹具验证跨端客户端，并保留 P0 能力开关兼容回归。"""
+"""用正式服务（easymusic）与复杂契约夹具验证跨端客户端。"""
 from __future__ import annotations
 
 import argparse
@@ -219,7 +219,8 @@ def verify_formal_service(root: Path, android: list[str] | None = None) -> None:
         runner.expect_ok(server.port, "/v1/health", "ready=true", suffix_args=["GET"])
         runner.expect_ok(server.port, "/v1/info", expected_info, suffix_args=["GET"])
 
-        # 真实服务的 404 与 405 错误契约核对
+        # 真实服务的权限拒绝及 404、405 错误契约核对
+        runner.expect_ok(server.port, "/v1/catalog/search?q=firstplay", "401 unauthorized", suffix_args=["GET"])
         runner.expect_ok(server.port, "/v1/not-registered", "404 not_found", suffix_args=["GET"])
         runner.expect_ok(server.port, "/v1/info", "405 method_not_allowed", suffix_args=["POST"])
 
@@ -515,44 +516,6 @@ def verify_complex_fixture(root: Path, android_serial: str | None = None) -> Non
             runner.expect_ok(port, "/v1/fixture/cache", "status=204 bytes=0", prefix_args=["cache"])
 
 
-def verify_p0_compat(root: Path, android: list[str] | None = None) -> None:
-    p0_bin = Path(os.environ.get("P0_BINARY", ROOT / "server/bin/p0"))
-    if not p0_bin.is_file():
-        return
-    from service import Service
-    from test_audio import sample as make_wav
-
-    runner = ClientRunner(
-        "p0",
-        [
-            "node",
-            "--input-type=module",
-            "-e",
-            'import { sample } from "./admin/contract/sample.ts"; '
-            'console.log(await sample(process.argv[1]))',
-        ],
-        android,
-    )
-
-    data = root / "p0-data"
-    data.mkdir()
-    make_wav(data / "original.wav")
-    with Service(data, 0, "-sample") as server:
-        runner.expect_ok(server.port, "/v1/info", "v1 p0 true false false")
-        info = server.call("GET", "info")
-    if shutil.which("ffmpeg") and shutil.which("ffprobe"):
-        with Service(data, 0, "-sample", "-jobs", "1") as server:
-            runner.expect_ok(server.port, "/v1/info", "v1 p0 true true false")
-    else:
-        print("未发现音频工具，P0 转码开启场景仅验证响应回放", flush=True)
-        with replay({**info, "audio": True, "transcode": True}) as port:
-            runner.expect_ok(port, "/v1/info", "v1 p0 true true false")
-    store = root / "p0-store"
-    store.mkdir()
-    with Service(store, 0, "-store", "new", "-relay-port", "8090") as server:
-        runner.expect_ok(server.port, "/v1/info", "v1 p0 false false true")
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--android", metavar="SERIAL")
@@ -562,8 +525,6 @@ if __name__ == "__main__":
         if args.android:
             with android_client(args.android, root) as client:
                 verify_formal_service(root, client)
-                verify_p0_compat(root, client)
         else:
             verify_formal_service(root)
-            verify_p0_compat(root)
         verify_complex_fixture(root, android_serial=args.android)

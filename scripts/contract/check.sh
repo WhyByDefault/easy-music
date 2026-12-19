@@ -88,11 +88,11 @@ KOTLIN_SRC_DIR="$out/fixture" sh scripts/contract/android.sh "$out/fixture.jar" 
 
 if [ "${1:-}" = --android ]; then
     command -v adb >/dev/null && command -v d8 >/dev/null || fail "模拟器验证需要 adb 和 d8"
-    PYTHONPATH=scripts/p0 python3 scripts/contract/smoke.py "$@"
+    python3 scripts/contract/smoke.py "$@"
     exit 0
 fi
 
 sh scripts/contract/android.sh "$out/sample.jar" --compile-only
 if [ "${1:-}" = --smoke ]; then
-    PYTHONPATH=scripts/p0 python3 scripts/contract/smoke.py
+    python3 scripts/contract/smoke.py
 fi

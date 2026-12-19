@@ -22,7 +22,7 @@ jobs:
           mkdir sqlc-bin
           tar -xzf sqlc.tar.gz -C sqlc-bin sqlc
           echo "$RUNNER_TEMP/sqlc-bin" >> "$GITHUB_PATH"
-      - name: 准备音频实验工具
+      - name: 准备合成媒体工具
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y ffmpeg
@@ -36,8 +36,6 @@ jobs:
           export PATH="$RUNNER_TEMP/typescript/bin:$PATH"
           export JAVA_HOME="$JAVA_HOME_21_X64"
           ./scripts/local.sh --contract --smoke
-      - name: 合成媒体回归
-        run: PYTHONPATH=scripts/p0 python3 -m unittest discover -s scripts/media -v
 
   race:
     runs-on: ubuntu-latest
@@ -46,4 +44,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: 准备合成媒体工具
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ffmpeg
       - run: sh scripts/checks/race.sh

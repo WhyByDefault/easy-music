@@ -28,14 +28,14 @@ Engineering specifications are currently in Simplified Chinese. The public guide
 
 ## Try the service locally
 
-You need Git, Python 3.9+, sqlc v1.31.1, Go 1.26.12 and a C compiler for the P0 driver comparison. Run the [project checks](docs/development/README.md) from the repository root. Once they pass, start the service with a fresh temporary directory.
+You need Git, Python 3.9+, sqlc v1.31.1, Go 1.26.12. Run the [project checks](docs/development/README.md) from the repository root. Once they pass, start the service with a fresh temporary directory.
 
 ```sh
 ./scripts/check.sh
 EASYMUSIC_DATA_DIR="$(mktemp -d)" server/bin/easymusic
 ```
 
-Run `curl http://127.0.0.1:8080/v1/health` in another terminal. Expect `{"ready":true}` when the service is ready. Press Ctrl+C in the server terminal to stop it. Use the P0 prototype only with synthetic data and keep its data directory separate from the service.
+Run `curl http://127.0.0.1:8080/v1/health` in another terminal. Expect `{"ready":true}` when the service is ready. Press Ctrl+C in the server terminal to stop it. For the full first-play regression, run `./scripts/local.sh --media test_first_play` with a local Linux image containing FFmpeg and ffprobe. The [engineering record](docs/development/p1-first-play.md) also gives the isolated P0 replay commands.
 
 ## Play an original track
 

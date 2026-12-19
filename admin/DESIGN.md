@@ -59,4 +59,4 @@
 
 ## 5. P0 样本试听（历史参考）
 
-仅在本机启用 P0 样本时提供[内嵌页](../server/cmd/p0/preview.html)，不进入正式 `easymusic` 二进制或 `/admin/` 构建产物。
+P0 样本内嵌页仅在 [P0 隔离检出](../docs/development/p1-first-play.md#p0-隔离复验)提供。

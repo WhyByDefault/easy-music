@@ -28,14 +28,14 @@ EasyMusic 是给个人、家庭和小型朋友圈使用的自托管音乐项目�
 
 ## 本地试运行
 
-准备 Git、Python 3.9+、sqlc v1.31.1、Go 1.26.12 和 P0 驱动对照所需的 C 编译器。在仓库根目录运行[工程检查](docs/development/README.md)，通过后用独立的临时目录启动服务。
+准备 Git、Python 3.9+、sqlc v1.31.1、Go 1.26.12。在仓库根目录运行[工程检查](docs/development/README.md)，通过后用独立的临时目录启动服务。
 
 ```sh
 ./scripts/check.sh
 EASYMUSIC_DATA_DIR="$(mktemp -d)" server/bin/easymusic
 ```
 
-另开终端执行 `curl http://127.0.0.1:8080/v1/health`，就绪时返回 `{"ready":true}`。在服务终端按 Ctrl+C 停止。P0 原型仅用于合成数据实验，请勿与正式服务共用数据目录。
+另开终端执行 `curl http://127.0.0.1:8080/v1/health`，就绪时返回 `{"ready":true}`。在服务终端按 Ctrl+C 停止。用包含 FFmpeg 和 ffprobe 的本地 Linux 镜像运行 `./scripts/local.sh --media test_first_play` 完成首播回归。[验收记录](docs/development/p1-first-play.md)也提供 P0 隔离复现命令。
 
 ## 播放原音
 

@@ -1134,7 +1134,6 @@ def generate(doc: dict, baseline: dict | None = None, options: OutputOptions | N
 
     if "go" in opts.targets:
         outputs[base / "server/internal/contract/wire.go"] = render_go(doc, "contract")
-        outputs[base / "server/cmd/p0/wire.go"] = render_go(doc, "main")
     if "ts" in opts.targets:
         outputs[base / "admin/contract/wire.ts"] = render_ts(doc)
     if "kt" in opts.targets:

@@ -145,6 +145,12 @@ class P1BootstrapTest(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, deps)
 
+    def test_module_graph_excludes_prototype_driver(self):
+        modules = subprocess.check_output(
+            ["go", "list", "-m", "all"], cwd=ROOT / "server", text=True, timeout=15,
+        )
+        self.assertNotIn("github.com/mattn/go-sqlite3", {line.split()[0] for line in modules.splitlines()})
+
     def test_empty_dir_readiness_routes_restart_and_redacted_logs(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryFile(mode="w+") as log_file:
             data = Path(root, "data")
