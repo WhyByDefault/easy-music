@@ -55,7 +55,7 @@ function displayAlbum(meta: CatalogMetadata): string {
 export function CatalogPage({ api, locale }: CatalogPageProps) {
   const [tab, setTab] = useState<"browse" | "upload">("browse")
 
-  // Browse & Search state
+  // 曲目浏览与搜索状态
   const [searchInput, setSearchInput] = useState("")
   const [activeQuery, setActiveQuery] = useState("")
   const [tracks, setTracks] = useState<Array<CatalogTrack | MemberTrack>>([])
@@ -68,24 +68,26 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
   } | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
-  // Detail drawer & audio preview state
+  // 曲目详情抽屉与音频试听状态
   const [selectedTrack, setSelectedTrack] = useState<CatalogTrack | MemberTrack | null>(null)
   const [availability, setAvailability] = useState<CatalogTrackAvailability | null>(null)
   const [copies, setCopies] = useState<CatalogCopy[]>([])
   const [detailLoading, setDetailLoading] = useState(false)
+  const [detailError, setDetailError] = useState<{ message: string; requestId?: string } | null>(null)
   const [quality, setQuality] = useState<Quality>("original")
   const [probe, setProbe] = useState<AudioProbeResult | null>(null)
   const [probeError, setProbeError] = useState<{ message: string; requestId?: string } | null>(null)
   const [audioSrc, setAudioSrc] = useState<string | null>(null)
   const [confirmAction, setConfirmAction] = useState<"delist" | "restore" | null>(null)
   const [actionBusy, setActionBusy] = useState(false)
+  const probeAbortRef = useRef<AbortController | null>(null)
 
-  // Upload state
+  // 批量上传状态
   const [batchId, setBatchId] = useState(() => makeSafeId("batch"))
   const [entries, setEntries] = useState<PendingUploadEntry[]>([])
   const [uploadResult, setUploadResult] = useState<CatalogUploadBatch | null>(null)
   const [uploading, setUploading] = useState(false)
-  const [uploadError, setUploadError] = useState<string | null>(null)
+  const [uploadError, setUploadError] = useState<{ message: string; requestId?: string } | null>(null)
 
   const localeRef = useRef(locale)
   localeRef.current = locale
@@ -118,14 +120,19 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
   }, [activeQuery, loadList])
 
   const probeSelectedAudio = useCallback(async (trackId: string, q: Quality) => {
+    probeAbortRef.current?.abort()
+    const controller = new AbortController()
+    probeAbortRef.current = controller
     setProbe(null)
     setProbeError(null)
     setAudioSrc(null)
     try {
-      const res = await api.probeAudio(trackId, q)
+      const res = await api.probeAudio(trackId, q, controller.signal)
+      if (controller.signal.aborted) return
       setProbe(res)
       setAudioSrc(`/v1/audio/${encodeURIComponent(trackId)}?quality=${encodeURIComponent(q)}&v=${Date.now()}`)
     } catch (err) {
+      if (controller.signal.aborted) return
       const desc = describeApiError(localeRef.current, err)
       setProbeError({ message: desc.message, requestId: desc.requestId })
     }
@@ -135,6 +142,7 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
     setSelectedTrack(track)
     setAvailability(null)
     setCopies([])
+    setDetailError(null)
     setDetailLoading(true)
     setError(null)
     setQuality("original")
@@ -147,11 +155,18 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
       setCopies(copyPage.items)
       void probeSelectedAudio(track.id, "original")
     } catch (err) {
-      setError(describeApiError(localeRef.current, err))
+      const desc = describeApiError(localeRef.current, err)
+      setDetailError({ message: desc.message, requestId: desc.requestId })
     } finally {
       setDetailLoading(false)
     }
   }, [api, probeSelectedAudio])
+
+  useEffect(() => {
+    return () => {
+      probeAbortRef.current?.abort()
+    }
+  }, [])
 
   const handleQualityChange = useCallback((nextQ: Quality) => {
     setQuality(nextQ)
@@ -198,7 +213,7 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
     return <StatusBadge tone="danger" label={t(locale, "catalog.statusUnavailable")} />
   }
 
-  // Upload handlers
+  // 批量上传处理函数
   const handleSelectFiles = useCallback((fileList: FileList | null) => {
     setUploadError(null)
     setUploadResult(null)
@@ -208,12 +223,12 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
     }
     const picked = Array.from(fileList)
     if (picked.length > MAX_UPLOAD_FILES) {
-      setUploadError(t(locale, "catalog.uploadLimitError"))
+      setUploadError({ message: t(locale, "catalog.uploadLimitError") })
       return
     }
     const totalBytes = picked.reduce((sum, f) => sum + f.size, 0)
     if (totalBytes > MAX_UPLOAD_BATCH_BYTES || picked.some((f) => f.size > MAX_UPLOAD_ITEM_BYTES)) {
-      setUploadError(t(locale, "catalog.uploadLimitError"))
+      setUploadError({ message: t(locale, "catalog.uploadLimitError") })
       return
     }
     setBatchId(makeSafeId("batch"))
@@ -234,7 +249,8 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
       setUploadResult(res)
       void loadList(activeQuery)
     } catch (err) {
-      setUploadError(describeApiError(locale, err).message)
+      const desc = describeApiError(locale, err)
+      setUploadError({ message: desc.message, requestId: desc.requestId })
     } finally {
       setUploading(false)
     }
@@ -247,7 +263,8 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
       const res = await api.getUploadBatch(batchId)
       setUploadResult(res)
     } catch (err) {
-      setUploadError(describeApiError(locale, err).message)
+      const desc = describeApiError(locale, err)
+      setUploadError({ message: desc.message, requestId: desc.requestId })
     } finally {
       setUploading(false)
     }
@@ -317,7 +334,7 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder={t(locale, "catalog.searchPlaceholder")}
-              className="min-h-10 flex-1 rounded-lg border border-[#c7cec9] bg-white px-3 text-sm text-[#181b19] focus:border-[#0f6b64] focus:outline-none"
+              className="min-h-10 flex-1 rounded-lg border border-[#c7cec9] bg-white px-3 text-sm text-[#181b19] focus:border-[#0f6b64]"
             />
             <div className="flex gap-2">
               <button
@@ -355,8 +372,26 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
                 <StatusFeedback kind="loading" locale={locale} />
               </div>
             ) : tracks.length === 0 ? (
-              <div className="px-5 py-10 text-center text-sm text-[#5b645f]">
-                {activeQuery ? t(locale, "catalog.noMatch") : t(locale, "catalog.empty")}
+              <div className="p-6">
+                <StatusFeedback
+                  kind={activeQuery ? "no-match" : "empty"}
+                  locale={locale}
+                  description={activeQuery ? t(locale, "catalog.noMatch") : t(locale, "catalog.empty")}
+                  action={
+                    activeQuery ? (
+                      <button
+                        type="button"
+                        className="min-h-10 rounded-lg border border-[#c7cec9] bg-white px-4 text-sm font-medium text-[#181b19] hover:bg-[#f1f2ef]"
+                        onClick={() => {
+                          setSearchInput("")
+                          setActiveQuery("")
+                        }}
+                      >
+                        {t(locale, "catalog.clearSearch")}
+                      </button>
+                    ) : undefined
+                  }
+                />
               </div>
             ) : (
               <>
@@ -389,7 +424,7 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
                           <td className="px-4 py-3 text-right">
                             <button
                               type="button"
-                              className="min-h-9 rounded-lg border border-[#c7cec9] bg-white px-3 text-xs font-medium text-[#181b19] hover:bg-[#f1f2ef]"
+                              className="min-h-10 rounded-lg border border-[#c7cec9] bg-white px-3 text-xs font-medium text-[#181b19] hover:bg-[#f1f2ef]"
                               onClick={() => void openTrack(track)}
                             >
                               {t(locale, "catalog.inspect")}
@@ -448,13 +483,19 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
           <div>
             <h2 className="text-base font-semibold text-[#181b19]">{t(locale, "catalog.uploadTitle")}</h2>
             <p className="mt-1 text-xs text-[#5b645f]">{t(locale, "catalog.uploadHint")}</p>
-            <p className="mt-1 font-mono text-xs text-[#5b645f]">
+            <p className="mt-1 font-mono text-xs text-[#5b645f] em-wrap-anywhere">
               {t(locale, "catalog.uploadBatchId")}: {batchId}
             </p>
           </div>
 
           {uploadError ? (
-            <FeedbackBanner locale={locale} tone="error" message={uploadError} onDismiss={() => setUploadError(null)} />
+            <FeedbackBanner
+              locale={locale}
+              tone="error"
+              message={uploadError.message}
+              requestId={uploadError.requestId}
+              onDismiss={() => setUploadError(null)}
+            />
           ) : null}
 
           <div className="flex flex-wrap items-center gap-3">
@@ -574,6 +615,7 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
         locale={locale}
         title={selectedTrack ? displayTrackTitle(selectedTrack.metadata) : t(locale, "catalog.detailTitle")}
         onClose={() => {
+          probeAbortRef.current?.abort()
           setSelectedTrack(null)
           setAudioSrc(null)
         }}
@@ -581,6 +623,15 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
         {selectedTrack ? (
           <div className="space-y-5">
             {detailLoading ? <StatusFeedback kind="loading" locale={locale} /> : null}
+            {detailError ? (
+              <FeedbackBanner
+                locale={locale}
+                tone="error"
+                message={detailError.message}
+                requestId={detailError.requestId}
+                onDismiss={() => setDetailError(null)}
+              />
+            ) : null}
 
             <div className="space-y-2 rounded-xl border border-[#e2e5e0] bg-[#f7f7f5] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -633,7 +684,7 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
                 </h3>
                 <button
                   type="button"
-                  className="min-h-9 rounded-lg border border-[#c7cec9] bg-white px-3 text-xs font-medium text-[#181b19] hover:bg-[#f1f2ef]"
+                  className="min-h-10 rounded-lg border border-[#c7cec9] bg-white px-3 text-xs font-medium text-[#181b19] hover:bg-[#f1f2ef]"
                   onClick={() => void probeSelectedAudio(selectedTrack.id, quality)}
                 >
                   {t(locale, "catalog.probeRetry")}
@@ -644,7 +695,7 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
                   <button
                     key={q}
                     type="button"
-                    className={`min-h-9 rounded-lg px-3 font-mono text-xs font-medium transition-colors ${
+                    className={`min-h-10 rounded-lg px-3 font-mono text-xs font-medium transition-colors ${
                       quality === q
                         ? "bg-[#0f6b64] text-white"
                         : "border border-[#c7cec9] bg-white text-[#4a534e] hover:bg-[#f1f2ef]"
@@ -667,23 +718,40 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
                   </div>
                   <div className="col-span-2">
                     <dt className="text-[#5b645f]">{t(locale, "catalog.responseType")}</dt>
-                    <dd className="font-mono text-[#4a534e] break-all">
+                    <dd className="font-mono text-[#4a534e] em-wrap-anywhere">
                       {probe.contentType} {probe.contentLength !== null ? `(${probe.contentLength} B)` : ""}
+                      {probe.acceptRanges ? ` · ${probe.acceptRanges}` : ""}
                     </dd>
                   </div>
+                  {probe.etag ? (
+                    <div className="col-span-2">
+                      <dt className="text-[#5b645f]">ETag</dt>
+                      <dd className="font-mono text-[#5b645f] em-wrap-anywhere">{probe.etag}</dd>
+                    </div>
+                  ) : null}
                 </dl>
               ) : null}
               {probeError ? (
                 <FeedbackBanner
                   locale={locale}
                   tone="error"
-                  message={`${t(locale, "catalog.previewError")}: ${probeError.message}${
-                    probeError.requestId ? ` (${probeError.requestId})` : ""
-                  }`}
+                  message={`${t(locale, "catalog.previewError")}: ${probeError.message}`}
+                  requestId={probeError.requestId}
                 />
               ) : null}
               {audioSrc ? (
-                <audio key={audioSrc} controls preload="metadata" src={audioSrc} className="w-full" />
+                <audio
+                  key={audioSrc}
+                  controls
+                  preload="metadata"
+                  src={audioSrc}
+                  className="w-full"
+                  onError={() =>
+                    setProbeError({
+                      message: t(locale, "catalog.previewError"),
+                    })
+                  }
+                />
               ) : null}
             </div>
 
@@ -717,14 +785,17 @@ export function CatalogPage({ api, locale }: CatalogPageProps) {
               {selectedTrack.metadata.lyrics?.value ? (
                 <div className="space-y-1">
                   <div className="font-mono text-[11px] text-[#5b645f]">
-                    source: {selectedTrack.metadata.lyrics.source}
+                    {t(locale, "catalog.lyricsTitle")}: {selectedTrack.metadata.lyrics.source}
                   </div>
                   <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg border border-[#e2e5e0] bg-[#f7f7f5] p-3 font-sans text-xs text-[#181b19]">
                     {selectedTrack.metadata.lyrics.value}
                   </pre>
                 </div>
               ) : (
-                <p className="text-xs text-[#5b645f]">{t(locale, "catalog.lyricsEmpty")}</p>
+                <div className="space-y-1">
+                  <p className="text-xs text-[#5b645f]">{t(locale, "catalog.lyricsEmpty")}</p>
+                  <p className="text-xs text-[#92400e]">{t(locale, "catalog.lyricsWarning")}</p>
+                </div>
               )}
             </div>
 

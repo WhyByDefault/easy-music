@@ -32,6 +32,14 @@ function readPersistedScanId(): string | null {
   }
 }
 
+export function clearActiveScanStorage(): void {
+  try {
+    window.sessionStorage.removeItem(ACTIVE_SCAN_STORAGE_KEY)
+  } catch {
+    // 忽略隐私模式写入限制
+  }
+}
+
 function persistScanId(scanId: string | null): void {
   try {
     if (scanId) {
@@ -117,12 +125,18 @@ export function SourcesPage({ api, locale }: SourcesPageProps) {
     return () => controller.abort()
   }, [activeScanId, loadScanDetails])
 
-  // 当选中任务处于活跃态时轮询进度，离页自动清理，回页凭 sessionStorage 续看
+  // 当选中任务处于活跃态时仅轮询任务进度，避免重置已加载的来源分页
+  const prevScanStateRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!activeScan || !ACTIVE_STATES.has(activeScan.state)) return
+    if (!activeScan) return
+    const prevState = prevScanStateRef.current
+    prevScanStateRef.current = activeScan.state
+    if (prevState && ACTIVE_STATES.has(prevState) && !ACTIVE_STATES.has(activeScan.state)) {
+      void loadSources()
+    }
+    if (!ACTIVE_STATES.has(activeScan.state)) return
     const timer = window.setInterval(() => {
       void loadScanDetails(activeScan.id)
-      void loadSources()
     }, 2000)
     return () => window.clearInterval(timer)
   }, [activeScan, loadScanDetails, loadSources])
@@ -294,8 +308,12 @@ export function SourcesPage({ api, locale }: SourcesPageProps) {
             <StatusFeedback kind="loading" locale={locale} />
           </div>
         ) : sources.length === 0 ? (
-          <div className="px-5 py-8 text-center text-sm text-[#5b645f]">
-            {t(locale, "sources.empty")}
+          <div className="p-6">
+            <StatusFeedback
+              kind="empty"
+              locale={locale}
+              description={t(locale, "sources.empty")}
+            />
           </div>
         ) : (
           <div className="divide-y divide-[#e2e5e0]">

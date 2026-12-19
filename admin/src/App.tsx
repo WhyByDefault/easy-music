@@ -28,7 +28,7 @@ import { ForbiddenPage } from "./pages/ForbiddenPage.tsx"
 import { LoginPage } from "./pages/LoginPage.tsx"
 import { OverviewPage } from "./pages/OverviewPage.tsx"
 import { SetupPage } from "./pages/SetupPage.tsx"
-import { SourcesPage } from "./pages/SourcesPage.tsx"
+import { clearActiveScanStorage, SourcesPage } from "./pages/SourcesPage.tsx"
 import { UsersPage } from "./pages/UsersPage.tsx"
 
 export function App() {
@@ -98,6 +98,7 @@ export function App() {
           })
         },
         onAuthInvalidated: (reason) => {
+          clearActiveScanStorage()
           if (reason === "forbidden") {
             dispatch({ type: "CLEAR_PROTECTED_ON_FORBIDDEN" })
           } else {
@@ -251,6 +252,7 @@ export function App() {
     } catch {
       // 会话可能已在服务端失效，仍必须清空本地受保护状态
     } finally {
+      clearActiveScanStorage()
       api.clearCachedCsrf()
       setSigningOut(false)
       setLoginNotice(null)
@@ -260,6 +262,7 @@ export function App() {
   }, [api, navigate])
 
   const handleSelfSessionRevoked = useCallback(() => {
+    clearActiveScanStorage()
     api.clearCachedCsrf()
     setLoginNotice(t(localeRef.current, "login.sessionExpiredNotice"))
     dispatch({ type: "CLEAR_PROTECTED_ON_UNAUTHORIZED" })

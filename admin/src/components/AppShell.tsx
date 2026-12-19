@@ -71,7 +71,7 @@ interface AppShellProps {
 }
 
 /**
- * 公共应用外壳样板：桌面固定侧栏 + 375px 窄屏抽屉导航，仅暴露已实现的 V17/V18 功能分区。
+ * 公共应用外壳样板：桌面固定侧栏 + 375px 窄屏抽屉导航，仅暴露已上线的 P1-12/P1-13 功能分区。
  */
 export function AppShell({
   locale,

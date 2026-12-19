@@ -534,6 +534,39 @@ export function createAdminApiClient(options: AdminApiClientOptions = {}): Admin
     }
   }
 
+  async function runWithAuthRetry<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    try {
+      return await task()
+    } catch (err) {
+      if (
+        err instanceof ApiError &&
+        err.status === 401 &&
+        (!err.code || SESSION_LOST_401_CODES.has(err.code))
+      ) {
+        try {
+          await refreshSingleFlight(signal)
+          return await task()
+        } catch (refreshErr) {
+          if (refreshErr instanceof ApiError && refreshErr.status === 401) {
+            cachedCsrfToken = null
+            options.onAuthInvalidated?.("unauthorized")
+          } else if (
+            refreshErr instanceof ApiError &&
+            refreshErr.status === 403 &&
+            refreshErr.code === "forbidden"
+          ) {
+            options.onAuthInvalidated?.("forbidden")
+          }
+          throw refreshErr
+        }
+      }
+      if (err instanceof ApiError && err.status === 403 && err.code === "forbidden") {
+        options.onAuthInvalidated?.("forbidden")
+      }
+      throw err
+    }
+  }
+
   return {
     getBootstrapStatus(signal?: AbortSignal) {
       return requestJSON("GET", "/v1/bootstrap/status", readBootstrapStatus, { signal })
@@ -891,62 +924,60 @@ export function createAdminApiClient(options: AdminApiClientOptions = {}): Admin
           })
         }
       }
-      try {
-        return await doUpload()
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401 && SESSION_LOST_401_CODES.has(err.code ?? "")) {
-          try {
-            await refreshSingleFlight(signal)
-            return await doUpload()
-          } catch (refreshErr) {
-            if (refreshErr instanceof ApiError && refreshErr.status === 401) {
-              options.onAuthInvalidated?.("unauthorized")
-            }
-            throw refreshErr
-          }
-        }
-        if (err instanceof ApiError && err.status === 403 && err.code === "forbidden") {
-          options.onAuthInvalidated?.("forbidden")
-        }
-        throw err
-      }
+      return runWithAuthRetry(doUpload, signal)
     },
 
     async probeAudio(trackId, quality, signal?: AbortSignal) {
-      const url = `/v1/audio/${encodeURIComponent(trackId)}?quality=${encodeURIComponent(quality)}`
-      let response: Response
-      try {
-        response = await fetchFn(url, {
-          method: "HEAD",
-          credentials: "same-origin",
-          signal,
-        })
-      } catch (err) {
-        if (isAbortError(err)) {
-          throw new ApiError({ kind: "aborted", detail: "Request aborted" })
+      const doProbe = async () => {
+        const url = `/v1/audio/${encodeURIComponent(trackId)}?quality=${encodeURIComponent(quality)}`
+        let response: Response
+        try {
+          response = await fetchFn(url, {
+            method: "HEAD",
+            credentials: "same-origin",
+            signal,
+          })
+        } catch (err) {
+          if (isAbortError(err)) {
+            throw new ApiError({ kind: "aborted", detail: "Request aborted" })
+          }
+          throw new ApiError({ kind: "network", detail: "Network request failed" })
         }
-        throw new ApiError({ kind: "network", detail: "Network request failed" })
-      }
-      if (!response.ok) {
-        let code = response.status === 410 ? "track_delisted" : response.status === 409 ? "transcode_disabled" : response.status === 404 ? "track_missing" : response.status === 503 ? "audio_unavailable" : "audio_error"
-        throw new ApiError({
-          kind: "problem",
+        if (!response.ok) {
+          const code =
+            response.status === 401
+              ? "unauthorized"
+              : response.status === 403
+                ? "forbidden"
+                : response.status === 410
+                  ? "track_delisted"
+                  : response.status === 409
+                    ? "transcode_disabled"
+                    : response.status === 404
+                      ? "track_missing"
+                      : response.status === 503
+                        ? "audio_unavailable"
+                        : "audio_error"
+          throw new ApiError({
+            kind: "problem",
+            status: response.status,
+            code,
+            detail: code,
+            requestId: response.headers.get("X-Request-Id") ?? undefined,
+          })
+        }
+        const lenRaw = response.headers.get("Content-Length")
+        const lenParsed = lenRaw ? Number.parseInt(lenRaw, 10) : NaN
+        return {
           status: response.status,
-          code,
-          detail: code,
-          requestId: response.headers.get("X-Request-Id") ?? undefined,
-        })
+          contentType: response.headers.get("Content-Type") ?? "",
+          contentLength: Number.isFinite(lenParsed) ? lenParsed : null,
+          actualQuality: response.headers.get("X-Quality") ?? quality,
+          acceptRanges: response.headers.get("Accept-Ranges") ?? "",
+          etag: response.headers.get("ETag") ?? "",
+        }
       }
-      const lenRaw = response.headers.get("Content-Length")
-      const lenParsed = lenRaw ? Number.parseInt(lenRaw, 10) : NaN
-      return {
-        status: response.status,
-        contentType: response.headers.get("Content-Type") ?? "",
-        contentLength: Number.isFinite(lenParsed) ? lenParsed : null,
-        actualQuality: response.headers.get("X-Quality") ?? quality,
-        acceptRanges: response.headers.get("Accept-Ranges") ?? "",
-        etag: response.headers.get("ETag") ?? "",
-      }
+      return runWithAuthRetry(doProbe, signal)
     },
 
     listMembers(params?: PageParams, signal?: AbortSignal) {

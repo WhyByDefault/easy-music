@@ -278,7 +278,7 @@ export function OverviewPage({ api, locale, onNavigate }: OverviewPageProps) {
                 {t(locale, "overview.configTitle")}
               </h2>
             </div>
-            <div className="overflow-x-auto">
+            <div className="hidden overflow-x-auto md:block">
               <table className="w-full text-left text-sm">
                 <thead className="bg-[#f7f7f5] text-xs font-medium text-[#4a534e]">
                   <tr>
@@ -291,10 +291,10 @@ export function OverviewPage({ api, locale, onNavigate }: OverviewPageProps) {
                 <tbody className="divide-y divide-[#e2e5e0]">
                   {diagnostics.config.map((entry) => (
                     <tr key={entry.key} className="hover:bg-[#f7f7f5]">
-                      <td className="px-4 py-2.5 font-mono text-xs text-[#181b19] break-all">
+                      <td className="px-4 py-2.5 font-mono text-xs text-[#181b19] em-wrap-anywhere">
                         {entry.key}
                       </td>
-                      <td className="px-4 py-2.5 font-mono text-xs text-[#4a534e] break-all">
+                      <td className="px-4 py-2.5 font-mono text-xs text-[#4a534e] em-wrap-anywhere">
                         {entry.value}
                       </td>
                       <td className="px-4 py-2.5">
@@ -311,6 +311,21 @@ export function OverviewPage({ api, locale, onNavigate }: OverviewPageProps) {
                 </tbody>
               </table>
             </div>
+            <div className="divide-y divide-[#e2e5e0] md:hidden">
+              {diagnostics.config.map((entry) => (
+                <div key={entry.key} className="space-y-1.5 px-4 py-3 text-xs">
+                  <div className="font-mono font-medium text-[#181b19] em-wrap-anywhere">{entry.key}</div>
+                  <div className="font-mono text-[#4a534e] em-wrap-anywhere">{entry.value}</div>
+                  <div className="flex flex-wrap gap-2">
+                    <StatusBadge tone="neutral" label={entry.source} />
+                    <StatusBadge
+                      tone={entry.locked ? "accent" : "neutral"}
+                      label={entry.locked ? t(locale, "overview.locked") : t(locale, "overview.editable")}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
           </section>
 
           <section className="em-surface overflow-hidden rounded-xl">
@@ -320,59 +335,91 @@ export function OverviewPage({ api, locale, onNavigate }: OverviewPageProps) {
               </h2>
             </div>
             {diagnostics.recentErrors.length === 0 ? (
-              <div className="px-5 py-8 text-center text-sm text-[#5b645f]">
-                {t(locale, "overview.errorsEmpty")}
+              <div className="p-6">
+                <StatusFeedback
+                  kind="empty"
+                  locale={locale}
+                  description={t(locale, "overview.errorsEmpty")}
+                />
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-[#f7f7f5] text-xs font-medium text-[#4a534e]">
-                    <tr>
-                      <th className="px-4 py-3">{t(locale, "overview.errorTime")}</th>
-                      <th className="px-4 py-3">{t(locale, "overview.errorStatus")}</th>
-                      <th className="px-4 py-3">{t(locale, "overview.errorCode")}</th>
-                      <th className="px-4 py-3">{t(locale, "overview.errorRoute")}</th>
-                      <th className="px-4 py-3">{t(locale, "overview.errorLatency")}</th>
-                      <th className="px-4 py-3">{t(locale, "overview.errorRequestId")}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#e2e5e0]">
-                    {diagnostics.recentErrors.map((err, idx) => (
-                      <tr key={`${err.requestId}-${idx}`} className="hover:bg-[#f7f7f5]">
-                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs text-[#5b645f] tabular-nums">
-                          {err.at}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <StatusBadge tone={err.status >= 500 ? "danger" : "warning"} label={String(err.status)} />
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-xs text-[#181b19]">{err.code || "-"}</td>
-                        <td className="px-4 py-2.5 font-mono text-xs text-[#4a534e] break-all">{err.route}</td>
-                        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs text-[#5b645f] tabular-nums">
-                          {err.latencyMs} ms
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <div className="flex items-center gap-2">
-                            <span className="max-w-[160px] truncate font-mono text-xs text-[#4a534e]">
-                              {err.requestId}
-                            </span>
-                            {err.requestId ? (
-                              <button
-                                type="button"
-                                className="rounded border border-[#c7cec9] bg-white px-2 py-0.5 text-[11px] font-medium text-[#181b19] hover:bg-[#f1f2ef]"
-                                onClick={() => void handleCopyId(err.requestId)}
-                              >
-                                {copiedId === err.requestId
-                                  ? t(locale, "overview.copied")
-                                  : t(locale, "overview.copyId")}
-                              </button>
-                            ) : null}
-                          </div>
-                        </td>
+              <>
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-[#f7f7f5] text-xs font-medium text-[#4a534e]">
+                      <tr>
+                        <th className="px-4 py-3">{t(locale, "overview.errorTime")}</th>
+                        <th className="px-4 py-3">{t(locale, "overview.errorStatus")}</th>
+                        <th className="px-4 py-3">{t(locale, "overview.errorCode")}</th>
+                        <th className="px-4 py-3">{t(locale, "overview.errorRoute")}</th>
+                        <th className="px-4 py-3">{t(locale, "overview.errorLatency")}</th>
+                        <th className="px-4 py-3">{t(locale, "overview.errorRequestId")}</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-[#e2e5e0]">
+                      {diagnostics.recentErrors.map((err, idx) => (
+                        <tr key={`${err.requestId}-${idx}`} className="hover:bg-[#f7f7f5]">
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs text-[#5b645f] tabular-nums">
+                            {err.at}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <StatusBadge tone={err.status >= 500 ? "danger" : "warning"} label={String(err.status)} />
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-xs text-[#181b19]">{err.code || "-"}</td>
+                          <td className="px-4 py-2.5 font-mono text-xs text-[#4a534e] em-wrap-anywhere">{err.route}</td>
+                          <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs text-[#5b645f] tabular-nums">
+                            {err.latencyMs} ms
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-xs text-[#4a534e] em-wrap-anywhere">
+                                {err.requestId}
+                              </span>
+                              {err.requestId ? (
+                                <button
+                                  type="button"
+                                  className="min-h-10 rounded-lg border border-[#c7cec9] bg-white px-3 text-xs font-medium text-[#181b19] hover:bg-[#f1f2ef]"
+                                  onClick={() => void handleCopyId(err.requestId)}
+                                >
+                                  {copiedId === err.requestId
+                                    ? t(locale, "overview.copied")
+                                    : t(locale, "overview.copyId")}
+                                </button>
+                              ) : null}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="divide-y divide-[#e2e5e0] md:hidden">
+                  {diagnostics.recentErrors.map((err, idx) => (
+                    <div key={`${err.requestId}-${idx}`} className="space-y-2 px-4 py-3 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <StatusBadge tone={err.status >= 500 ? "danger" : "warning"} label={String(err.status)} />
+                        <span className="font-mono text-[#5b645f] tabular-nums">{err.latencyMs} ms</span>
+                      </div>
+                      <div className="font-mono font-medium text-[#181b19] em-wrap-anywhere">{err.code || "-"} · {err.route}</div>
+                      <div className="font-mono text-[#5b645f] tabular-nums">{err.at}</div>
+                      {err.requestId ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono text-[#4a534e] em-wrap-anywhere">{err.requestId}</span>
+                          <button
+                            type="button"
+                            className="min-h-10 rounded-lg border border-[#c7cec9] bg-white px-3 text-xs font-medium text-[#181b19]"
+                            onClick={() => void handleCopyId(err.requestId)}
+                          >
+                            {copiedId === err.requestId
+                              ? t(locale, "overview.copied")
+                              : t(locale, "overview.copyId")}
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              </>
             )}
           </section>
         </>

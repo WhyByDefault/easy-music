@@ -81,7 +81,7 @@ func TestOverviewAndDiagnosticsResponsesAndSanitization(t *testing.T) {
 	})
 	h.Register(mux, allowAdmin)
 
-	// 1. Overview
+	// 1. 概览响应校验
 	req := httptest.NewRequest(http.MethodGet, "/v1/admin/overview", nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
@@ -102,7 +102,7 @@ func TestOverviewAndDiagnosticsResponsesAndSanitization(t *testing.T) {
 		t.Fatalf("unexpected sampledAt: %q", ov.SampledAt)
 	}
 
-	// 2. Diagnostics must redact sensitive values and hide host paths
+	// 2. 诊断响应必须脱敏敏感凭据并隐藏宿主机路径
 	req2 := httptest.NewRequest(http.MethodGet, "/v1/admin/diagnostics", nil)
 	rec2 := httptest.NewRecorder()
 	mux.ServeHTTP(rec2, req2)
