@@ -117,3 +117,9 @@
 默认原音探测在打开详情时立即启动。详情返回仅更新治理信息，用户随后选择 AAC 时取消旧探测。真实 Linux arm64 服务与 Chrome 159 复验，详情延迟约 700 ms 时立即选择 AAC 128，页面选中档位、播放器请求及响应 `X-Quality` 均为 `aac_128`。去掉延迟后正常试听重试同样通过。[脱敏证据](evidence/p1-v18-v20-browser/quality-fix.json)与[截图](evidence/p1-v18-v20-browser/v20-quality-fixed.png)已保存。新增 CDP 回归入口为 `scripts/p1/browser_quality_regression.mjs`，由已登录真实隔离服务的页面适配器调用。
 
 类型检查、管理端测试与构建通过。根目录 `./scripts/check.sh` 经项目本地工具入口执行通过，53 项 HTTP 中本机媒体工具缺失跳过 27 项。真实容器媒体播放专项单独通过。V23 长测本轮未重跑。
+
+### 容器全量与竞态补验
+
+基线 `3d2d26ac7307517e5efbd81ac40b399e23887680`，另含本轮原音日志断言等待修正。在断网 Linux arm64 容器运行根目录 `./scripts/check.sh` 与 `sh scripts/checks/race.sh`。Go 1.26.12、Python 3.13.5、FFmpeg/ffprobe 7.1.6。常规检查及 Go 竞态检查通过，两轮 HTTP 各 53 项、零跳过、退出码均为 0，测试清单完全一致，本机跳过的 27 项媒体回归已补齐。V23 长测未重跑，远端 CI 和正式长测缺口继续保留。
+
+首次竞态全量有一项原音日志断言错误。响应体已读完时，请求完成日志尚未落盘，按追踪号索引触发 `KeyError`。测试现最多等待 5 秒，要求三个请求日志全部出现，保留中断码、失败码和恢复成功断言。原音竞态专项及修正后的两轮全量均通过。Python 测试仍产生连接未关闭的 `ResourceWarning`，未导致失败。原始日志仅存本地忽略目录，入库证据保留测试名称、数量、耗时、退出码与日志摘要，移除路径、端口和请求追踪号。[脱敏结果与完整用例清单](evidence/p1-v18-v20-browser/container-regression.json)

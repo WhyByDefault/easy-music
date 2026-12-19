@@ -409,8 +409,16 @@ class OriginalAudioTest(unittest.TestCase):
             changed.write(source[:1])
         resumed, retry_body = self.audio(206, track, token=member, headers=request)
         self.assert_media(206, resumed, retry_body, "audio/flac", digest, len(source) - 1, source[1:])
-        logs = os.pread(self.log.fileno(), os.fstat(self.log.fileno()).st_size, 0)
-        events = {entry["requestId"]: entry for line in logs.splitlines() if (entry := json.loads(line)).get("requestId")}
+        # 响应体读取完成与服务端写入请求日志之间仍有调度窗口。
+        expected_ids = {request_id, reply["X-Request-Id"], resumed["X-Request-Id"]}
+        deadline = time.monotonic() + 5
+        while True:
+            logs = os.pread(self.log.fileno(), os.fstat(self.log.fileno()).st_size, 0)
+            events = {entry["requestId"]: entry for line in logs.splitlines() if (entry := json.loads(line)).get("requestId")}
+            if expected_ids <= events.keys() or time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
+        self.assertTrue(expected_ids <= events.keys(), "请求完成日志未在期限内写入")
         self.assertEqual(events[request_id]["status"], 206)
         self.assertEqual(events[request_id].get("code"), "audio_stream_interrupted")
         self.assertEqual(events[reply["X-Request-Id"]]["code"], "audio_unavailable")
