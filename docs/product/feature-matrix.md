@@ -10,13 +10,13 @@
 | --- | --- | --- | --- | --- | --- |
 | M01 | R01 初始管理员 · 保留 | SystemAndBootstrapIntegrationTest | P1 | 空库仅一次初始化成功，并发不会产生第二初始管理员 | 服务端与后台已实现。并发唯一初始化、重启锁定与 Chrome 空库初始化通过。[V04、V17、V21](../development/p1-decision.md#证据索引) |
 | M02 | R01 注册、邀请码 · 移除 | OpenRegistrationIntegrationTest、InviteAndRegistrationIntegrationTest | P1 | 后端无注册和邀请接口，Web 无签发入口，P2 客户端无注册入口 | P1 服务端与 Web 移除通过。接口无注册与邀请，后台无签发入口。P2 核对 Android 注册入口。[V04、V17–V18](../development/p1-decision.md#证据索引) |
-| M03 | R01 用户治理 · 重做 | AdminMemberManagementIntegrationTest、MembersPage.tsx | P1 | 管理员创建、启停、重置密码，普通用户拒绝访问管理功能 | 已实现。创建、启停、重置、普通成员拒绝及旧会话失效已通过 API 回归。历史手机视口与第二设备 API 有交叉证据。手机重置或停用后第二设备整链回读、两台浏览器并发撤销待验。[V05–V06、V18](../development/p1-decision.md#证据索引) |
+| M03 | R01 用户治理 · 重做 | AdminMemberManagementIntegrationTest、MembersPage.tsx | P1 | 管理员创建、启停、重置密码，普通用户拒绝访问管理功能 | 已实现。创建、启停、重置、普通成员拒绝及旧会话失效已通过 API 回归。桌面建号、手机视口重置和启停、独立浏览器会话并发撤销和第二设备回读通过。[V05–V06、V18](../development/p1-decision.md#证据索引) |
 | M04 | R01 登录与多设备 · 保留 | LoginAndTokenLifecycleIntegrationTest、PasswordAndSessionsIntegrationTest | P2 | 登录、续期、退出、改密、撤销另一设备后旧会话不能继续操作 | P1 局部覆盖。服务端登录、续期、退出、改密、撤销及重启后失效通过。Android 会话管理留 P2。[V04–V06](../development/p1-decision.md#证据索引) |
 | M05 | R01 逐人导入权限 · 移除 | ExternalImportIntegrationTest | P3 | 无独立权限开关。两种角色均可使用已配置的外部能力 | 待验 |
 | M06 | R02 目录扫描 · 保留 | CatalogIntegrationTest、catalog-api.md | P1 | 全量与增量结果一致，增量不重复解析未变音频，检查配套歌词，保存错误摘要 | 已实现。多来源全量和增量副本清单一致，未变音频跳过解析，配套歌词更新、错误摘要、取消与续跑通过。[V07–V08](../development/README.md#p1-05--扫描多来源曲库并提取元数据) |
 | M07 | R02 指纹与多路径 · 保留 | CatalogIntegrationTest | P1 | 改名、移动、改标签和新增同内容副本均不改 ID。移除一个副本仍可播 | 已实现。改名、移动、改标签及同指纹多副本保留 ID，仍有可用副本时可播放。替换容器后按新 ETag 安全续传。[V07、V09、V13](../development/p1-decision.md#证据索引) |
 | M08 | R02 缺失与恢复 · 增强 | CatalogIntegrationTest | P1 | 断挂或部分失败不误下架。完整扫描确认最后一份缺失才下架，文件恢复沿用 ID | 已实现。断挂、疑似空挂载、部分失败保留关联，完整扫描确认最后副本缺失后不可播，恢复沿用 ID。真实 NAS 待验。[V09、V13](../development/p1-decision.md#证据索引) |
-| M09 | R02 批量上传 · 保留 | adminFlows.test.tsx | P1 | 多音频逐项反馈，处理失败不出现半成品，保留只读源目录 | 已实现。服务端混合批次逐项结果、失败恢复和原文件保护通过，Chrome 上传复用通过。浏览器混合批次失败项重试待补。[V10、V19、V21](../development/p1-decision.md#证据索引) |
+| M09 | R02 批量上传 · 保留 | adminFlows.test.tsx | P1 | 多音频逐项反馈，处理失败不出现半成品，保留只读源目录 | 已实现。混合批次逐项结果、复用和原文件保护通过。Chrome 同批重试恢复暂时失联项，已成功项回执一致。[V10、V19、V21](../development/p1-decision.md#证据索引) |
 | M10 | R02 手动下架 · 保留 | TrackAvailabilityTest、AudioStreamingIntegrationTest | P2 | 下架后不出现在检索、漫游、推荐，所有档位拒播，重扫及外部导入不自动恢复 | P1 局部覆盖。服务端手工下架后成员检索隐藏，四档拒播，重扫与重复上传保留下架状态。漫游、推荐与外部导入留后续验收。[V09–V10、V13–V14、V21](../development/p1-decision.md#证据索引) |
 | M11 | R02 旧目录预览 · 新增 | LocalAudioStorage.java | P3 | 包含隐藏上传和导入目录，排除暂存，预览不入库，确认后原文件摘要不变 | 待验 |
 | M12 | R02 定时扫描与监听 · 新增 | 旧版手工扫描 | P4 | 可分别禁用，事件遗漏可被定时扫描补齐，失联保护同 M08 | 待验 |
@@ -32,7 +32,7 @@
 | ID | 能力与去向 | 旧版证据 | 阶段 | 可观察的验收条件 | 结果 |
 | --- | --- | --- | --- | --- | --- |
 | M19 | R04 原音直传 · 保留 | AudioStreamingIntegrationTest、StreamResponsePlanTest | P1 | 原音逐字节一致，HEAD 无正文，单段、后缀、多段、越界分别校验 | P1 服务端通过。原音字节、HEAD、单段、后缀、多段、越界与条件续传通过。Android 播放留 P2。[V13、V21](../development/p1-decision.md#证据索引) |
-| M20 | R04 转码与缓存 · 保留 | TranscodeCacheIntegrationTest | P1 | 原音与 AAC 256/128 可用，同档同内容六请求只生成一次，失败可重试，缓存超额按 LRU 回收 | 已实现。档位、同档共享、失败重试、磁盘 LRU 与在读清理保护有证据。转码排队取消后名额回收已修复并复验，浏览器清理联验待补。[V14–V15、V20](../development/p1-decision.md#证据索引) |
+| M20 | R04 转码与缓存 · 保留 | TranscodeCacheIntegrationTest | P1 | 原音与 AAC 256/128 可用，同档同内容六请求只生成一次，失败可重试，缓存超额按 LRU 回收 | 已实现。档位、同档共享、失败重试、磁盘 LRU 与在读清理保护有证据。转码排队取消后的名额回收通过。浏览器清缓存时进行中读取完整，详情加载时快速切档仍可出现页面选中档位与实际播放不一致。[V14–V15、V20](../development/p1-decision.md#证据索引) |
 | M21 | R04 设备音质 · 重做 | SettingsScreen.kt、MemberLibraryIntegrationTest | P2 | Wi-Fi、蜂窝、离线分别选档，设备间不相互覆盖，原音优先 | 待验 |
 | M22 | R04 省流与限额 · 新增 | 旧版三档 | P4 | AAC 64、关闭转码、兼容低码率直传、转码并发限额可验证 | P1 局部覆盖。服务端 AAC 64、关闭转码、兼容直传与并发上限有验证，排队取消后的名额回收已复验。原生端省流策略留 P2/P4。[V14–V15](../development/p1-decision.md#证据索引) |
 | M23 | R04 播放控制 · 保留 | EasyMusicPlayerController.kt、NowPlayingScreen.kt | P2 | 前后台切换、锁屏控制、拖动、上下首、短暂失败后从原位置重试、睡眠定时可用 | 待验 |
@@ -63,8 +63,8 @@
 | M43 | R08 跨端恢复 · 新增 | PlaybackSnapshotTest 仅本机 | P4 | 主动续播进度，可选恢复共享队列，其他设备不会被动停止 | 待验 |
 | M44 | R08 多端扩展 · 新增 | 无 | P6 | iOS、macOS、Windows 各按平台验收。远控、投放和桌面歌词按可用能力验证 | 待验 |
 | M45 | R08 Android 外观 · 重做 | EasyMusicThemeTest、HomeScreen.kt | P2 | 三个导航、悬浮播放条、全屏播放器、深浅主题、四时段风景和封面取色可用 | 待验 |
-| M46 | R09 Web 管理 · 重做 | adminFlows.test.tsx、App.tsx | P3 | 管理员试听、曲库、扫描、外部任务、用户、设备、缓存管理均可用，普通用户不能进入 | P1 局部覆盖。内嵌后台初始化、建号、扫描、上传复用、原音与 AAC 试听有浏览器证据。普通成员管理域拒绝、设备及缓存管理有 API 证据。V18–V20 浏览器剩余路径待补，外部任务留 P3。[V17–V21](../development/p1-decision.md#证据索引) |
-| M47 | R09 管理增强 · 新增 | 无完整系统中心 | P4 | 概览、任务取消重试、配置来源、资源状态、操作日志与脱敏诊断可在手机浏览器操作 | P1 局部覆盖。受限概览、配置来源与锁定、异常来源、扫描任务、资源采样和脱敏诊断有实现及 API 证据。手机浏览器完整走查、完整运维与操作日志留后续验收。[V19–V20](../development/p1-decision.md#证据索引) |
+| M46 | R09 Web 管理 · 重做 | adminFlows.test.tsx、App.tsx | P3 | 管理员试听、曲库、扫描、外部任务、用户、设备、缓存管理均可用，普通用户不能进入 | P1 局部覆盖。内嵌后台初始化、建号、扫描、上传复用、原音与 AAC 试听有浏览器证据。普通成员拒绝、设备治理和缓存清理已联验。详情加载时快速切档待修复，外部任务留 P3。[V17–V21](../development/p1-decision.md#证据索引) |
+| M47 | R09 管理增强 · 新增 | 无完整系统中心 | P4 | 概览、任务取消重试、配置来源、资源状态、操作日志与脱敏诊断可在手机浏览器操作 | P1 局部覆盖。浏览器联验覆盖受限概览、配置来源与锁定、异常来源、扫描取消重试、资源采样及脱敏追踪。实体手机、完整运维与操作日志留后续验收。[V19–V20](../development/p1-decision.md#证据索引) |
 | M48 | R09 维护和升级 · 新增 | 旧版部署文档 | P5 | 三种备份、加密、校验、异机恢复、升级回退均演练，挂载音乐和缓存不进入归档 | 待验 |
 | M49 | R09 分发和国际化 · 重做 | 旧 CI、Android 发布检查 | P5 | 双语产品与指南、单容器、双架构 Linux、签名 APK、版本与校验值、全新环境首播通过 | 待验 |
 | M50 | R01 管理端隐私 · 明确限制 | PlaylistIntegrationTest 验证私密歌单 | P3 | 管理员可查运维信息及汇总，不能从管理接口读个人偏好、收藏、私密歌单、历史、实时播放和搜索 | P1 局部覆盖。成员最小字段集、脱敏诊断和本人事件隔离通过。偏好、收藏、私密歌单、实时播放和搜索的跨域隐私边界留 P2/P3。[V16、V18、V20](../development/p1-decision.md#证据索引) |

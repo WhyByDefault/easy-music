@@ -1,0 +1,166 @@
+{
+  "baseline": "cd0ebcc025f1343d127a471ec4fb54a774e15dab",
+  "environment": {
+    "browser": "Chrome 159.0.8154.108",
+    "server": "Linux arm64 / Go 1.26.12 / FFmpeg 7.1.6",
+    "desktop": [
+      1280,
+      800
+    ],
+    "touchViewport": [
+      375,
+      812
+    ],
+    "sessions": "independent browser contexts and cookies",
+    "fixture": "synthetic"
+  },
+  "observations": [
+    {
+      "scenario": "V18",
+      "viewport": [
+        375,
+        812
+      ],
+      "desktopCreated": true,
+      "memberAdminDiagnostics": 403,
+      "resetOldSession": 401,
+      "resetOldPassword": 401,
+      "newPassword": 200,
+      "cancelStatus": 200,
+      "disabledSession": 401,
+      "disabledLogin": 401,
+      "reenabledOld": 401,
+      "reenabledLogin": 200,
+      "revokedSession": 401
+    },
+    {
+      "scenario": "V19 sources",
+      "registered": 2,
+      "sameScanAfterNavigation": true,
+      "completed": true
+    },
+    {
+      "scenario": "V19 mixed upload",
+      "duplicateAndFailure": true,
+      "retryHTTP": 200,
+      "failedFileStillInvalid": true
+    },
+    {
+      "scenario": "V19 governance",
+      "desktopCancelPreservedPlayback": true,
+      "mobileDelistedAndRestored": true,
+      "viewport": {
+        "width": 375,
+        "scroll": 375,
+        "touch": 1
+      },
+      "permanentDelete": false
+    },
+    {
+      "scenario": "V20 playback and diagnostics",
+      "pinyin": true,
+      "lyrics": true,
+      "quality": "aac_128",
+      "mediaHTTP": 206,
+      "seekSeconds": 5,
+      "unavailable": 503,
+      "traceMatched": true,
+      "retryPlayed": true,
+      "cacheEntriesBefore": 1,
+      "cacheEntriesAfter": 0,
+      "configuredJobs": 1,
+      "effectiveJobs": 1
+    },
+    {
+      "scenario": "V19 scan recovery",
+      "runningTaskResumed": true,
+      "incrementalCanceled": true,
+      "retryCompleted": true,
+      "probeLostVisible": true,
+      "staleEmptyConfirmation": 409,
+      "copiesAfter": 1
+    },
+    {
+      "scenario": "V20 source diagnostics",
+      "failedSourceVisible": true,
+      "sampledAtVisible": true
+    },
+    {
+      "scenario": "V19 upload recovery",
+      "sameBatch": true,
+      "originalSuccessUnchanged": true,
+      "temporaryFailure": "item_unavailable",
+      "retryResult": "duplicate"
+    },
+    {
+      "scenario": "V20 cache active read",
+      "serverRequestStillOpenAtClearStart": true,
+      "browserReadStillActiveAfterClear": true,
+      "bytes": 8758880,
+      "digestMatched": true,
+      "cacheEntriesAfter": 0
+    },
+    {
+      "scenario": "V18 concurrent browsers",
+      "revokedDeviceObserved": [
+        200,
+        401
+      ],
+      "otherDeviceDuringRevoke": 200,
+      "memberPasswordChange": 200,
+      "keptDeviceAfterPasswordChange": 200,
+      "oldPassword": 401,
+      "newPassword": 200
+    },
+    {
+      "scenario": "V19 desktop readback",
+      "impactCopies": 2,
+      "delistedHTTP": 410,
+      "memberSearchHidden": true,
+      "restoreSameTrack": true,
+      "permanentDeleteButton": false
+    },
+    {
+      "scenario": "V18 member projection",
+      "privateFieldsAbsent": true
+    },
+    {
+      "scenario": "V20 native audio seek",
+      "input": "touch drag",
+      "seekSeconds": 13.56,
+      "viewport": [
+        375,
+        812
+      ]
+    },
+    {
+      "scenario": "V20 trace screenshot",
+      "httpStatus": 503,
+      "code": "audio_unavailable",
+      "requestId": "6X5LEDVVXCLTYUXUAVFDRXYOVA"
+    },
+    {
+      "scenario": "V20 early quality",
+      "selected": "aac_128",
+      "responseQuality": "original",
+      "addedDetailLatencyMs": 700,
+      "reselectAfterDetailsWorks": true
+    }
+  ],
+  "redactedServerLog": {
+    "route": "GET /v1/audio/{id}",
+    "status": 503,
+    "code": "audio_unavailable",
+    "requestId": "6X5LEDVVXCLTYUXUAVFDRXYOVA"
+  },
+  "logMarkerMatches": 0,
+  "screenshotsSha256": {
+    "v18-concurrent-revoke.png": "89e6973e5c293c8aaa208a394d0d266a6d057d822f137e61e2ec3efe7a2d55b2",
+    "v19-empty-confirm-stale.png": "15f85def584f75b017d9826451b3b08c432273869803ed0cb577ef45224aacf5",
+    "v19-transient-upload-recovered.png": "45e21dba94a928af6c08674ac1baf107ced46dc2b3602967a457c2f0c2f57a99",
+    "v20-mobile-native-seek.png": "7c6d187cf5456d3d2fd8f5ab5d61e749e0b3b20a9de82b818496ada876df7be7",
+    "v20-matched-trace.png": "94c56ec81ca2eec63093ba0a9150eb329c9d10384d78755d3c436dae8df84647",
+    "v20-desktop-diagnostics.png": "20c71393b9c5042f70e0b408e70746d9ca6fd9ede87613d3abeb97ec8039a2d3",
+    "v20-early-quality-mismatch.png": "b9c38ddce8fe9a9ef86871116e506f3d438d0db986d78bd2811ccb332f7283c8"
+  }
+}
