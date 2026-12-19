@@ -8,7 +8,16 @@
 ./scripts/local.sh ./scripts/check.sh
 ```
 
-若所需版本已在 PATH 中，也可直接运行同一检查。
+本地入口在基础检查通过后，按本地 origin/main 的共同祖先到工作区的变化选择 Android 专项（含已暂存、未暂存、未跟踪文件）。没有 origin/main 时对比 HEAD。改动共享 Wrapper 或分派脚本时两个专项都会运行。任一专项失败则返回非零。无须连接设备，不调用远端 CI。若已同步主干或需要复验，直接指定专项。
+
+```sh
+./scripts/local.sh --android
+./scripts/local.sh --prototype
+```
+
+两条命令分别对正式工程和 M0-H 原型运行 Debug 构建与 Lint。原型额外编译并运行 [QueueCheck](../../prototypes/m0-h/checks/QueueCheck.kt)，覆盖 04:00 边界、非法编号及损坏快照。沿用 JDK 21、Android SDK 35、Gradle 8.11.1 Wrapper 及已有缓存，Gradle 任务使用 --offline。首次使用须先备齐 Wrapper 发行包与依赖。与契约模拟器命令 `--contract --android 序列号` 分开使用。
+
+若所需版本已在 PATH 中，可直接运行下列基础检查（不自动分派 Android 专项）。
 
 ```sh
 ./scripts/check.sh

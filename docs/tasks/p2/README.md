@@ -2,6 +2,14 @@
 
 依据[正式规格](../../specs/p2.md)。以下为独立可演示的纵向切片，编号为阶段内编号，依赖均为直接前置。粒度与阻塞关系已由维护者确认。执行状态见 [P2 里程碑](https://github.com/yongchangsong/easy-music/milestone/3)。
 
+## P2-01 原型交接
+
+- **确认截点**　[PR #47](https://github.com/yongchangsong/easy-music/pull/47) 合并提交 `1d8c851`，维护者确认 [M0-H 手机竖屏基线](../../../android/DESIGN.md)。[验收评论](https://github.com/yongchangsong/easy-music/issues/32#issuecomment-7868789153)记录分支通过、主干复检取消。临时启用授权已结束，日常只做本地检查。
+- **复现**　[源码、归档命令与真机矩阵](../../../prototypes/m0-h/README.md) · [固定清单](../../../prototypes/m0-h/archive.json)。运行 `./scripts/local.sh --prototype`。双后台、队列恢复、离线状态均使用合成数据。正式认证、音频、设备能力及完整 A13 须另验。时间主题和四时段风景沿用设计文档的待核对标记。
+- **接手**　依赖图中下一项为 [#33](https://github.com/yongchangsong/easy-music/issues/33)。先核对本地提交、工作树和任务实际状态，不重复实施。交接不授予启动后续开发的权限。
+
+## 任务与依赖
+
 | 编号 | 任务 | 直接前置 | 可演示成果 | 验收 | GitHub |
 | --- | --- | --- | --- | --- | --- |
 | [P2-01](../../../.scratch/p2/issues/01-prototype.md) | 确认全 App 可点击原型 | 无 | 演示首次连接、后台切换、首页、音乐库、我的、播放器及离线下载。覆盖不可达、空状态和队列恢复，确认导航和关键交互 | [M0-H 原型走查](../../../prototypes/m0-h/README.md)，作为 A13 的设计输入 | [#32](https://github.com/yongchangsong/easy-music/issues/32) |
