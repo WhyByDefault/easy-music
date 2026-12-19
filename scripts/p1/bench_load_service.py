@@ -12,6 +12,7 @@ from test_bootstrap import clean_env
 
 LAB = Path("/lab")
 GROUP = Path("/sys/fs/cgroup")
+PORT = 18766
 
 
 def counters(path):
@@ -86,7 +87,7 @@ class Service(socketserver.UnixStreamServer):
         self.data.mkdir(exist_ok=True)
         self.log_path = LAB / f"server-{round_number}-{phase}.jsonl"
         env = clean_env({
-            "EASYMUSIC_DATA_DIR": str(self.data), "EASYMUSIC_PORT": "18766",
+            "EASYMUSIC_DATA_DIR": str(self.data), "EASYMUSIC_PORT": str(PORT),
             "EASYMUSIC_ALLOWED_SOURCE_ROOTS": str(LAB / "music"),
             "EASYMUSIC_LOG_LEVEL": "debug", "EASYMUSIC_TRANSCODE_ENABLED": "true",
             "EASYMUSIC_TRANSCODE_MAX_JOBS": "2",
@@ -95,7 +96,7 @@ class Service(socketserver.UnixStreamServer):
         with self.log_path.open("xb") as log:
             started = time.monotonic()
             self.process = subprocess.Popen(["/easymusic"], env=env, stdout=subprocess.DEVNULL, stderr=log)
-        conn = http.client.HTTPConnection("127.0.0.1", 18766, timeout=1)
+        conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=1)
         try:
             while time.monotonic() - started < 15 and self.process.poll() is None:
                 try:

@@ -7,4 +7,4 @@ for arg do
         break
     fi
 done
-exec /usr/bin/ffmpeg "$@"
+exec ffmpeg "$@"

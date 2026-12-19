@@ -22,9 +22,8 @@ import threading
 import time
 from urllib.parse import urlencode
 
-from bench_load_service import LAB, quota
+from bench_load_service import LAB, PORT, quota
 
-PORT = 18766
 EVIDENCE = Path("/evidence")
 SEED = 20261219
 BASE = 1001
@@ -57,6 +56,14 @@ def p95(values):
 
 def ms(seconds):
     return round(seconds * 1000, 3)
+
+
+def budget(value, limit):
+    if limit is None:
+        return "not-applicable"
+    if value is None:
+        return "unverified"
+    return "within" if value <= limit else "exceeded"
 
 
 def pause_until(when):
@@ -185,6 +192,8 @@ def wait_scan(job, owner, trace=None):
             ended = time.monotonic()
             if trace is not None:
                 trace.append((started, ended, current["state"], current["parsed"]))
+                report("scan-poll", job=job["id"], started=started, ended=ended,
+                       state=current["state"], parsed=current["parsed"])
             if current["state"] == "completed":
                 check(current["errors"], 0, "扫描错误数")
                 check(current.get("reason", ""), "", "扫描结束原因")
@@ -203,7 +212,8 @@ def login(name, index):
 
 def setup(round_number, songs):
     start = time.monotonic()
-    report("start-empty", ms=round(control("start", round_number, "seed"), 3), targetMs=3000)
+    empty = round(control("start", round_number, "seed"), 3)
+    report("start-empty", ms=empty, targetMs=3000, budget=budget(empty, 3000))
     owner = api("POST", "/v1/bootstrap/admin", body={
         "setupToken": (LAB / f"round-{round_number}" / "bootstrap.token").read_text().strip(),
         "username": "v23owner", "password": PASSWORD, "transport": "bearer",
@@ -232,7 +242,8 @@ def setup(round_number, songs):
     control("stop")
     report("seeded", elapsedMs=ms(time.monotonic() - start), files=BASE + COPIES, unique=BASE,
            duplicates=COPIES, sessions=len(tokens), scans=results)
-    report("start-filled", ms=round(control("start", round_number, "single"), 3), targetMs=3000)
+    filled = round(control("start", round_number, "single"), 3)
+    report("start-filled", ms=filled, targetMs=3000, budget=budget(filled, 3000))
     return owner, tokens, ids, [job["sourceId"] for job in scans]
 
 
@@ -264,8 +275,9 @@ def query_samples(token, ids):
                 except (OSError, http.client.HTTPException, AssertionError) as error:
                     errors.append({"index": index, "type": type(error).__name__, "detail": str(error)})
                     conn.close()
-            report("query", category=label, p95Ms=p95(samples) if samples else None,
-                   targetMs=target, errors=errors, samplesMs=samples)
+            latency = p95(samples) if samples else None
+            report("query", category=label, p95Ms=latency, targetMs=target, errors=errors, samplesMs=samples,
+                   budget=budget(latency if not errors and len(samples) == 100 else None, target))
             return not errors and len(samples) == 100
 
         valid = []
@@ -324,9 +336,9 @@ class Sampler:
                     self.rows.append(row)
                     stream.write(json.dumps(row) + "\n")
                     stream.flush()
-                    next_sample += self.interval
+                    next_sample = max(next_sample + self.interval, time.monotonic())
                     if detailed:
-                        next_detail += 1
+                        next_detail = max(next_detail + 1, next_sample)
                     self.finished.wait(max(0, next_sample - time.monotonic()))
                 row = control("sample", True)
                 self.rows.append(row)
@@ -337,11 +349,15 @@ class Sampler:
     def summary(self, start, end, target=None):
         rows = [r for r in self.rows if start <= r["time"] < end and "cpu" in r]
         check(len(rows) >= int(end - start) - 1, True, "每秒资源采样数量")
+        times = [start, *(row["time"] for row in rows), end]
+        max_gap = max(b - a for a, b in zip(times, times[1:]))
+        check(max_gap <= 1.25, True, f"每秒资源采样连续性，实际最大间隔 {max_gap:.3f} 秒")
         rss = [r["rss"] for r in rows]
         detail = [r for r in self.rows if "cpu" in r]
         peak = [r for r in self.rows if start <= r["time"] <= end]
         first, last = detail[0], detail[-1]
-        return dict(samples=len(rows), medianRSS=statistics.median(rss), p95RSS=p95(rss),
+        return dict(samples=len(rows), maxSampleGapMs=ms(max_gap), medianRSS=statistics.median(rss),
+                    p95RSS=p95(rss), budget=budget(p95(rss), target),
                     peakRSS=max(r["rss"] for r in peak), targetRSS=target,
                     peakFFmpeg=max(r["ffmpegRss"] for r in peak), peakFFprobe=max(r["ffprobeRss"] for r in peak),
                     combinedPeak=max(r["combinedRss"] for r in peak),
@@ -363,7 +379,7 @@ def original_client(index, token, ids, songs, start, deadline, phase):
     with closing(connection()) as conn:
         pause_until(start)
         sequence = 0
-        offset = 0
+        previous_end = start
         while time.monotonic() < deadline:
             started = time.monotonic()
             song_index = (20 if sequence % 2 == 0 else 40) + index
@@ -374,7 +390,7 @@ def original_client(index, token, ids, songs, start, deadline, phase):
             size = min(int(rate * 5), len(raw) - offset)
             end = offset + size - 1
             record = dict(client=index, sequence=sequence, song=song_index, offset=offset,
-                          size=size, started=started, stalls=0, egressBytes=0)
+                          size=size, started=started, stalls=0, gaps=[], egressBytes=0)
             records.append(record)
             try:
                 conn.request("GET", audio_path(ids[song_index]), headers={
@@ -388,18 +404,32 @@ def original_client(index, token, ids, songs, start, deadline, phase):
                 while read < size:
                     scheduled = started + read / rate
                     pause_until(scheduled)
-                    block = resp.read(min(max(1, int(rate / 5)), size - read))
-                    arrived = time.monotonic()
+                    block_size = min(max(1, int(rate / 5)), size - read)
                     if read == 0:
-                        record["firstMs"] = ms(arrived - started)
+                        first = resp.read(1)
+                        first_at = time.monotonic()
+                        record["firstMs"] = ms(first_at - started)
+                        record["firstAt"] = first_at
+                        record["rangeGapMs"] = ms(max(0, first_at - previous_end))
+                        if first_at - previous_end > 0.250:
+                            record["gaps"].append((previous_end, first_at))
+                        block = first + resp.read(block_size - 1) if first else b""
+                    else:
+                        block = resp.read(block_size)
+                    arrived = time.monotonic()
                     if not block or block != raw[offset + read:offset + read + len(block)]:
                         raise AssertionError("跳转字节不匹配或响应截断")
-                    record["stalls"] += int(arrived - scheduled > 0.250)
+                    if arrived - scheduled > 0.250:
+                        record["stalls"] += 1
+                        if read:
+                            record["gaps"].append((scheduled, arrived))
                     read += len(block)
                     record["egressBytes"] = read
                 check(resp.read(), b"", "原音范围结束")
                 record["done"] = time.monotonic()
-                pause_until(started + size / rate)
+                previous_end = max(started + size / rate, record["done"])
+                record["playUntil"] = previous_end
+                pause_until(previous_end)
             except (OSError, http.client.HTTPException, AssertionError) as error:
                 record["error"] = {"type": type(error).__name__, "detail": str(error)}
                 conn.close()
@@ -417,16 +447,22 @@ def original_summary(rows, start, end, clients):
     firsts = [r["firstMs"] for r in good]
     counts = [sum(r["client"] == i for r in good) for i in range(clients)]
     by_client = [[r for r in good if r["client"] == i] for i in range(clients)]
-    stable_start = max(r[0]["started"] for r in by_client if r)
-    stable_end = min(r[-1]["started"] + r[-1]["size"] /
-                     (Song.fixture(r[-1]["song"]).path.stat().st_size / Song.fixture(r[-1]["song"]).duration)
-                     for r in by_client if r)
-    result = dict(clients=clients, seconds=end-start, stableSeconds=stable_end-stable_start,
+    check(all(counts), True, "每个客户端至少完成一个原音范围")
+    stable_start = max(r[0]["firstAt"] for r in by_client)
+    stable_end = min(r[-1]["playUntil"] for r in by_client)
+    windows = sorted((a, b) for row in good for a, b in row["gaps"] if a < stable_end and b > stable_start)
+    longest = 0
+    cursor = stable_start
+    for gap_start, gap_end in windows:
+        longest = max(longest, gap_start - cursor)
+        cursor = max(cursor, gap_end)
+    longest = max(longest, stable_end - cursor)
+    result = dict(clients=clients, seconds=end-start, stableSeconds=longest,
+                  stableTargetSeconds=DURATION, stableBudget="within" if longest >= DURATION else "exceeded",
                   egressBytes=sum(r["egressBytes"] for r in good),
                   firstP95Ms=p95(firsts), firstPeakMs=max(firsts),
-                  stalls=sum(r["stalls"] for r in good), errors=len(errors), chunksPerClient=counts)
-    check(len(errors), 0, "原音 HTTP、超时或字节校验失败数")
-    check(all(counts) and stable_end - stable_start >= DURATION, True, "所有客户端持续播放至少 300 秒")
+                  stalls=sum(r["stalls"] for r in good), errors=len(errors), chunksPerClient=counts,
+                  rangeGapPeakMs=max(r["rangeGapMs"] for r in good), interruptions=len(windows))
     return result
 
 
@@ -507,7 +543,10 @@ def foreground(round_number, name, clients, tokens, ids, songs, extra=None):
             rows = [row for task in playing for row in task.result()]
             detail = optional.result() if optional else None
         resource_summary = monitor.summary(start, end, 150_000_000 if clients == 1 else None)
-    report(name, playback=original_summary(rows, start, end, clients), resources=resource_summary)
+    playback = original_summary(rows, start, end, clients)
+    report(name, playback=playback, resources=resource_summary)
+    check(playback["errors"], 0, "原音 HTTP、超时或字节校验失败数")
+    check(playback["stableSeconds"] >= DURATION, True, "所有客户端连续播放达到规定时长")
     check(resource_summary["memoryEventsDelta"]["oom_kill"], 0, "容器 OOM 强杀数")
     return rows, detail, monitor.rows
 
@@ -560,8 +599,11 @@ def combined_work(owner, tokens, ids, sources, changes, start):
         with closing(connection()) as conn:
             while not stop.is_set():
                 payload = event_batch(member, len(confirmed), ids)
+                started = time.monotonic()
                 elapsed = write_batch(conn, tokens[member], payload)
-                confirmed.append(dict(done=time.monotonic(), ms=elapsed, events=payload))
+                record = dict(started=started, done=time.monotonic(), ms=elapsed, events=payload)
+                confirmed.append(record)
+                report("event-receipt", member=member, **record)
                 stop.wait(0.1)
         return confirmed
 
@@ -569,8 +611,10 @@ def combined_work(owner, tokens, ids, sources, changes, start):
         with closing(connection()) as conn:
             started = time.monotonic()
             payload = track_media(conn, tokens[i], ids[21 + i])
-            return dict(song=21 + i, start=started, done=time.monotonic(),
-                        sha256=hashlib.sha256(payload).hexdigest()), payload
+            record = dict(song=21 + i, start=started, done=time.monotonic(),
+                          sha256=hashlib.sha256(payload).hexdigest())
+            report("cold-transcode-receipt", **record)
+            return record, payload
 
     before = len(encoder_pids())
     with ThreadPoolExecutor(12) as pool:
@@ -596,6 +640,7 @@ def combined_work(owner, tokens, ids, sources, changes, start):
 def overlap(audio, traces, confirmed, transcodes, samples):
     intervals = []
     encoders = {}
+    scan_windows = []
     for sample in samples:
         for pid in sample["encoders"]:
             encoders.setdefault(pid, []).append(sample["time"])
@@ -603,20 +648,22 @@ def overlap(audio, traces, confirmed, transcodes, samples):
         running = [row for row in trace if row[2] == "running"]
         if len(running) >= 2:
             # 扫描状态为单向推进。只用首个回执之后到最后一次探测之前的保守区间。
-            first, last = running[0][1], running[-1][0]
-            for pid, times in encoders.items():
-                start, end = max(first, times[0]), min(last, times[-1])
-                if start < end:
-                    written = [sum(start <= row["done"] <= end for row in member) for member in confirmed]
-                    finished = sum(start <= row["done"] <= end for row in audio)
-                    intervals.append(dict(start=start, end=end, pid=pid, eventBatches=written, audioRanges=finished))
-    in_scan = [row for row in transcodes if any(
-        running[0][1] <= row["done"] <= running[-1][0]
-        for trace in traces if (running := [poll for poll in trace if poll[2] == "running"])
-    )]
+            scan_windows.append((running[0][1], running[-1][0]))
+    for first, last in scan_windows:
+        for pid, times in encoders.items():
+            start, end = max(first, times[0]), min(last, times[-1])
+            if start >= end:
+                continue
+            alice, bob = [[row for row in member if start <= row["done"] <= end] for member in confirmed]
+            concurrent = sum(max(a["started"], b["started"], start) < min(a["done"], b["done"], end)
+                             for a in alice for b in bob)
+            finished = sum(start <= row["done"] <= end for row in audio)
+            intervals.append(dict(start=start, end=end, pid=pid, eventBatches=[len(alice), len(bob)],
+                                  concurrentWritePairs=concurrent, audioRanges=finished))
+    in_scan = [row for row in transcodes if any(a <= row["done"] <= b for a, b in scan_windows)]
     report("overlap", intervals=intervals, transcodesCompletedDuringScan=len(in_scan))
-    check(any(sum(item["eventBatches"]) > 0 and item["audioRanges"] > 0 for item in intervals), True,
-          "运行中扫描和真实编码期间有事件确认与原音范围完成")
+    check(any(item["concurrentWritePairs"] > 0 and item["audioRanges"] > 0 for item in intervals), True,
+          "运行中扫描和真实编码期间有双成员并发事件确认与原音范围完成")
     check(bool(in_scan), True, "扫描进行时有冷转码完成")
 
 
@@ -629,10 +676,12 @@ def recover(round_number, owner, tokens, ids, scans, confirmed, changes):
     control("start", round_number, "fault")
     expected = [{event["eventId"]: event for row in member for event in row["events"]} for member in confirmed]
     pending = [event_batch(i, 9001, ids) for i in range(2)]
+    sent = []
     with closing(connection()) as alice, closing(connection()) as bob:
         for i, conn in enumerate((alice, bob)):
             anchor = event_batch(i, 9000, ids)
             write_batch(conn, tokens[i], anchor)
+            report("recovery-anchor-receipt", member=i, events=anchor, done=time.monotonic())
             expected[i].update((x["eventId"], x) for x in anchor)
         wal = control("sample")["walBytes"]
         if not wal:
@@ -641,19 +690,27 @@ def recover(round_number, owner, tokens, ids, scans, confirmed, changes):
             conn.request("POST", HISTORY, json.dumps({"events": pending[i]}), {
                 "Authorization": "Bearer " + tokens[i], "Content-Type": "application/json",
             })
+            sent.append(time.monotonic())
         crashed = time.monotonic()
         control("stop", True)
+        report("recovery-sigkill", requested=crashed, exited=time.monotonic(), walBytes=wal)
+        for i, when in enumerate(sent):
+            report("recovery-pending-sent", member=i, events=pending[i], sent=when)
     ready = control("start", round_number, "recover")
     replay_counts = []
     for i in range(2):
         data = history(tokens[i])
         found = {x["eventId"]: x for x in pending[i] if x["eventId"] in data}
+        with (EVIDENCE / f"round-{round_number}-recovery-member-{i}.json").open("x") as stream:
+            json.dump(dict(firstReadback=data, confirmed=expected[i], pending=pending[i]), stream)
         check(len(found) in (0, len(pending[i])), True, "未读回执批次保持原子性")
         check(data, expected[i] | found, "逐项回读已确认及在途清单")
         with closing(connection()) as conn:
             write_batch(conn, tokens[i], pending[i], len(found))
             write_batch(conn, tokens[i], pending[i], len(pending[i]))
             write_batch(conn, tokens[i], next(iter(confirmed[i]))["events"], 4)
+        report("recovery-replays", member=i, firstAccepted=len(pending[i]) - len(found),
+               firstDeduplicated=len(found), secondDeduplicated=len(pending[i]), priorDeduplicated=4)
         expected[i].update((x["eventId"], x) for x in pending[i])
         check(history(tokens[i]), expected[i], "重放后每个成员的完整清单")
         replay_counts.append(len(found))
@@ -737,7 +794,7 @@ def main():
                 (MUSIC / str(song.index % 2) / song.path.name).unlink(missing_ok=True)
             for log in LAB.glob(f"server-{round_number}-*.jsonl"):
                 shutil.copyfile(log, EVIDENCE / log.name)
-    report("complete", passedRounds=passed, expectedRounds=3)
+    report("complete", measuredRounds=passed, expectedRounds=3)
     return passed != 3
 
 
