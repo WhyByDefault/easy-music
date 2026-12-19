@@ -4,7 +4,7 @@
 
 | 编号 | 任务 | 直接前置 | 可演示成果 | 验收 | GitHub |
 | --- | --- | --- | --- | --- | --- |
-| [P2-01](../../../.scratch/p2/issues/01-prototype.md) | 确认全 App 可点击原型 | 无 | 演示首次连接、后台切换、首页、音乐库、我的、播放器及离线下载。覆盖不可达、空状态和队列恢复，确认导航和关键交互 | 原型走查，作为 A13 的设计输入 | [#32](https://github.com/yongchangsong/easy-music/issues/32) |
+| [P2-01](../../../.scratch/p2/issues/01-prototype.md) | 确认全 App 可点击原型 | 无 | 演示首次连接、后台切换、首页、音乐库、我的、播放器及离线下载。覆盖不可达、空状态和队列恢复，确认导航和关键交互 | [M0-H 原型走查](../../../prototypes/m0-h/README.md)，作为 A13 的设计输入 | [#32](https://github.com/yongchangsong/easy-music/issues/32) |
 | [P2-02](../../../.scratch/p2/issues/02-first-connect.md) | 首次添加兼容后台 | 01 | 从全新安装输入地址并匿名检测。真实服务和独立契约后台均可验证，错误后保留输入 | A01 | [#33](https://github.com/yongchangsong/easy-music/issues/33) |
 | [P2-03](../../../.scratch/p2/issues/03-accounts.md) | 登录并切换多个后台 | 02 | 每个后台保存一个个人账号。两套曲库同曲目 ID，切换后迟到响应和历史均不串用 | A02、A03 | [#34](https://github.com/yongchangsong/easy-music/issues/34) |
 | [P2-04](../../../.scratch/p2/issues/04-account-management.md) | 管理后台与会话 | 03 | 改址核验、退出换号、撤销、移除账号数据和删除后台。验证授权边界及脱敏 | A02、A03、A11 | [#35](https://github.com/yongchangsong/easy-music/issues/35) |

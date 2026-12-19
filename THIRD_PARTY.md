@@ -50,3 +50,8 @@ The planning snapshot contains no repackaged application code, music, fonts, art
 [P0 隔离检出](docs/development/p1-first-play.md#p0-隔离复验)中的 Dockerfile 以 Debian trixie-slim 为基础，按多架构摘要固定基础层和 [mwader/static-ffmpeg](https://github.com/wader/static-ffmpeg) 7.1.1。仅原样复制 FFmpeg 和 ffprobe 两个命令到 /usr/bin，独立进程调用。工具声明 Copyright (c) the FFmpeg developers，启用 --enable-gpl 和 --enable-version3。基础系统声明见镜像 /usr/share/doc，构建目录 packages.txt、ffmpeg.txt、ffprobe.txt 分别记录系统包和工具构建选项。Go 依赖由 server/go.mod 和 go.sum 固定。仅本地验证，未分发镜像。分发前仍须逐项复核静态链接库、许可文本及对应源码提供义务。
 
 Local validation only. The Debian image includes unmodified FFmpeg and ffprobe 7.1.1 executables from mwader/static-ffmpeg. Review all bundled libraries, notices and corresponding source obligations before distribution.
+
+## Android 原型 M0-H（P2-01）
+
+- [Google Material Design Icons](https://github.com/google/material-design-icons) 和 [Material Symbols](https://fonts.google.com/icons)，Google，Apache-2.0，保留[原始许可](prototypes/m0-h/ICON-LICENSE)。样板 0.1.1 取自 Google 发布的 SVG 快照，未记录统一的上游提交，以[源文件 SHA-256 清单](prototypes/m0-h/icons.sha256)标识逐件版本。将 SVG 路径和坐标转换为 Android VectorDrawable，在界面中着色。清单中的每个文件对应 prototypes/m0-h/app/src/main/res/drawable/ 下同名 XML，用于导航和播放控件。
+- 同目录 thin_*、lyric_style 为自绘图标。art、records 为生成的合成封面。截图与录屏均来自本项目样板。样板独立构建，正式客户端发布前另行核对实际使用的材料。
