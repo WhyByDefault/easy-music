@@ -24,6 +24,7 @@ import app.easymusic.android.server.ServerProber
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -159,9 +160,29 @@ class SessionCoordinator(
 
     private val refreshLock = Any()
     private val inFlightRefreshes = ConcurrentHashMap<PartitionKey, CompletableFuture<RefreshOutcome>>()
+    private val stopListeners = CopyOnWriteArrayList<(PartitionKey, SessionStopReason) -> Unit>()
 
     init {
         loadProfilesFromDisk()
+    }
+
+    fun addSessionStopListener(listener: (PartitionKey, SessionStopReason) -> Unit) {
+        stopListeners.addIfAbsent(listener)
+    }
+
+    fun removeSessionStopListener(listener: (PartitionKey, SessionStopReason) -> Unit) {
+        stopListeners.remove(listener)
+    }
+
+    private fun notifySessionStopped(partition: PartitionKey, reason: SessionStopReason) {
+        onSessionStopped?.invoke(partition, reason)
+        for (listener in stopListeners) {
+            try {
+                listener.invoke(partition, reason)
+            } catch (_: Exception) {
+                logger.warn(event = "session.stop_listener_error", partitionTag = partition.shortTag)
+            }
+        }
     }
 
     fun currentEpoch(): Long = epochCounter.get()
@@ -253,7 +274,7 @@ class SessionCoordinator(
                 }
                 if (previousActive != null) {
                     onBeforeSwitch?.invoke(previousActive)
-                    onSessionStopped?.invoke(previousActive, SessionStopReason.SWITCH)
+                    notifySessionStopped(previousActive, SessionStopReason.SWITCH)
                 }
                 val snapshot = synchronized(stateLock) { buildSnapshotLocked() }
                 LoginOutcome.Success(snapshot)
@@ -384,7 +405,7 @@ class SessionCoordinator(
         }
         val keyToStop = stoppedKey
         if (keyToStop != null) {
-            onSessionStopped?.invoke(keyToStop, SessionStopReason.ADDRESS_CHANGED)
+            notifySessionStopped(keyToStop, SessionStopReason.ADDRESS_CHANGED)
         }
         return outcome
     }
@@ -410,7 +431,7 @@ class SessionCoordinator(
             current to creds
         }
         val (profile, creds) = captured
-        onSessionStopped?.invoke(profile.partitionKey, SessionStopReason.LOGOUT)
+        notifySessionStopped(profile.partitionKey, SessionStopReason.LOGOUT)
 
         var remoteRevoked = false
         var note: String? = null
@@ -467,7 +488,7 @@ class SessionCoordinator(
         }
         if (previousPartition != null) {
             onBeforeSwitch?.invoke(previousPartition)
-            onSessionStopped?.invoke(previousPartition, SessionStopReason.SWITCH)
+            notifySessionStopped(previousPartition, SessionStopReason.SWITCH)
         }
         return synchronized(stateLock) { buildSnapshotLocked() }
     }
@@ -544,7 +565,7 @@ class SessionCoordinator(
                         }
                     }
                     if (locked) {
-                        onSessionStopped?.invoke(partition, SessionStopReason.REVOKED)
+                        notifySessionStopped(partition, SessionStopReason.REVOKED)
                     }
                     ScopedCallResult.Success(
                         RevokeSessionOutcome(
@@ -686,7 +707,7 @@ class SessionCoordinator(
             logger.info(event = "partition.account_data_removed", partitionTag = partition.shortTag)
         }
         if (wasActive) {
-            onSessionStopped?.invoke(partition, SessionStopReason.ACCOUNT_REMOVED)
+            notifySessionStopped(partition, SessionStopReason.ACCOUNT_REMOVED)
         }
         capturedForLogout?.let { (prof, creds) ->
             try {
@@ -736,7 +757,7 @@ class SessionCoordinator(
             remoteLogoutAttempted = false,
             snapshot = currentSnapshot(),
         )
-        onSessionStopped?.invoke(removedProfile.partitionKey, SessionStopReason.SERVER_DELETED)
+        notifySessionStopped(removedProfile.partitionKey, SessionStopReason.SERVER_DELETED)
 
         var remoteLogoutAttempted = false
         if (removedCreds != null && removedProfile.health == SessionHealth.ACTIVE) {
@@ -808,6 +829,27 @@ class SessionCoordinator(
             }
         }
         return result
+    }
+
+    /**
+     * 仅在 epoch 与活跃分区均未变化时，将检索词原子写入当前账号的本机搜索历史。
+     */
+    fun recordActiveSearchHistory(
+        epoch: Long,
+        profile: SavedServerProfile,
+        query: String,
+    ): ActiveSessionSnapshot? = synchronized(stateLock) {
+        if (!isCurrentLocked(epoch, profile.partitionKey)) {
+            return null
+        }
+        val active = activeInstanceId?.let { profiles[it] } ?: return null
+        if (!active.health.allowsOfflineDataAccess) {
+            return null
+        }
+        if (query.isNotBlank()) {
+            partitionStorage.appendSearchHistory(profile.partitionKey, query)
+        }
+        buildSnapshotLocked()
     }
 
     fun clearActiveSearchHistory(): ActiveSessionSnapshot = synchronized(stateLock) {
@@ -1106,7 +1148,7 @@ class SessionCoordinator(
             terminal
         }
         if (shouldNotifyStopped) {
-            onSessionStopped?.invoke(partition, SessionStopReason.REVOKED)
+            notifySessionStopped(partition, SessionStopReason.REVOKED)
         }
     }
 
