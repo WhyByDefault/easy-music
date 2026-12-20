@@ -73,3 +73,54 @@ fun seekPositionForLyric(atMs: Long, offsetMs: Long): Long {
 private val RAW_HEADER = Regex("""^\[[A-Za-z]+:[^\[\]]*]$""")
 private val RAW_LINE_MARKS = Regex("""^(?:\[\d{1,4}:[^\[\]]*]\s*)+""")
 private val RAW_WORD_MARK = Regex("""<\d{1,4}:[^<>]*>""")
+private val CREDIT_PREFIX = Regex(
+    """^(词|曲|作词|作曲|编曲|制作人|混音|母带|吉他|钢琴|弦乐|和声|录音|监制|演唱|Lyrics|Composer|Arranger|Producer)\s*[：:]""",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * 方向 A（ADR 0010）：将开头制作信息（词/曲/编曲/制作人或「歌名 - 歌手」）从主高亮流分离。
+ */
+data class SplitLyricsResult(
+    val credits: List<String>,
+    val body: List<LyricMoment>,
+)
+
+fun splitCreditMoments(
+    title: String,
+    artist: String,
+    moments: List<LyricMoment>,
+): SplitLyricsResult {
+    val credits = mutableListOf<String>()
+    val normalizedTitle = title.trim().lowercase()
+    val normalizedArtist = artist.trim().lowercase()
+    var cursor = 0
+    while (cursor < moments.size && cursor < 6) {
+        val text = moments[cursor].lines.firstOrNull()?.text?.trim().orEmpty()
+        val lower = text.lowercase()
+        val isTitleHeader = lower.contains(" - ") &&
+            ((normalizedTitle.isNotEmpty() && lower.startsWith(normalizedTitle)) ||
+                (normalizedArtist.isNotEmpty() && lower.contains(normalizedArtist)))
+        if (text.isNotEmpty() && (CREDIT_PREFIX.containsMatchIn(text) || isTitleHeader)) {
+            credits += text
+            cursor++
+        } else {
+            break
+        }
+    }
+    return if (cursor > 0 && cursor < moments.size) {
+        SplitLyricsResult(credits = credits, body = moments.drop(cursor))
+    } else {
+        SplitLyricsResult(credits = emptyList(), body = moments)
+    }
+}
+
+fun isInLyricIntro(
+    moments: List<LyricMoment>,
+    positionMs: Long,
+    offsetMs: Long,
+): Boolean {
+    val firstAt = moments.firstOrNull()?.atMs ?: return false
+    val current = lyricPosition(positionMs, offsetMs)
+    return firstAt >= 4_000L && current < firstAt
+}

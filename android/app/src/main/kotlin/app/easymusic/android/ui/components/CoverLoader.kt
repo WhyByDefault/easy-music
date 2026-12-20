@@ -129,6 +129,94 @@ fun rememberTrackCover(
 }
 
 /**
+ * 方向 A「澄净声场」封面氛围分析结果（ADR 0010）：
+ * 含亮度钳制主底色、平均相对亮度与自适应遮罩强度，解决亮色封面发灰与撞顶栏问题。
+ */
+data class CoverAtmosphere(
+    val baseTone: Color,
+    val avgLuminance: Float,
+    val topScrimAlpha: Float,
+    val midScrimAlpha: Float,
+    val bottomScrimAlpha: Float,
+    val lyricOverlayAlpha: Float,
+)
+
+private val AtmosphereFallbackBase = Color(0xFF141A18)
+
+fun analyzeCoverAtmosphere(image: ImageBitmap?): CoverAtmosphere {
+    if (image == null) {
+        return CoverAtmosphere(
+            baseTone = AtmosphereFallbackBase,
+            avgLuminance = 0.08f,
+            topScrimAlpha = 0.34f,
+            midScrimAlpha = 0.24f,
+            bottomScrimAlpha = 0.72f,
+            lyricOverlayAlpha = 0.56f,
+        )
+    }
+    return runCatching {
+        val bitmap = image.asAndroidBitmap()
+        if (bitmap.width <= 0 || bitmap.height <= 0) {
+            return@runCatching CoverAtmosphere(AtmosphereFallbackBase, 0.08f, 0.34f, 0.24f, 0.72f, 0.56f)
+        }
+        val bins = FloatArray(24)
+        val rgb = Array(24) { FloatArray(3) }
+        val hsv = FloatArray(3)
+        var lumSum = 0f
+        var lumCount = 0
+        for (y in 0 until 32) {
+            val py = (bitmap.height * y / 32).coerceIn(0, bitmap.height - 1)
+            for (x in 0 until 32) {
+                val px = (bitmap.width * x / 32).coerceIn(0, bitmap.width - 1)
+                val c = Color(bitmap.getPixel(px, py))
+                lumSum += c.luminance()
+                lumCount++
+                val hi = maxOf(c.red, c.green, c.blue)
+                val lo = minOf(c.red, c.green, c.blue)
+                if (hi < 0.14f || hi - lo < 0.055f) continue
+                android.graphics.Color.colorToHSV(c.toArgb(), hsv)
+                val i = ((hsv[0] / 15f).toInt() % 24).coerceIn(0, 23)
+                val w = (hi - lo) * (0.5f + y / 32f)
+                bins[i] += w
+                rgb[i][0] += c.red * w
+                rgb[i][1] += c.green * w
+                rgb[i][2] += c.blue * w
+            }
+        }
+        val avgLum = (lumSum / lumCount.coerceAtLeast(1)).coerceIn(0f, 1f)
+        val best = bins.indices.maxByOrNull { bins[it] } ?: 0
+        var baseTone = if (bins[best] >= 1f) {
+            val values = rgb[best]
+            val maxVal = maxOf(values[0], values[1], values[2]).coerceAtLeast(1e-4f)
+            val factor = 0.42f / maxVal
+            Color(
+                red = (0.045f + values[0] * factor).coerceIn(0f, 1f),
+                green = (0.045f + values[1] * factor).coerceIn(0f, 1f),
+                blue = (0.045f + values[2] * factor).coerceIn(0f, 1f),
+            )
+        } else {
+            AtmosphereFallbackBase
+        }
+        // 严格亮度钳制 <= 0.055，确保白色前景文本与未唱歌词稳定达 WCAG AA
+        var guard = 0
+        while (baseTone.luminance() > 0.055f && guard < 40) {
+            baseTone = lerp(baseTone, Color.Black, 0.08f)
+            guard++
+        }
+        baseTone = lerp(baseTone, Color(0xFF141819), 0.25f)
+        val brightnessBoost = ((avgLum - 0.18f) / 0.55f).coerceIn(0f, 1f)
+        CoverAtmosphere(
+            baseTone = baseTone,
+            avgLuminance = avgLum,
+            topScrimAlpha = 0.34f + brightnessBoost * 0.24f,
+            midScrimAlpha = 0.20f + brightnessBoost * 0.30f,
+            bottomScrimAlpha = 0.68f + brightnessBoost * 0.16f,
+            lyricOverlayAlpha = 0.36f + brightnessBoost * 0.24f,
+        )
+    }.getOrDefault(CoverAtmosphere(AtmosphereFallbackBase, 0.08f, 0.38f, 0.30f, 0.74f, 0.60f))
+}
+
+/**
  * 从真实封面提取低亮度主色调，对齐 M0-H 原型播放器取色策略并保证白色前景可读。
  */
 fun extractCoverTone(image: ImageBitmap): Color? = runCatching {

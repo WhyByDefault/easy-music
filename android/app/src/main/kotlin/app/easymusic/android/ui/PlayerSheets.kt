@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.stringResource
 import app.easymusic.android.R
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,17 +38,23 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import app.easymusic.android.ui.components.analyzeCoverAtmosphere
 import app.easymusic.android.ui.components.createBlurredBackdropBitmap
-import app.easymusic.android.ui.components.extractCoverTone
 import app.easymusic.android.ui.components.rememberTrackCover
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -58,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import app.easymusic.android.lyrics.LYRIC_OFFSET_STEP_MS
 import app.easymusic.android.lyrics.LyricDocument
 import app.easymusic.android.lyrics.MAX_LYRIC_OFFSET_MS
+import app.easymusic.android.lyrics.splitCreditMoments
 import app.easymusic.android.playback.AudioEffectPreset
 import app.easymusic.android.playback.AudioEffectState
 import app.easymusic.android.playback.AudioQuality
@@ -101,27 +109,46 @@ internal fun PlayerModalSheets(
     onDismiss: () -> Unit,
 ) {
     val track = playback.track ?: return
-    val useDarkLyricSheet = sheet in setOf(
+    val useLyricSheetTheme = sheet in setOf(
         PlayerBottomSheet.LYRIC_TOOLS,
         PlayerBottomSheet.LYRIC_FONT,
         PlayerBottomSheet.LYRIC_OFFSET,
         PlayerBottomSheet.LYRIC_STYLE,
     )
-    val sheetScheme = if (useDarkLyricSheet) {
-        DarkColorScheme.copy(
-            primary = Color(0xFF38D78D),
-            surface = Color(0xFF1A1B1E),
-            surfaceContainerHigh = Color(0xFF1A1B1E),
+    val useLightLyricSheet = useLyricSheetTheme && lyricStyle.isLight
+    val sheetScheme = when {
+        useLightLyricSheet -> LightColorScheme.copy(
+            surface = Color(0xFFFDFBF6),
+            surfaceContainerHigh = Color(0xFFFDFBF6),
         )
-    } else {
-        MaterialTheme.colorScheme
+        useLyricSheetTheme -> DarkColorScheme.copy(
+            primary = Color(0xFF65E7AB),
+            secondaryContainer = Color(0xFF1F4435),
+            onSecondaryContainer = Color(0xFF65E7AB),
+            surface = Color(0xFF1A1D1E),
+            surfaceContainerHigh = Color(0xFF1A1D1E),
+        )
+        else -> MaterialTheme.colorScheme
     }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     MaterialTheme(colorScheme = sheetScheme) {
         ModalBottomSheet(
             onDismissRequest = onDismiss,
+            sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surface,
+            scrimColor = Color.Black.copy(alpha = if (useLightLyricSheet) 0.44f else 0.56f),
         ) {
+            // 修复 ModalBottomSheet 独立 Dialog 窗口在浅色系统下把状态栏图标强制染黑的问题（ADR 0010）
+            val sheetView = LocalView.current
+            SideEffect {
+                (sheetView.parent as? DialogWindowProvider)?.window?.let { dialogWindow ->
+                    WindowCompat.getInsetsController(dialogWindow, sheetView).apply {
+                        isAppearanceLightStatusBars = false
+                        isAppearanceLightNavigationBars = useLightLyricSheet
+                    }
+                }
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -161,42 +188,66 @@ internal fun PlayerModalSheets(
                 when (sheet) {
                     PlayerBottomSheet.LYRIC_TOOLS -> {
                         val sizeName = fontSizeNames[fontStep.coerceIn(0, 3)]
-                        ListItem(
-                            headlineContent = { Text(stringResource(R.string.a11y_lyric_font)) },
-                            trailingContent = { Text("$sizeName · ${if (lyricCentered) stringResource(R.string.a11y_align_center) else stringResource(R.string.a11y_align_left)}  ›") },
-                            colors = itemColors,
-                            modifier = Modifier.clickable { onSwitchSheet(PlayerBottomSheet.LYRIC_FONT) },
-                        )
-                        ListItem(
-                            headlineContent = { Text(stringResource(R.string.a11y_word_timing), modifier = Modifier.clearAndSetSemantics {}) },
-                            trailingContent = {
-                                val label = stringResource(R.string.a11y_word_timing)
-                                Switch(
-                                    checked = showWordTiming,
-                                    onCheckedChange = onShowWordTimingChange,
-                                    modifier = Modifier.semantics { contentDescription = label },
-                                )
-                            },
-                            colors = itemColors,
-                        )
-                        ListItem(
-                            headlineContent = { Text(stringResource(R.string.a11y_bilingual), modifier = Modifier.clearAndSetSemantics {}) },
-                            trailingContent = {
-                                val label = stringResource(R.string.a11y_bilingual)
-                                Switch(
-                                    checked = showBilingual,
-                                    onCheckedChange = onShowBilingualChange,
-                                    modifier = Modifier.semantics { contentDescription = label },
-                                )
-                            },
-                            colors = itemColors,
-                        )
-                        ListItem(
-                            headlineContent = { Text(stringResource(R.string.a11y_lyric_offset)) },
-                            trailingContent = { Text("${formatLyricOffsetShort(offsetMs)}  ›") },
-                            colors = itemColors,
-                            modifier = Modifier.clickable { onSwitchSheet(PlayerBottomSheet.LYRIC_OFFSET) },
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clickable(role = Role.Button) { onSwitchSheet(PlayerBottomSheet.LYRIC_FONT) },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(stringResource(R.string.a11y_lyric_font), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                "$sizeName · ${if (lyricCentered) stringResource(R.string.a11y_align_center) else stringResource(R.string.a11y_align_left)}  ›",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .toggleable(
+                                    value = showWordTiming,
+                                    role = Role.Switch,
+                                    onValueChange = onShowWordTimingChange,
+                                ),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(stringResource(R.string.a11y_word_timing), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
+                            Switch(checked = showWordTiming, onCheckedChange = null)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .toggleable(
+                                    value = showBilingual,
+                                    role = Role.Switch,
+                                    onValueChange = onShowBilingualChange,
+                                ),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(stringResource(R.string.a11y_bilingual), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
+                            Switch(checked = showBilingual, onCheckedChange = null)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clickable(role = Role.Button) { onSwitchSheet(PlayerBottomSheet.LYRIC_OFFSET) },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(stringResource(R.string.a11y_lyric_offset), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                "${formatLyricOffsetShort(offsetMs)}  ›",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Spacer(Modifier.height(14.dp))
                     }
 
@@ -250,7 +301,9 @@ internal fun PlayerModalSheets(
                     }
 
                     PlayerBottomSheet.LYRIC_STYLE -> {
-                        val previewLines = remember(lyricsState) { extractStylePreviewLines(lyricsState) }
+                        val previewLines = remember(lyricsState, track.title, track.artist) {
+                            extractStylePreviewLines(lyricsState, track.title, track.artist)
+                        }
                         val coverPreview = rememberTrackCover(track.trackId, track.coverId, maxSidePx = 256)
                         LyricStyleCardsRow(
                             title = track.title,
@@ -507,32 +560,33 @@ private fun LyricStyleCardsRow(
     onChoose: (LyricStyleOption) -> Unit,
 ) {
     val followBlur = remember(coverBitmap) { coverBitmap?.let { createBlurredBackdropBitmap(it) } }
-    val followTone = remember(coverBitmap) { coverBitmap?.let(::extractCoverTone) ?: PlayerSurface }
+    val atmosphere = remember(coverBitmap) { analyzeCoverAtmosphere(coverBitmap) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 24.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         LyricStyleOption.entries.forEach { option ->
             val ink = option.ink
             val shape = RoundedCornerShape(10.dp)
+            val isSelected = selected == option
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .selectable(selected = selected == option, role = Role.RadioButton) { onChoose(option) },
+                    .selectable(selected = isSelected, role = Role.RadioButton) { onChoose(option) },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(0.65f)
+                        .aspectRatio(0.66f)
                         .clearAndSetSemantics {}
                         .clip(shape)
-                        .background(if (option == LyricStyleOption.FOLLOW_PLAYER) followTone else option.background)
+                        .background(if (option == LyricStyleOption.FOLLOW_PLAYER) atmosphere.baseTone else option.background)
                         .border(
-                            width = 2.dp,
-                            color = if (selected == option) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
                             shape = shape,
                         ),
                 ) {
@@ -542,32 +596,38 @@ private fun LyricStyleCardsRow(
                             contentDescription = null,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop,
-                            alpha = 0.68f,
+                            alpha = 0.72f,
                         )
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(followTone.copy(alpha = 0.34f)),
+                                .background(
+                                    Brush.verticalGradient(
+                                        0f to Color.Black.copy(alpha = atmosphere.lyricOverlayAlpha),
+                                        1f to atmosphere.baseTone.copy(alpha = 0.84f),
+                                    ),
+                                ),
                         )
                     }
-                    Column(modifier = Modifier.padding(9.dp)) {
+                    Column(modifier = Modifier.padding(7.dp)) {
                         Text(
                             text = title,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
                             color = ink,
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(8.dp))
                         previewLines.take(4).forEachIndexed { lineIndex, text ->
                             Text(
                                 text = text,
-                                fontSize = 9.sp,
-                                lineHeight = 20.sp,
+                                fontSize = 8.sp,
+                                lineHeight = 14.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                color = if (lineIndex == 1) option.accent else ink.copy(alpha = 0.74f),
+                                fontWeight = if (lineIndex == 1) FontWeight.Bold else FontWeight.Normal,
+                                color = if (lineIndex == 1) option.accent else ink.copy(alpha = if (option.isLight) 0.62f else 0.56f),
                             )
                         }
                     }
@@ -577,10 +637,12 @@ private fun LyricStyleCardsRow(
                         LyricStyleOption.FOLLOW_PLAYER -> R.string.a11y_style_follow
                         LyricStyleOption.DARK_LIGHTWEIGHT -> R.string.a11y_style_dark
                         LyricStyleOption.LIGHT_LIGHTWEIGHT -> R.string.a11y_style_light
+                        LyricStyleOption.PAPER_EDITORIAL -> R.string.a11y_style_paper
                     }),
-                    modifier = Modifier.padding(top = 8.dp),
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(top = 6.dp),
+                    fontSize = 11.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -636,10 +698,17 @@ private fun ChoiceRow(
     }
 }
 
-private fun extractStylePreviewLines(lyricsState: LyricsLoadState): List<String> {
+private fun extractStylePreviewLines(
+    lyricsState: LyricsLoadState,
+    trackTitle: String,
+    trackArtist: String,
+): List<String> {
     val loaded = (lyricsState as? LyricsLoadState.Loaded)?.lyrics
     val realLines = when (loaded) {
-        is LyricDocument.Timed -> loaded.moments.mapNotNull { it.lines.firstOrNull()?.text?.takeIf(String::isNotBlank) }.take(4)
+        is LyricDocument.Timed -> splitCreditMoments(trackTitle, trackArtist, loaded.moments)
+            .body
+            .mapNotNull { it.lines.firstOrNull()?.text?.takeIf(String::isNotBlank) }
+            .take(4)
         is LyricDocument.Plain -> loaded.text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(4).toList()
         else -> emptyList()
     }

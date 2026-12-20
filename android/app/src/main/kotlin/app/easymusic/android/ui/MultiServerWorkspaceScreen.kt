@@ -1137,7 +1137,7 @@ fun MultiServerWorkspaceScreen(
     // 系统栏图标深浅跟随全屏播放器与浅色歌词页
     val hostView = LocalView.current
     val darkSystemBarBackdrop = if (playerFraction > 0.28f) {
-        !(lyricStyle == LyricStyleOption.LIGHT_LIGHTWEIGHT && playerPagerState.currentPage == 2)
+        !(lyricStyle.isLight && playerPagerState.currentPage == 2)
     } else {
         isDarkTheme
     }
