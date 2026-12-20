@@ -1,5 +1,7 @@
 package app.easymusic.android.ui
 
+import AssetTrack
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -51,15 +53,18 @@ import app.easymusic.android.catalog.CatalogBrowser
 import app.easymusic.android.downloads.DownloadCoordinator
 import app.easymusic.android.downloads.DownloadEntry
 import app.easymusic.android.downloads.DownloadStatus
+import app.easymusic.android.library.PersonalLibrary
 import app.easymusic.android.partition.PartitionUsageSummary
 import app.easymusic.android.partition.ServerStorageSummary
 import app.easymusic.android.playback.PlaybackController
 import app.easymusic.android.playback.PlaybackState
 import app.easymusic.android.playback.PlaybackStatus
 import app.easymusic.android.playback.PlaybackTrack
+import app.easymusic.android.playhistory.PlayEventCoordinator
 import app.easymusic.android.server.ServerProber
 import app.easymusic.android.session.ActiveSessionSnapshot
 import app.easymusic.android.session.SavedServerProfile
+import app.easymusic.android.session.ScopedCallResult
 import app.easymusic.android.session.SessionCoordinator
 import app.easymusic.android.session.SessionHealth
 import app.easymusic.android.ui.components.EasyMusicPrimaryButton
@@ -103,6 +108,8 @@ fun MultiServerWorkspaceScreen(
     catalogBrowser: CatalogBrowser,
     playbackController: PlaybackController,
     downloadCoordinator: DownloadCoordinator,
+    personalLibrary: PersonalLibrary,
+    playEvents: PlayEventCoordinator,
     snapshot: ActiveSessionSnapshot,
     onSnapshotChange: (ActiveSessionSnapshot) -> Unit,
     onAddServer: (prefillAddress: String) -> Unit,
@@ -127,6 +134,10 @@ fun MultiServerWorkspaceScreen(
     var showLyricsDialog by remember(snapshot.epoch) { mutableStateOf(false) }
     val lyricOffsets = remember(snapshot.epoch, active.partitionKey) { mutableStateMapOf<String, Long>() }
     var showDownloads by remember(snapshot.epoch) { mutableStateOf(false) }
+    var showFavorites by remember(snapshot.epoch) { mutableStateOf(false) }
+    var showPlaylists by remember(snapshot.epoch) { mutableStateOf(false) }
+    var showPlayHistory by remember(snapshot.epoch) { mutableStateOf(false) }
+    var playlistTrack by remember(snapshot.epoch) { mutableStateOf<PlaybackTrack?>(null) }
     var downloadTrack by remember(snapshot.epoch) { mutableStateOf<PlaybackTrack?>(null) }
     val currentPlayback = playbackState.takeIf {
         it.partitionKey == active.partitionKey && !active.health.isLocalDataLocked
@@ -209,6 +220,15 @@ fun MultiServerWorkspaceScreen(
     val toggleCurrentPlayback: () -> Unit = {
         submitQueueAction {
             currentPlayback?.let { togglePlayPause(expectedSeq = it.playbackSeq) }
+        }
+    }
+    val playAsset: (AssetTrack) -> Unit = { asset ->
+        showFavorites = false
+        showPlaylists = false
+        submitQueueAction {
+            playTrack(
+                snapshot.epoch, active, PlaybackTrack(asset.trackId, asset.title, asset.artist), asynchronous = true,
+            )
         }
     }
 
@@ -332,6 +352,27 @@ fun MultiServerWorkspaceScreen(
                             onDownloadTrack = if (canDownload) {
                                 { track -> downloadTrack = PlaybackTrack.fromMemberTrack(track) }
                             } else null,
+                            onFavoriteTrack = if (canDownload && active.favorites) {
+                                { track ->
+                                    scope.launch {
+                                        val result = withContext(Dispatchers.IO) {
+                                            personalLibrary.setFavorite(snapshot.epoch, active, track.id, true)
+                                        }
+                                        if (!coordinator.isCurrent(snapshot.epoch, active.partitionKey)) return@launch
+                                        feedbackMessage = when (result) {
+                                            is ScopedCallResult.Success -> "已加入收藏"
+                                            is ScopedCallResult.Failure -> result.error.detail
+                                            ScopedCallResult.StaleDiscarded -> null
+                                        }
+                                    }
+                                }
+                            } else null,
+                            onAddToPlaylist = if (canDownload && active.playlists) {
+                                { track ->
+                                    playlistTrack = PlaybackTrack.fromMemberTrack(track)
+                                    showPlaylists = true
+                                }
+                            } else null,
                             onSwitchToAccountTab = { currentTab = WorkspaceTab.MINE },
                         )
                     }
@@ -347,6 +388,13 @@ fun MultiServerWorkspaceScreen(
                                 onClick = { showDownloads = true },
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) { Text("下载") }
+                            OutlinedButton(onClick = { showPlayHistory = true }) { Text("播放历史") }
+                        }
+                        if (canDownload && active.favorites) {
+                            OutlinedButton(onClick = { showFavorites = true }) { Text("收藏") }
+                        }
+                        if (canDownload && active.playlists) {
+                            OutlinedButton(onClick = { playlistTrack = null; showPlaylists = true }) { Text("歌单") }
                         }
 
                         Spacer(Modifier.height(14.dp))
@@ -643,6 +691,20 @@ fun MultiServerWorkspaceScreen(
             onClearCache = { runDownloadAction { clearPlaybackCache(snapshot.epoch, active) } },
             onDismiss = { showDownloads = false },
         )
+    }
+    if (showPlaylists && canDownload && active.playlists) {
+        PlaylistsSheet(personalLibrary, snapshot.epoch, active, playlistTrack, playAsset) { showPlaylists = false }
+    }
+    if (showFavorites && canDownload && active.favorites) {
+        FavoritesSheet(
+            load = { cursor -> withContext(Dispatchers.IO) { personalLibrary.favorites(snapshot.epoch, active, cursor) } },
+            remove = { trackId -> withContext(Dispatchers.IO) { personalLibrary.setFavorite(snapshot.epoch, active, trackId, false) } },
+            onPlay = playAsset,
+            onDismiss = { showFavorites = false },
+        )
+    }
+    if (showPlayHistory && localData) {
+        PlayHistorySheet(playEvents, catalogBrowser, snapshot.epoch, active, canDownload) { showPlayHistory = false }
     }
     downloadTrack?.let { track ->
         if (canDownload) {

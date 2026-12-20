@@ -815,9 +815,35 @@ class SessionCoordinator(
     ): T? = synchronized(stateLock) {
         if (!isCurrentLocked(epoch, profile.partitionKey)) return null
         val active = profiles[profile.instanceId] ?: return null
+        if (active.address != profile.address || active.cleartextConfirmedOrigin != profile.cleartextConfirmedOrigin) return null
         if (!active.health.allowsOfflineDataAccess || requireOnline && !active.health.allowsProtectedNetwork) return null
         action()
     }
+
+    internal fun <T> withActiveDownloadAccess(
+        epoch: Long,
+        profile: SavedServerProfile,
+        requireOnline: Boolean = false,
+        action: () -> T,
+    ): T? = withActivePartitionAccess(epoch, profile, requireOnline, action)
+
+    /** 只刷新匿名能力，同一地址与实例的既有凭据保持原样。 */
+    fun refreshAssetCapabilities(epoch: Long, profile: SavedServerProfile, detected: DetectedServer): Boolean =
+        synchronized(stateLock) {
+            if (!isCurrentLocked(epoch, profile.partitionKey)) return@synchronized false
+            val active = profiles[profile.instanceId] ?: return@synchronized false
+            if (detected.instanceId != active.instanceId || detected.address != active.address) return@synchronized false
+            val next = active.copy(
+                favorites = detected.favorites,
+                playlists = detected.playlists,
+                playlistSubscriptions = detected.playlistSubscriptions,
+                playlistCopy = detected.playlistCopy,
+            )
+            if (next == active) return@synchronized false
+            profiles[active.instanceId] = next
+            saveProfilesLocked()
+            true
+        }
 
     /**
      * 读取当前活跃分区的本地播放缓存：SIGNED_OUT / LOCKED 严格锁定返回 null。

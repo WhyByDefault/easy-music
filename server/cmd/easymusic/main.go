@@ -12,6 +12,7 @@ import (
 	"github.com/yongchangsong/easy-music/server/internal/adminui"
 	"github.com/yongchangsong/easy-music/server/internal/auth"
 	"github.com/yongchangsong/easy-music/server/internal/catalogscan"
+	"github.com/yongchangsong/easy-music/server/internal/favorites"
 	"github.com/yongchangsong/easy-music/server/internal/platform"
 	"github.com/yongchangsong/easy-music/server/internal/playhistory"
 	"github.com/yongchangsong/easy-music/server/internal/streaming/original"
@@ -33,10 +34,11 @@ func main() {
 		Version:   version,
 		Audio:     true,
 		Transcode: true,
+		Favorites: true,
 		Migrations: append(auth.Migrations(),
 			catalogscan.ScanMigration(), catalogscan.AvailabilityMigration(),
 			catalogscan.UploadMigration(), catalogscan.MemberCatalogMigration(),
-			playhistory.Migration()),
+			playhistory.Migration(), favorites.Migration()),
 		Setup: func(ctx context.Context, cfg *platform.Config, store *platform.Store, logger *platform.Logger) (func(mux *http.ServeMux), func(), error) {
 			authSvc, err := auth.NewService(ctx, auth.ServiceOptions{
 				Store:              store,
@@ -81,6 +83,7 @@ func main() {
 			uploads := catalogscan.StartUploads(ctx, scanner)
 			memberCatalog := catalogscan.NewMemberCatalog(store)
 			playHistory := playhistory.NewService(playhistory.ServiceOptions{Store: store})
+			favoriteLibrary := favorites.NewService(store)
 			adminOps := adminops.NewHandlers(adminops.Options{
 				CatalogStats:    scanner.OverviewStats,
 				TranscodeStatus: transcodeSvc.Status,
@@ -88,24 +91,25 @@ func main() {
 				RecentErrors:    logger.RecentErrors,
 			})
 			return func(mux *http.ServeMux) {
-				adminui.Register(mux)
-				authHTTP.Register(mux)
-				adminOps.Register(mux, authHTTP.RequireAdmin)
-				scanner.Register(mux, authHTTP.RequireAdmin)
-				uploads.Register(mux, authHTTP)
-				memberCatalog.Register(mux, authHTTP.RequireAuth, authHTTP.RequireAdmin)
-				original.Register(mux, original.Options{
-					Catalog:        scanner,
-					Transcoder:     transcodeSvc,
-					RequireAuth:    authHTTP.RequireAuth,
-					RevalidateAuth: authHTTP.RevalidateRequest,
-				})
-				transcodeSvc.RegisterAdmin(mux, authHTTP.RequireAdmin)
-				playHistory.Register(mux, authHTTP.RequireAuth)
-			}, func() {
-				transcodeSvc.Close()
-				stopScan()
-			}, nil
+					adminui.Register(mux)
+					authHTTP.Register(mux)
+					adminOps.Register(mux, authHTTP.RequireAdmin)
+					scanner.Register(mux, authHTTP.RequireAdmin)
+					uploads.Register(mux, authHTTP)
+					memberCatalog.Register(mux, authHTTP.RequireAuth, authHTTP.RequireAdmin)
+					original.Register(mux, original.Options{
+						Catalog:        scanner,
+						Transcoder:     transcodeSvc,
+						RequireAuth:    authHTTP.RequireAuth,
+						RevalidateAuth: authHTTP.RevalidateRequest,
+					})
+					transcodeSvc.RegisterAdmin(mux, authHTTP.RequireAdmin)
+					playHistory.Register(mux, authHTTP.RequireAuth)
+					favoriteLibrary.Register(mux, authHTTP.RequireAuth)
+				}, func() {
+					transcodeSvc.Close()
+					stopScan()
+				}, nil
 		},
 	})
 	if err != nil {

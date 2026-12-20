@@ -28,5 +28,5 @@ class BackendIdentityVerifier(
     }
 
     internal fun isCurrentOnline(epoch: Long, profile: SavedServerProfile): Boolean =
-        sessionCoordinator.withActiveDownloadAccess(epoch, profile, requireOnline = true) { true } == true
+        sessionCoordinator.withActivePartitionAccess(epoch, profile, requireOnline = true) { true } == true
 }
