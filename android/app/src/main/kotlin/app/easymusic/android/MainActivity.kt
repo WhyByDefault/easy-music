@@ -42,7 +42,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             var theme by remember { mutableStateOf(themeStore.load()) }
-            EasyMusicTheme(darkTheme = theme.isDark(isSystemInDarkTheme())) {
+            val isDarkTheme = theme.isDark(isSystemInDarkTheme())
+            EasyMusicTheme(darkTheme = isDarkTheme) {
                 var snapshot by remember { mutableStateOf(sessionCoordinator.currentSnapshot()) }
                 var addingServer by rememberSaveable { mutableStateOf(snapshot.activeServer == null) }
                 var pendingAddAddress by rememberSaveable { mutableStateOf("") }
@@ -93,12 +94,14 @@ class MainActivity : ComponentActivity() {
                         coordinator = sessionCoordinator,
                         catalogBrowser = app.catalogBrowser,
                         playbackController = playbackController,
+                        audioEffects = app.playbackEngine.audioEffects,
                         downloadCoordinator = app.downloadCoordinator,
                         personalLibrary = app.personalLibrary,
                         playEvents = app.playEvents,
                         cleanupIncomplete = cleanupIncomplete,
                         onRequestHistorySync = { app.syncCurrentPartition(snapshot) },
                         themePreference = theme,
+                        isDarkTheme = isDarkTheme,
                         onThemeChange = { selected ->
                             if (themeStore.save(selected)) {
                                 theme = selected

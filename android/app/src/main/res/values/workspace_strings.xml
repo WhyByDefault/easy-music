@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="nav_home">首页</string>
+    <string name="nav_feed">刷歌</string>
     <string name="nav_library">曲库</string>
     <string name="nav_mine">我的</string>
+    <string name="nav_feed_cd">刷歌，进入全屏上下滑切歌</string>
     <string name="home_current_server">当前后台</string>
     <string name="home_current_account">当前账号</string>
     <string name="home_listening">继续收听</string>

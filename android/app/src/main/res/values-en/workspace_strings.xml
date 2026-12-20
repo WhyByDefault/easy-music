@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="nav_home">Home</string>
+    <string name="nav_feed">Discover</string>
     <string name="nav_library">Library</string>
     <string name="nav_mine">My Music</string>
+    <string name="nav_feed_cd">Discover, open full-screen vertical swipe feed</string>
     <string name="home_current_server">Current server</string>
     <string name="home_current_account">Current account</string>
     <string name="home_listening">Keep listening</string>

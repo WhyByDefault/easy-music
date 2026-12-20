@@ -46,6 +46,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
+ * 按有界采样解码封面字节为 ImageBitmap，解码失败时返回 null。
+ */
+fun decodeBoundedCoverBitmap(
+    bytes: ByteArray,
+    maxSidePx: Int = 512,
+): ImageBitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSidePx) sample *= 2
+    BitmapFactory.decodeByteArray(
+        bytes,
+        0,
+        bytes.size,
+        BitmapFactory.Options().apply { inSampleSize = sample },
+    )?.asImageBitmap()
+}.getOrNull()
+
+/**
  * 在 IO 线程按有界采样解码本地封面文件，无文件或解码失败时返回 null。
  */
 @Composable

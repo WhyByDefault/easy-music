@@ -59,6 +59,8 @@ class Media3AudioPlayerEngine(
         .setWakeMode(C.WAKE_MODE_LOCAL)
         .build()
 
+    val audioEffects: PlaybackAudioEffects = PlaybackAudioEffects(player, handler)
+
     override fun prepareAndPlay(
         source: PlayableAudioSource,
         onPrepared: (Long) -> Unit,
@@ -119,6 +121,7 @@ class Media3AudioPlayerEngine(
             generation++
             handler.post {
                 clearPlayer()
+                audioEffects.release()
                 player.release()
             }
         }

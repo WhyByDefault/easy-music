@@ -1,11 +1,17 @@
 package app.easymusic.android.ui
 
 import AssetTrack
+import MemberTrack
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -13,9 +19,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -36,6 +46,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -52,6 +63,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,22 +75,33 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import androidx.core.view.WindowCompat
 import app.easymusic.android.R
 import app.easymusic.android.catalog.CatalogBrowser
+import app.easymusic.android.catalog.CatalogPageOutcome
 import app.easymusic.android.downloads.DownloadCoordinator
 import app.easymusic.android.downloads.DownloadEntry
 import app.easymusic.android.downloads.DownloadStatus
 import app.easymusic.android.library.PersonalLibrary
+import app.easymusic.android.lyrics.playbackLyrics
 import app.easymusic.android.partition.PartitionUsageSummary
 import app.easymusic.android.partition.ServerStorageSummary
+import app.easymusic.android.playback.AudioEffectState
+import app.easymusic.android.playback.PlaybackAudioEffects
 import app.easymusic.android.playback.PlaybackController
 import app.easymusic.android.playback.PlaybackState
 import app.easymusic.android.playback.PlaybackStatus
@@ -91,11 +115,15 @@ import app.easymusic.android.session.SessionCoordinator
 import app.easymusic.android.session.SessionHealth
 import app.easymusic.android.ui.components.EasyMusicAccountCard
 import app.easymusic.android.ui.components.EasyMusicPrimaryButton
+import app.easymusic.android.ui.components.decodeBoundedCoverBitmap
+import app.easymusic.android.ui.components.rememberLocalCoverBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 private enum class WorkspaceTab(
     val label: Int,
@@ -103,6 +131,7 @@ private enum class WorkspaceTab(
     val filledIcon: Int,
 ) {
     HOME(R.string.nav_home, R.drawable.home_light, R.drawable.home_materialicons),
+    FEED(R.string.nav_feed, R.drawable.explore_light, R.drawable.explore_materialicons),
     LIBRARY(R.string.nav_library, R.drawable.album_light, R.drawable.album_materialicons),
     MINE(R.string.nav_mine, R.drawable.person_light, R.drawable.person_materialicons),
 }
@@ -124,7 +153,8 @@ private data class PendingServerDeletion(
 
 /**
  * 多后台主工作区（遵循 M0-H 基线）：
- * - 底部导航提供「首页」「曲库」与「我的」，常驻悬浮迷你播放条位于导航栏上方；
+ * - 底部导航提供「首页」「刷歌」「曲库」「我的」，常驻悬浮迷你播放条位于导航栏上方；
+ * - 「刷歌」与全屏播放器共用 3 页覆盖层外壳，支持封面上下滑跟手切歌与真实曲库/离线队列联动；
  * - 「曲库」承载多词检索、分类分页浏览、过期游标重读、本机搜索历史隔离与点击播放；
  * - 「我的」承载顶部账号卡、多后台切换、本机三类音质偏好、会话管理与精准数据清理。
  */
@@ -135,12 +165,14 @@ fun MultiServerWorkspaceScreen(
     coordinator: SessionCoordinator,
     catalogBrowser: CatalogBrowser,
     playbackController: PlaybackController,
+    audioEffects: PlaybackAudioEffects,
     downloadCoordinator: DownloadCoordinator,
     personalLibrary: PersonalLibrary,
     playEvents: PlayEventCoordinator,
     cleanupIncomplete: Boolean,
     onRequestHistorySync: () -> Unit,
     themePreference: ThemePreference,
+    isDarkTheme: Boolean,
     onThemeChange: (ThemePreference) -> Unit,
     snapshot: ActiveSessionSnapshot,
     onSnapshotChange: (ActiveSessionSnapshot) -> Unit,
@@ -150,8 +182,15 @@ fun MultiServerWorkspaceScreen(
     val active = snapshot.activeServer ?: return
     val scope = rememberCoroutineScope()
     val queueDispatcher = remember(playbackController) { Dispatchers.IO.limitedParallelism(1) }
+    val context = LocalContext.current
+    val reduceMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
 
     var currentTab by rememberSaveable { mutableStateOf(WorkspaceTab.HOME) }
+    if (currentTab == WorkspaceTab.FEED) currentTab = WorkspaceTab.HOME
     var feedbackMessage by remember(snapshot.epoch) { mutableStateOf<String?>(null) }
     val queueFeedback = remember(snapshot.epoch) { SnackbarHostState() }
 
@@ -161,10 +200,22 @@ fun MultiServerWorkspaceScreen(
 
     // 在界面协程中读取最新状态，避免后台回调跨线程写入或迟到覆盖。
     var playbackState by remember(playbackController) { mutableStateOf(playbackController.currentState()) }
-    var showNowPlayingDialog by remember(snapshot.epoch) { mutableStateOf(false) }
+    var audioEffectState by remember(audioEffects) { mutableStateOf(audioEffects.currentState()) }
+    var playerExpanded by remember(snapshot.epoch) { mutableStateOf(false) }
+    var isFeedMode by remember(snapshot.epoch) { mutableStateOf(false) }
+    var feedHintSeen by remember(snapshot.epoch) { mutableStateOf(false) }
+    var feedEmptyPrompt by remember(snapshot.epoch) { mutableStateOf<String?>(null) }
+    var feedLoading by remember(snapshot.epoch) { mutableStateOf(false) }
+    var feedCatalogTracks by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(emptyList<PlaybackTrack>()) }
+    var playerToast by remember(snapshot.epoch) { mutableStateOf<String?>(null) }
+    var activePlayerSheet by remember(snapshot.epoch) { mutableStateOf<PlayerBottomSheet?>(null) }
     var showQueueSheet by remember(snapshot.epoch) { mutableStateOf(false) }
-    var showLyricsDialog by remember(snapshot.epoch) { mutableStateOf(false) }
     val lyricOffsets = remember(snapshot.epoch, active.partitionKey) { mutableStateMapOf<String, Long>() }
+    var lyricStyle by rememberSaveable { mutableStateOf(LyricStyleOption.FOLLOW_PLAYER) }
+    var lyricFontStep by rememberSaveable { mutableIntStateOf(1) }
+    var lyricCentered by rememberSaveable { mutableStateOf(false) }
+    var showWordTiming by rememberSaveable { mutableStateOf(true) }
+    var showBilingual by rememberSaveable { mutableStateOf(true) }
     var showDownloads by remember(snapshot.epoch) { mutableStateOf(false) }
     var showFavorites by remember(snapshot.epoch) { mutableStateOf(false) }
     var showPlaylists by remember(snapshot.epoch) { mutableStateOf(false) }
@@ -196,9 +247,87 @@ fun MultiServerWorkspaceScreen(
             changes.close()
         }
     }
-    val completeIds = remember(observedDownloads) {
-        observedDownloads.filter { it.status == DownloadStatus.COMPLETED }.map { it.track.trackId }.toSet()
+    val completedDownloads = remember(observedDownloads) {
+        observedDownloads.filter { it.status == DownloadStatus.COMPLETED }
     }
+    val completeIds = remember(completedDownloads) {
+        completedDownloads.map { it.track.trackId }.toSet()
+    }
+
+    // 当前活跃账号的真实收藏集合，仅按 (epoch, partitionKey) 隔离并在切账号后自动清空。
+    var favoriteTrackIds by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(emptySet<String>()) }
+    var favoriteBusyIds by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(emptySet<String>()) }
+    LaunchedEffect(snapshot.epoch, active.partitionKey, canDownload, active.favorites) {
+        if (!canDownload || !active.favorites) {
+            favoriteTrackIds = emptySet()
+            return@LaunchedEffect
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            val collected = LinkedHashSet<String>()
+            var cursor: String? = null
+            var pages = 0
+            while (pages < 20) {
+                when (val result = personalLibrary.favorites(snapshot.epoch, active, cursor)) {
+                    is ScopedCallResult.Success -> {
+                        result.value.items.forEach { collected.add(it.trackId) }
+                        val next = result.value.nextCursor?.takeIf { it != cursor }
+                        if (next == null) break
+                        cursor = next
+                        pages++
+                    }
+                    else -> break
+                }
+            }
+            collected
+        }
+        if (coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+            favoriteTrackIds = loaded
+        }
+    }
+
+    val toggleFavoriteTrack: (String) -> Unit = { trackId ->
+        if (!canDownload) {
+            playerToast = "请联网后管理收藏"
+        } else if (!active.favorites) {
+            playerToast = "当前后台未开启收藏功能"
+        } else if (trackId !in favoriteBusyIds) {
+            val targetFavorite = trackId !in favoriteTrackIds
+            favoriteBusyIds = favoriteBusyIds + trackId
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    personalLibrary.setFavorite(snapshot.epoch, active, trackId, targetFavorite)
+                }
+                if (coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+                    favoriteBusyIds = favoriteBusyIds - trackId
+                    when (result) {
+                        is ScopedCallResult.Success -> {
+                            favoriteTrackIds = if (targetFavorite) {
+                                favoriteTrackIds + trackId
+                            } else {
+                                favoriteTrackIds - trackId
+                            }
+                            playerToast = if (targetFavorite) "已加入收藏" else "已取消收藏"
+                        }
+                        is ScopedCallResult.Failure -> {
+                            playerToast = result.error.detail
+                            if (result.reauthRequired) {
+                                onSnapshotChange(coordinator.currentSnapshot())
+                            }
+                        }
+                        ScopedCallResult.StaleDiscarded -> Unit
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(playerToast) {
+        if (!playerToast.isNullOrBlank()) {
+            delay(2100)
+            playerToast = null
+        }
+    }
+
     val runDownloadAction: (DownloadCoordinator.() -> Boolean) -> Unit = { operation ->
         scope.launch {
             val succeeded = withContext(queueDispatcher) {
@@ -212,6 +341,14 @@ fun MultiServerWorkspaceScreen(
     }
     val onLatestSnapshotChange by rememberUpdatedState(onSnapshotChange)
 
+    DisposableEffect(audioEffects) {
+        val listener: (AudioEffectState) -> Unit = { next ->
+            scope.launch { audioEffectState = next }
+        }
+        audioEffects.addListener(listener)
+        onDispose { audioEffects.removeListener(listener) }
+    }
+
     DisposableEffect(playbackController) {
         var observing = true
         val listener: (PlaybackState) -> Unit = {
@@ -221,8 +358,9 @@ fun MultiServerWorkspaceScreen(
                 val wasReauthRequired = playbackState.reauthRequired
                 playbackState = next
                 if (next.track == null) {
-                    showNowPlayingDialog = false
-                    showLyricsDialog = false
+                    playerExpanded = false
+                    isFeedMode = false
+                    activePlayerSheet = null
                 }
                 if (next.reauthRequired && !wasReauthRequired) {
                     onLatestSnapshotChange(coordinator.currentSnapshot())
@@ -276,8 +414,453 @@ fun MultiServerWorkspaceScreen(
     var pendingServerDeletion by remember { mutableStateOf<PendingServerDeletion?>(null) }
     var isDeletingServer by remember { mutableStateOf(false) }
 
+    // 全屏播放器 3 页覆盖层与刷歌跟手状态（严格按 epoch / partitionKey 作用域管理，不缓存旧账号数据）
+    val playerPagerState = rememberPagerState(initialPage = 1) { 3 }
+    val expandMotion = remember(snapshot.epoch) { Animatable(0f) }
+    var expandPull by remember(snapshot.epoch) { mutableStateOf<Float?>(null) }
+    val playerFraction = (expandPull ?: expandMotion.value).coerceIn(0f, 1f)
+    var rootHeightPx by remember { mutableIntStateOf(1) }
+    var rootWidthPx by remember { mutableIntStateOf(1) }
+
+    fun collapsePlayer() {
+        playerExpanded = false
+        isFeedMode = false
+        activePlayerSheet = null
+    }
+
+    LaunchedEffect(playerExpanded, expandPull == null, reduceMotion) {
+        if (expandPull == null) {
+            val target = if (playerExpanded) 1f else 0f
+            if (reduceMotion) {
+                expandMotion.snapTo(target)
+            } else {
+                val remain = if (playerExpanded) 1f - expandMotion.value else expandMotion.value
+                val durationMs = 100 + (remain * if (playerExpanded) 215 else 175).toInt()
+                expandMotion.animateTo(target, tween(durationMs, easing = FastOutSlowInEasing))
+            }
+            if (!playerExpanded) {
+                playerPagerState.scrollToPage(1)
+            }
+        }
+    }
+
+    val expandDragState = rememberDraggableState { dy ->
+        val denom = (rootHeightPx * 0.62f).coerceAtLeast(1f)
+        expandPull = ((expandPull ?: expandMotion.value) - dy / denom).coerceIn(0f, 1f)
+    }
+    val expandDragModifier = Modifier.draggable(
+        state = expandDragState,
+        orientation = Orientation.Vertical,
+        onDragStarted = {
+            scope.launch { expandMotion.stop() }
+            expandPull = expandMotion.value
+        },
+        onDragStopped = { speed ->
+            val current = expandPull ?: expandMotion.value
+            scope.launch { expandMotion.snapTo(current) }
+            val shouldExpand = if (abs(speed) > rootHeightPx * 0.45f) speed < 0f else current > 0.5f
+            playerExpanded = shouldExpand
+            if (!shouldExpand) {
+                isFeedMode = false
+                activePlayerSheet = null
+            }
+            expandPull = null
+        },
+    )
+
+    var miniHorizontalDrag by remember { mutableFloatStateOf(0f) }
+    val miniHorizontalSwipe = Modifier.draggable(
+        state = rememberDraggableState { miniHorizontalDrag += it },
+        orientation = Orientation.Horizontal,
+        onDragStarted = { miniHorizontalDrag = 0f },
+        onDragStopped = { velocity ->
+            val threshold = rootWidthPx * 0.17f
+            if (abs(miniHorizontalDrag) > threshold || abs(velocity) > rootWidthPx) {
+                val next = miniHorizontalDrag < 0f
+                val playback = currentPlayback
+                if (playback != null) {
+                    if (next && playback.canSkipNext) {
+                        submitQueueAction { skipNext(targetEpoch = snapshot.epoch) }
+                    } else if (!next && playback.canSkipPrevious) {
+                        submitQueueAction { skipPrevious(targetEpoch = snapshot.epoch) }
+                    }
+                }
+            }
+            miniHorizontalDrag = 0f
+        },
+    )
+
+    // 真实曲库刷歌候选池刷新（仅在在线且需要补足刷歌列表时拉取）
+    suspend fun loadRealFeedCatalog(): List<PlaybackTrack> {
+        if (!canDownload) return emptyList()
+        return when (val outcome = withContext(Dispatchers.IO) {
+            catalogBrowser.loadTracksPage(snapshot.epoch, active, limit = 50)
+        }) {
+            is CatalogPageOutcome.Loaded -> {
+                val tracks = outcome.items.map { PlaybackTrack.fromMemberTrack(it) }
+                if (coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+                    feedCatalogTracks = tracks
+                }
+                tracks
+            }
+            is CatalogPageOutcome.Failure -> {
+                if (outcome.reauthRequired && coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+                    onSnapshotChange(coordinator.currentSnapshot())
+                }
+                emptyList()
+            }
+            CatalogPageOutcome.StaleDiscarded -> emptyList()
+        }
+    }
+
+    fun openFeedMode() {
+        if (feedLoading) return
+        val downloadedTracks = completedDownloads.map { it.track }
+        if (!canDownload) {
+            if (downloadedTracks.isEmpty()) {
+                feedEmptyPrompt = "当前离线且暂无已下载曲目。可查看离线下载或联网后再进入刷歌。"
+                return
+            }
+            val currentTrack = currentPlayback?.track
+            if (currentTrack != null && currentTrack.trackId in completeIds) {
+                isFeedMode = true
+                playerExpanded = true
+                if (currentPlayback.status !in setOf(PlaybackStatus.PLAYING, PlaybackStatus.LOADING)) {
+                    submitQueueAction { resume(expectedSeq = currentPlayback.playbackSeq) }
+                }
+            } else {
+                submitQueueAction {
+                    playTrack(
+                        epoch = snapshot.epoch,
+                        profile = active,
+                        track = downloadedTracks.first(),
+                        queueTracks = downloadedTracks,
+                        startIndex = 0,
+                        localOnly = true,
+                        asynchronous = true,
+                    )
+                }
+                isFeedMode = true
+                playerExpanded = true
+            }
+            if (!feedHintSeen) {
+                playerToast = "刷歌 · 在封面上下滑动切歌"
+                feedHintSeen = true
+            }
+            return
+        }
+
+        val existing = currentPlayback
+        if (existing?.track != null) {
+            isFeedMode = true
+            playerExpanded = true
+            if (existing.status !in setOf(PlaybackStatus.PLAYING, PlaybackStatus.LOADING)) {
+                submitQueueAction { resume(expectedSeq = existing.playbackSeq) }
+            }
+            if (!feedHintSeen) {
+                playerToast = "刷歌 · 在封面上下滑动切歌"
+                feedHintSeen = true
+            }
+            if (feedCatalogTracks.isEmpty()) {
+                scope.launch { loadRealFeedCatalog() }
+            }
+            return
+        }
+
+        feedLoading = true
+        scope.launch {
+            try {
+                val tracks = feedCatalogTracks.ifEmpty { loadRealFeedCatalog() }
+                if (!coordinator.isCurrent(snapshot.epoch, active.partitionKey)) return@launch
+                if (tracks.isNotEmpty()) {
+                    submitQueueAction {
+                        playTrack(
+                            epoch = snapshot.epoch,
+                            profile = active,
+                            track = tracks.first(),
+                            queueTracks = tracks,
+                            startIndex = 0,
+                            asynchronous = true,
+                        )
+                    }
+                    isFeedMode = true
+                    playerExpanded = true
+                    if (!feedHintSeen) {
+                        playerToast = "刷歌 · 在封面上下滑动切歌"
+                        feedHintSeen = true
+                    }
+                } else if (downloadedTracks.isNotEmpty()) {
+                    submitQueueAction {
+                        playTrack(
+                            epoch = snapshot.epoch,
+                            profile = active,
+                            track = downloadedTracks.first(),
+                            queueTracks = downloadedTracks,
+                            startIndex = 0,
+                            localOnly = true,
+                            asynchronous = true,
+                        )
+                    }
+                    isFeedMode = true
+                    playerExpanded = true
+                } else {
+                    feedEmptyPrompt = "当前曲库暂无可播放曲目，请先前往曲库或离线下载查看。"
+                }
+            } finally {
+                feedLoading = false
+            }
+        }
+    }
+
+    fun switchFeedTrack(direction: Int) {
+        val step = if (direction >= 0) 1 else -1
+        val playback = currentPlayback ?: return
+        val currentTrackId = playback.track?.trackId
+        val isRandomRoam = ListeningModeOption.fromQueue(playback.queue.shuffle, playback.queue.repeatMode) == ListeningModeOption.RANDOM_ROAM
+
+        if (!canDownload) {
+            val downloadedTracks = completedDownloads.map { it.track }
+            if (downloadedTracks.size <= 1) {
+                playerToast = "离线模式下暂无更多已下载曲目"
+                return
+            }
+            val currentIdx = downloadedTracks.indexOfFirst { it.trackId == currentTrackId }.coerceAtLeast(0)
+            val nextIdx = if (isRandomRoam) {
+                downloadedTracks.indices.filter { it != currentIdx }.random()
+            } else {
+                (currentIdx + step + downloadedTracks.size) % downloadedTracks.size
+            }
+            submitQueueAction {
+                playTrack(
+                    epoch = snapshot.epoch,
+                    profile = active,
+                    track = downloadedTracks[nextIdx],
+                    queueTracks = downloadedTracks,
+                    startIndex = nextIdx,
+                    localOnly = true,
+                    asynchronous = true,
+                )
+            }
+            return
+        }
+
+        val queueItems = playback.queue.items
+        if (queueItems.size > 1) {
+            if (step > 0 && playback.canSkipNext) {
+                submitQueueAction { skipNext(targetEpoch = snapshot.epoch) }
+            } else if (step < 0 && playback.canSkipPrevious) {
+                submitQueueAction { skipPrevious(targetEpoch = snapshot.epoch) }
+            } else {
+                val targetItem = if (step > 0) queueItems.first() else queueItems.last()
+                submitQueueAction { playQueueItem(targetItem.itemId, targetEpoch = snapshot.epoch) }
+            }
+            return
+        }
+
+        if (feedCatalogTracks.size > 1) {
+            val currentIdx = feedCatalogTracks.indexOfFirst { it.trackId == currentTrackId }.coerceAtLeast(0)
+            val nextIdx = if (isRandomRoam) {
+                feedCatalogTracks.indices.filter { it != currentIdx }.random()
+            } else {
+                (currentIdx + step + feedCatalogTracks.size) % feedCatalogTracks.size
+            }
+            val targetTracks = feedCatalogTracks
+            submitQueueAction {
+                playTrack(
+                    epoch = snapshot.epoch,
+                    profile = active,
+                    track = targetTracks[nextIdx],
+                    queueTracks = targetTracks,
+                    startIndex = nextIdx,
+                    asynchronous = true,
+                )
+            }
+            return
+        }
+
+        scope.launch {
+            val loaded = loadRealFeedCatalog()
+            if (!coordinator.isCurrent(snapshot.epoch, active.partitionKey)) return@launch
+            if (loaded.size > 1) {
+                val currentIdx = loaded.indexOfFirst { it.trackId == currentTrackId }.coerceAtLeast(0)
+                val nextIdx = (currentIdx + step + loaded.size) % loaded.size
+                submitQueueAction {
+                    playTrack(
+                        epoch = snapshot.epoch,
+                        profile = active,
+                        track = loaded[nextIdx],
+                        queueTracks = loaded,
+                        startIndex = nextIdx,
+                        asynchronous = true,
+                    )
+                }
+            } else {
+                playerToast = "当前没有更多可切换的曲目"
+            }
+        }
+    }
+
+    var feedDragPx by remember(snapshot.epoch) { mutableFloatStateOf(0f) }
+    var feedDirection by remember(snapshot.epoch) { mutableIntStateOf(1) }
+    var feedSettling by remember(snapshot.epoch) { mutableStateOf(false) }
+    val feedCoverOffsetPx by animateFloatAsState(
+        targetValue = if (feedSettling) 0f else feedDragPx,
+        animationSpec = if (feedSettling && !reduceMotion) spring(0.86f, 300f) else snap(),
+        label = "刷歌封面跟手",
+    )
+    val feedSwipeModifier = Modifier.draggable(
+        state = rememberDraggableState { delta ->
+            val maxDrag = (rootHeightPx * 0.6f).coerceAtLeast(120f)
+            feedDragPx = (feedDragPx + delta).coerceIn(-maxDrag, maxDrag)
+        },
+        orientation = Orientation.Vertical,
+        onDragStarted = {
+            feedSettling = false
+            feedDragPx = 0f
+        },
+        onDragStopped = { velocity ->
+            val dragThreshold = rootHeightPx * 0.09f
+            val velocityThreshold = rootHeightPx * 0.45f
+            if (abs(feedDragPx) > dragThreshold || abs(velocity) > velocityThreshold) {
+                val dir = if (feedDragPx < 0f || (feedDragPx == 0f && velocity < 0f)) 1 else -1
+                feedDirection = dir
+                switchFeedTrack(dir)
+            }
+            feedSettling = true
+            feedDragPx = 0f
+        },
+    )
+
+    // 当前曲目真实封面（优先离线已下载封面，在线未下载时按受保护接口拉取并按 epoch/track 隔离）
+    val currentTrack = currentPlayback?.track
+    val localCoverFile = currentTrack?.trackId?.let { trackId ->
+        completedDownloads.firstOrNull { it.track.trackId == trackId }?.coverFile
+    }
+    val localCoverBitmap = rememberLocalCoverBitmap(localCoverFile, maxSidePx = 720)
+    var onlineCoverBitmap by remember(snapshot.epoch, active.partitionKey, currentTrack?.trackId, currentTrack?.coverId) {
+        mutableStateOf<ImageBitmap?>(null)
+    }
+    LaunchedEffect(
+        snapshot.epoch,
+        active.partitionKey,
+        currentTrack?.trackId,
+        currentTrack?.coverId,
+        localCoverFile?.path,
+        canDownload,
+    ) {
+        val coverId = currentTrack?.coverId
+        if (localCoverFile != null || coverId.isNullOrBlank() || !canDownload) {
+            onlineCoverBitmap = null
+            return@LaunchedEffect
+        }
+        val decoded = withContext(Dispatchers.IO) {
+            downloadCoordinator.fetchCover(snapshot.epoch, active, coverId)?.let { bytes ->
+                decodeBoundedCoverBitmap(bytes, maxSidePx = 720)
+            }
+        }
+        if (coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+            onlineCoverBitmap = decoded
+        }
+    }
+    val currentCoverBitmap = localCoverBitmap ?: onlineCoverBitmap
+
+    // 当前曲目真实详情与歌词（全屏页 0/1/2 共用，严格遵循离线歌词与过期丢弃边界）
+    val currentTrackId = currentTrack?.trackId
+    val currentPlaybackSeq = currentPlayback?.playbackSeq ?: 0L
+    var lyricsAttempt by remember(snapshot.epoch, active.partitionKey, currentTrackId, currentPlaybackSeq) {
+        mutableIntStateOf(0)
+    }
+    var currentDetailTrack by remember(snapshot.epoch, active.partitionKey, currentTrackId, currentPlaybackSeq) {
+        mutableStateOf<MemberTrack?>(null)
+    }
+    var currentLyricsState by remember(snapshot.epoch, active.partitionKey, currentTrackId, currentPlaybackSeq, lyricsAttempt) {
+        mutableStateOf<LyricsLoadState>(LyricsLoadState.Loading)
+    }
+    val useSavedLyrics = currentPlayback != null && (currentPlayback.isLocal || !canDownload)
+    val savedLyricsForCurrent = currentTrackId?.let { id ->
+        completedDownloads.firstOrNull { it.track.trackId == id }?.lyrics
+    }
+    val shouldLoadTrackDetails = currentTrack != null && (playerExpanded || playerFraction > 0f)
+    LaunchedEffect(
+        shouldLoadTrackDetails,
+        snapshot.epoch,
+        active.partitionKey,
+        currentTrackId,
+        currentPlaybackSeq,
+        lyricsAttempt,
+        useSavedLyrics,
+        savedLyricsForCurrent,
+    ) {
+        if (!shouldLoadTrackDetails || currentTrackId == null) return@LaunchedEffect
+        if (useSavedLyrics) {
+            currentLyricsState = LyricsLoadState.Loaded(savedLyricsForCurrent.playbackLyrics())
+            return@LaunchedEffect
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            when (val detail = catalogBrowser.loadTrackDetail(snapshot.epoch, active, currentTrackId)) {
+                is ScopedCallResult.Success -> if (detail.value.id == currentTrackId) {
+                    detail.value to LyricsLoadState.Loaded(detail.value.metadata.lyrics.playbackLyrics())
+                } else {
+                    null to LyricsLoadState.Failed()
+                }
+                is ScopedCallResult.Failure -> null to LyricsLoadState.Failed(detail.reauthRequired)
+                ScopedCallResult.StaleDiscarded -> null to LyricsLoadState.Stale
+            }
+        }
+        val latest = playbackController.currentState()
+        val stillCurrent = coordinator.isCurrent(snapshot.epoch, active.partitionKey) &&
+            latest.partitionKey == active.partitionKey &&
+            latest.playbackSeq == currentPlaybackSeq &&
+            latest.track?.trackId == currentTrackId
+        if (!stillCurrent) return@LaunchedEffect
+        currentDetailTrack = loaded.first
+        currentLyricsState = loaded.second
+        if ((loaded.second as? LyricsLoadState.Failed)?.reauthRequired == true || loaded.second == LyricsLoadState.Stale) {
+            onSnapshotChange(coordinator.currentSnapshot())
+        }
+    }
+
+    // 状态栏图标深浅跟随全屏播放器与浅色歌词页
+    val hostView = LocalView.current
+    val darkStatusBarBackdrop = if (playerFraction > 0.28f) {
+        !(lyricStyle == LyricStyleOption.LIGHT_LIGHTWEIGHT && playerPagerState.currentPage == 2)
+    } else {
+        isDarkTheme
+    }
+    LaunchedEffect(hostView, darkStatusBarBackdrop) {
+        val window = hostView.context.findActivity()?.window ?: return@LaunchedEffect
+        WindowCompat.getInsetsController(window, hostView).isAppearanceLightStatusBars = !darkStatusBarBackdrop
+    }
+    DisposableEffect(hostView, isDarkTheme) {
+        onDispose {
+            val window = hostView.context.findActivity()?.window ?: return@onDispose
+            WindowCompat.getInsetsController(window, hostView).isAppearanceLightStatusBars = !isDarkTheme
+        }
+    }
+
+    // 返回键分层收起：弹层 -> 播放队列 -> 播放器非封面页回封面页 -> 收起全屏播放器
+    BackHandler(enabled = activePlayerSheet != null || showQueueSheet || playerExpanded) {
+        when {
+            activePlayerSheet != null -> activePlayerSheet = null
+            showQueueSheet -> showQueueSheet = false
+            playerExpanded && playerPagerState.currentPage != 1 -> scope.launch {
+                if (reduceMotion) playerPagerState.scrollToPage(1)
+                else playerPagerState.animateScrollToPage(1)
+            }
+            playerExpanded -> collapsePlayer()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onGloballyPositioned {
+                rootWidthPx = it.size.width.coerceAtLeast(1)
+                rootHeightPx = it.size.height.coerceAtLeast(1)
+            },
+    ) {
     Surface(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
         Column(
@@ -332,7 +915,7 @@ fun MultiServerWorkspaceScreen(
                     OutlinedButton(onClick = { showDownloads = true }) { Text("查看离线下载") }
                 }
                 when (currentTab) {
-                    WorkspaceTab.HOME -> HomeScreen(
+                    WorkspaceTab.HOME, WorkspaceTab.FEED -> HomeScreen(
                         playback = currentPlayback,
                         onResume = {
                             val state = currentPlayback
@@ -408,7 +991,10 @@ fun MultiServerWorkspaceScreen(
                                         }
                                         if (!coordinator.isCurrent(snapshot.epoch, active.partitionKey)) return@launch
                                         feedbackMessage = when (result) {
-                                            is ScopedCallResult.Success -> "已加入收藏"
+                                            is ScopedCallResult.Success -> {
+                                                favoriteTrackIds = favoriteTrackIds + track.id
+                                                "已加入收藏"
+                                            }
                                             is ScopedCallResult.Failure -> result.error.detail
                                             ScopedCallResult.StaleDiscarded -> null
                                         }
@@ -670,18 +1256,7 @@ fun MultiServerWorkspaceScreen(
 
             SnackbarHost(hostState = queueFeedback)
 
-            // 底部一体化托盘：悬浮迷你播放条 + M0-H 三栏图标导航（145 ms 填充/描边与文字过渡）
-            val currentTrackCover = currentPlayback?.track?.trackId?.let { trackId ->
-                observedDownloads.firstOrNull {
-                    it.track.trackId == trackId && it.status == DownloadStatus.COMPLETED
-                }?.coverFile
-            }
-            val context = LocalContext.current
-            val reduceMotion = remember(context) {
-                runCatching {
-                    Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-                }.getOrDefault(false)
-            }
+            // 底部一体化托盘：悬浮迷你播放条 + M0-H 四栏图标导航（145 ms 填充/描边与文字过渡）
             // 使用带圆角背景的 Box 而非会裁剪子元素的 Surface，保留迷你条封面上探效果，并将底色延伸至系统手势区（与 M0-H bar.png 一致）
             Box(
                 modifier = Modifier
@@ -692,14 +1267,25 @@ fun MultiServerWorkspaceScreen(
                     ),
             ) {
                 Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-                    if (currentPlayback?.track != null) {
+                    val activeTrackId = currentPlayback?.track?.trackId
+                    if (currentPlayback != null && activeTrackId != null) {
                         MiniPlayerBar(
                             state = currentPlayback,
-                            onExpand = { showNowPlayingDialog = true },
+                            onExpand = {
+                                isFeedMode = false
+                                playerExpanded = true
+                            },
                             onTogglePlayPause = toggleCurrentPlayback,
                             onOpenQueue = { showQueueSheet = true },
                             onRetry = retryPlayback,
-                            coverFile = currentTrackCover,
+                            coverBitmap = currentCoverBitmap,
+                            hideCover = playerFraction >= 1f,
+                            expandModifier = expandDragModifier,
+                            horizontalSwipeModifier = miniHorizontalSwipe,
+                            showFavorite = canDownload && active.favorites,
+                            isFavorite = activeTrackId in favoriteTrackIds,
+                            favoriteBusy = activeTrackId in favoriteBusyIds,
+                            onToggleFavorite = { toggleFavoriteTrack(activeTrackId) },
                         )
                     } else {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -713,6 +1299,7 @@ fun MultiServerWorkspaceScreen(
                         horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
                         val colors = MaterialTheme.colorScheme
+                        val feedContentDesc = stringResource(R.string.nav_feed_cd)
                         for (tab in WorkspaceTab.entries) {
                             val selected = currentTab == tab
                             val interactionSource = remember { MutableInteractionSource() }
@@ -740,12 +1327,25 @@ fun MultiServerWorkspaceScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 58.dp)
+                                    .then(
+                                        if (tab == WorkspaceTab.FEED) {
+                                            Modifier.semantics { contentDescription = feedContentDesc }
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .selectable(
                                         selected = selected,
                                         interactionSource = interactionSource,
                                         indication = null,
                                         role = Role.Tab,
-                                    ) { currentTab = tab }
+                                    ) {
+                                        if (tab == WorkspaceTab.FEED) {
+                                            openFeedMode()
+                                        } else {
+                                            currentTab = tab
+                                        }
+                                    }
                                     .padding(vertical = 6.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center,
@@ -758,7 +1358,11 @@ fun MultiServerWorkspaceScreen(
                                             val k = pulse.value
                                             scaleX = pressScale * (1f - 0.21f * k)
                                             scaleY = pressScale * (1f - 0.24f * k)
-                                            rotationZ = if (tab == WorkspaceTab.LIBRARY) 45f * k else 0f
+                                            rotationZ = when (tab) {
+                                                WorkspaceTab.FEED -> -32f * k
+                                                WorkspaceTab.LIBRARY -> 45f * k
+                                                else -> 0f
+                                            }
                                             translationY = if (tab == WorkspaceTab.HOME || tab == WorkspaceTab.MINE) {
                                                 3.dp.toPx() * k
                                             } else {
@@ -788,6 +1392,124 @@ fun MultiServerWorkspaceScreen(
                 }
             }
         }
+    }
+
+    // M0-H 3 页全屏播放器与刷歌覆盖层（位于工作区之上，随手势连续平滑展开/收起）
+    if (playerFraction > 0f && currentPlayback?.track != null) {
+        val activeTrack = currentPlayback.track
+        val activeTrackId = activeTrack.trackId
+        val isCurrentDownloaded = activeTrackId in completeIds
+        val hasFeedNext = if (!canDownload) completedDownloads.size > 1 else (currentPlayback.canSkipNext || currentPlayback.queue.items.size > 1 || feedCatalogTracks.size > 1)
+        val hasFeedPrev = if (!canDownload) completedDownloads.size > 1 else (currentPlayback.canSkipPrevious || currentPlayback.queue.items.size > 1 || feedCatalogTracks.size > 1)
+
+        FullscreenPlayerOverlay(
+            playback = currentPlayback,
+            fraction = playerFraction,
+            screenHeightPx = rootHeightPx,
+            isFeedMode = isFeedMode,
+            feedDirection = feedDirection,
+            feedCoverOffsetPx = feedCoverOffsetPx,
+            feedSwipeModifier = feedSwipeModifier,
+            collapseDragModifier = expandDragModifier,
+            pagerState = playerPagerState,
+            coverBitmap = currentCoverBitmap,
+            detailTrack = currentDetailTrack,
+            lyricsState = currentLyricsState,
+            onRetryLyrics = { lyricsAttempt++ },
+            offsetMs = lyricOffsets[activeTrackId] ?: 0L,
+            lyricStyle = lyricStyle,
+            fontStep = lyricFontStep,
+            lyricCentered = lyricCentered,
+            showWordTiming = showWordTiming,
+            showBilingual = showBilingual,
+            isFavorite = activeTrackId in favoriteTrackIds,
+            canFavorite = canDownload && active.favorites,
+            favoriteBusy = activeTrackId in favoriteBusyIds,
+            onToggleFavorite = { toggleFavoriteTrack(activeTrackId) },
+            isDownloaded = isCurrentDownloaded,
+            onDownloadClick = {
+                when {
+                    isCurrentDownloaded -> playerToast = "已在离线下载中"
+                    !canDownload -> playerToast = "请联网后下载"
+                    else -> downloadTrack = activeTrack
+                }
+            },
+            onAddToPlaylistClick = {
+                when {
+                    !canDownload -> playerToast = "请联网后加入歌单"
+                    !active.playlists -> playerToast = "当前后台未开启歌单功能"
+                    else -> {
+                        playlistTrack = activeTrack
+                        showPlaylists = true
+                    }
+                }
+            },
+            audioEffectState = audioEffectState,
+            onOpenSheet = { activePlayerSheet = it },
+            onClose = ::collapsePlayer,
+            onTogglePlayPause = toggleCurrentPlayback,
+            onRetryPlayback = retryPlayback,
+            onSeekTo = { posMs ->
+                submitQueueAction { seekTo(posMs, expectedSeq = currentPlayback.playbackSeq) }
+            },
+            onPrevious = {
+                if (isFeedMode) {
+                    feedDirection = -1
+                    switchFeedTrack(-1)
+                } else {
+                    submitQueueAction { skipPrevious(targetEpoch = snapshot.epoch) }
+                }
+            },
+            canPrevious = if (isFeedMode) hasFeedPrev else currentPlayback.canSkipPrevious,
+            onNext = {
+                if (isFeedMode) {
+                    feedDirection = 1
+                    switchFeedTrack(1)
+                } else {
+                    submitQueueAction { skipNext(targetEpoch = snapshot.epoch) }
+                }
+            },
+            canNext = if (isFeedMode) hasFeedNext else currentPlayback.canSkipNext,
+            onOpenQueue = { showQueueSheet = true },
+            onPlayQueueItem = { itemId ->
+                submitQueueAction { playQueueItem(itemId, targetEpoch = snapshot.epoch) }
+            },
+            onCyclePlayMode = {
+                val currentMode = ListeningModeOption.fromQueue(currentPlayback.queue.shuffle, currentPlayback.queue.repeatMode)
+                val modes = ListeningModeOption.entries
+                val nextMode = modes[(modes.indexOf(currentMode) + 1) % modes.size]
+                submitQueueAction {
+                    setShuffle(nextMode.shuffle, targetEpoch = snapshot.epoch)
+                    setRepeatMode(nextMode.repeatMode, targetEpoch = snapshot.epoch)
+                }
+                playerToast = "播放模式：${nextMode.label}"
+            },
+            reduceMotion = reduceMotion,
+        )
+    }
+
+    val toastText = playerToast
+    if (!toastText.isNullOrBlank()) {
+        Surface(
+            modifier = Modifier
+                .align(if (playerFraction > 0.5f) Alignment.TopCenter else Alignment.BottomCenter)
+                .statusBarsPadding()
+                .padding(
+                    top = if (playerFraction > 0.5f) 68.dp else 0.dp,
+                    bottom = if (playerFraction > 0.5f) 0.dp else 138.dp,
+                )
+                .zIndex(3f),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.inverseSurface,
+            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+        ) {
+            Text(
+                text = toastText,
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                fontSize = 13.sp,
+            )
+        }
+    }
     }
 
     if (showDownloads && localData) {
@@ -834,7 +1556,13 @@ fun MultiServerWorkspaceScreen(
     if (showFavorites && canDownload && active.favorites) {
         FavoritesSheet(
             load = { cursor -> withContext(Dispatchers.IO) { personalLibrary.favorites(snapshot.epoch, active, cursor) } },
-            remove = { trackId -> withContext(Dispatchers.IO) { personalLibrary.setFavorite(snapshot.epoch, active, trackId, false) } },
+            remove = { trackId ->
+                val result = withContext(Dispatchers.IO) { personalLibrary.setFavorite(snapshot.epoch, active, trackId, false) }
+                if (result is ScopedCallResult.Success && coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+                    favoriteTrackIds = favoriteTrackIds - trackId
+                }
+                result
+            },
             onPlay = playAsset,
             onDismiss = { showFavorites = false },
         )
@@ -870,54 +1598,31 @@ fun MultiServerWorkspaceScreen(
             offlineTrackIds = completeIds.takeIf { !canDownload },
         )
     }
-    if (showLyricsDialog && currentPlayback?.track != null && pendingFallback == null) {
-        val trackId = currentPlayback.track.trackId
-        PlaybackLyricsDialog(
+
+    val currentSheet = activePlayerSheet
+    if (currentSheet != null && currentPlayback?.track != null && pendingFallback == null) {
+        val activeTrack = currentPlayback.track
+        val activeTrackId = activeTrack.trackId
+        PlayerModalSheets(
+            sheet = currentSheet,
             playback = currentPlayback,
-            epoch = snapshot.epoch,
-            profile = active,
-            catalogBrowser = catalogBrowser,
-            useSavedLyrics = currentPlayback.isLocal || !canDownload,
-            savedLyrics = observedDownloads.firstOrNull { it.track.trackId == trackId && it.status == DownloadStatus.COMPLETED }?.lyrics,
-            offsetMs = lyricOffsets[trackId] ?: 0L,
-            isCurrent = {
-                val latest = playbackController.currentState()
-                coordinator.isCurrent(snapshot.epoch, active.partitionKey) &&
-                    latest.partitionKey == active.partitionKey && latest.playbackSeq == currentPlayback.playbackSeq &&
-                    latest.track?.trackId == trackId
-            },
-            onSessionChanged = { onSnapshotChange(coordinator.currentSnapshot()) },
-            onOffsetChange = { lyricOffsets[trackId] = it },
-            onSeek = { position ->
-                submitQueueAction { seekTo(position, expectedSeq = currentPlayback.playbackSeq) }
-            },
-            onTogglePlayback = toggleCurrentPlayback,
-            onRetryPlayback = retryPlayback,
-            onDismiss = { showLyricsDialog = false },
-        )
-    }
-    if (showNowPlayingDialog && !showQueueSheet && !showLyricsDialog && currentPlayback?.track != null && pendingFallback == null) {
-        NowPlayingDialog(
-            state = currentPlayback,
+            coverBitmap = currentCoverBitmap,
+            lyricsState = currentLyricsState,
+            offsetMs = lyricOffsets[activeTrackId] ?: 0L,
+            onOffsetChange = { lyricOffsets[activeTrackId] = it },
+            lyricStyle = lyricStyle,
+            onLyricStyleChange = { lyricStyle = it },
+            fontStep = lyricFontStep,
+            onFontStepChange = { lyricFontStep = it },
+            lyricCentered = lyricCentered,
+            onLyricCenteredChange = { lyricCentered = it },
+            showWordTiming = showWordTiming,
+            onShowWordTimingChange = { showWordTiming = it },
+            showBilingual = showBilingual,
+            onShowBilingualChange = { showBilingual = it },
+            audioEffectState = audioEffectState,
+            onSelectAudioEffect = { preset -> audioEffects.selectPreset(preset) },
             serverSupportsTranscode = active.transcode && !currentPlayback.isLocal,
-            onDismiss = { showNowPlayingDialog = false },
-            onTogglePlayPause = toggleCurrentPlayback,
-            onSeekTo = { posMs ->
-                submitQueueAction {
-                    seekTo(posMs, expectedSeq = currentPlayback.playbackSeq)
-                }
-            },
-            onPrevious = { submitQueueAction { skipPrevious(targetEpoch = snapshot.epoch) } },
-            onNext = { submitQueueAction { skipNext(targetEpoch = snapshot.epoch) } },
-            onOpenQueue = { showQueueSheet = true },
-            onOpenLyrics = { showLyricsDialog = true },
-            onRetry = retryPlayback,
-            onStop = {
-                submitQueueAction {
-                    stop(expectedSeq = currentPlayback.playbackSeq)
-                }
-                showNowPlayingDialog = false
-            },
             onSelectQuality = { quality ->
                 val targetEpoch = snapshot.epoch
                 val targetProfile = active
@@ -928,6 +1633,89 @@ fun MultiServerWorkspaceScreen(
                             profile = targetProfile,
                             newQuality = quality,
                         )
+                    }
+                }
+            },
+            onSelectListeningMode = { mode ->
+                submitQueueAction {
+                    setShuffle(mode.shuffle, targetEpoch = snapshot.epoch)
+                    setRepeatMode(mode.repeatMode, targetEpoch = snapshot.epoch)
+                }
+                playerToast = "听歌模式：${mode.label}"
+            },
+            onSelectSleepTimer = { minutes ->
+                submitQueueAction { setSleepTimer(minutes, targetEpoch = snapshot.epoch) }
+                playerToast = if (minutes == null) "已关闭睡眠定时" else "已设置 $minutes 分钟后暂停"
+            },
+            onStopAfterCurrent = {
+                submitQueueAction { stopAfterCurrentTrack(targetEpoch = snapshot.epoch) }
+                playerToast = "播完当前曲目后暂停"
+            },
+            onAddToPlaylist = {
+                when {
+                    !canDownload -> playerToast = "请联网后加入歌单"
+                    !active.playlists -> playerToast = "当前后台未开启歌单功能"
+                    else -> {
+                        playlistTrack = activeTrack
+                        showPlaylists = true
+                    }
+                }
+            },
+            onOpenQueue = { showQueueSheet = true },
+            onOpenDetailsPage = {
+                scope.launch {
+                    if (reduceMotion) playerPagerState.scrollToPage(0)
+                    else playerPagerState.animateScrollToPage(0)
+                }
+            },
+            onStopPlayback = {
+                submitQueueAction { stop(expectedSeq = currentPlayback.playbackSeq) }
+                collapsePlayer()
+            },
+            onSwitchSheet = { next -> activePlayerSheet = next },
+            onDismiss = { activePlayerSheet = null },
+        )
+    }
+
+    val emptyFeedMessage = feedEmptyPrompt
+    if (!emptyFeedMessage.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = { feedEmptyPrompt = null },
+            title = { Text("暂无可刷曲目") },
+            text = { Text(emptyFeedMessage) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        feedEmptyPrompt = null
+                        if (!canDownload && localData) {
+                            showDownloads = true
+                        } else {
+                            currentTab = WorkspaceTab.LIBRARY
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(if (!canDownload && localData) "查看离线下载" else "前往曲库")
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (canDownload && localData) {
+                        TextButton(
+                            onClick = {
+                                feedEmptyPrompt = null
+                                showDownloads = true
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("离线下载")
+                        }
+                    }
+                    TextButton(
+                        onClick = { feedEmptyPrompt = null },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("知道了")
                     }
                 }
             },
@@ -1199,4 +1987,10 @@ private fun ServerManagementPanel(
             }
         }
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

@@ -83,6 +83,15 @@ class DownloadCoordinator(
         }
     }
 
+    /** 读取当前活跃账号下曲目的在线封面字节，遵循受保护请求校验且不跨账号缓存。 */
+    fun fetchCover(epoch: Long, profile: SavedServerProfile, coverId: String): ByteArray? {
+        if (coverId.isBlank()) return null
+        val result = sessionCoordinator.executeProtected(epoch, profile) { token ->
+            streamApiClient.fetchDownloadCover(profile.address, profile.cleartextConfirmedOrigin, token, coverId)
+        }
+        return (result as? ScopedCallResult.Success)?.value
+    }
+
     /** 初次开始或从已校验的检查点继续。选择不同档位时，第一份有效响应才替换原数据。 */
     fun start(epoch: Long, profile: SavedServerProfile, track: PlaybackTrack, quality: AudioQuality): Boolean {
         if (!TRACK_ID.matches(track.trackId)) return false
