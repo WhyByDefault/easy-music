@@ -229,7 +229,7 @@ private class ProtectedAudioInput(
     private val source: PlayableAudioSource,
     private val isCurrent: () -> Boolean,
 ) {
-    private val rangeSource = if (source.acceptsRanges && source.contentLength > 0L) {
+    private val rangeSource = if (source.localAudio == null && source.acceptsRanges && source.contentLength > 0L) {
         RangeHttpMediaDataSource(coordinator, streamApiClient, source, ::isCancelled)
     } else {
         null
@@ -255,7 +255,12 @@ private class ProtectedAudioInput(
             val size = if (rangeSource != null) {
                 rangeSource.getSize()
             } else {
-                RandomAccessFile(playbackFile(), "r").also { localFile = it }.length()
+                val downloaded = source.localAudio
+                if (downloaded == null) {
+                    RandomAccessFile(playbackFile(), "r").also { localFile = it }.length()
+                } else {
+                    openCompletedDownload(downloaded).also { localFile = it }.length()
+                }
             }
             position = dataSpec.position
             if (position > size) throw IOException("请求的音频起点超出文件长度")
@@ -305,6 +310,30 @@ private class ProtectedAudioInput(
         rangeSource?.close()
         val destination = synchronized(fileLock) { cachedFile.also { cachedFile = null } }
         destination?.delete()
+    }
+
+    private fun openCompletedDownload(downloaded: LocalAudio): RandomAccessFile {
+        try {
+            val partition = coordinator.partitionStorage.partitionDir(source.profile.partitionKey).canonicalFile
+            val directory = coordinator.partitionStorage.downloadsDir(source.profile.partitionKey).canonicalFile
+            val file = downloaded.file.canonicalFile
+            if (directory.parentFile != partition || !file.path.startsWith(directory.path + File.separator) ||
+                !file.isFile || downloaded.totalBytes <= 0L) throw IOException()
+            checkCurrent()
+            val reader = RandomAccessFile(file, "r")
+            try {
+                if (reader.length() != downloaded.totalBytes) throw IOException()
+                checkCurrent()
+                return reader
+            } catch (failure: IOException) {
+                reader.close()
+                throw failure
+            }
+        } catch (_: IOException) {
+            val failure = PlaybackFailure("本机下载已移除或不完整，请重新下载")
+            fileFailure = failure
+            throw PlaybackReadException(failure)
+        }
     }
 
     private fun playbackFile(): File {

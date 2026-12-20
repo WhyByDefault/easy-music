@@ -46,6 +46,7 @@ data class QueueItem(
     val artist: String,
     val album: String? = null,
     val coverId: String? = null,
+    val localOnly: Boolean = false,
 )
 
 enum class QueueRepeatMode { OFF, ALL, ONE }
@@ -140,6 +141,7 @@ class PartitionStorage(
                 artist = (item["artist"] as? String).orEmpty(),
                 album = item["album"] as? String,
                 coverId = item["coverId"] as? String,
+                localOnly = item["localOnly"] == true,
             )
         }
         val restoredIndex = items.indexOfFirst { (index, _) -> index == currentIndex }
@@ -171,6 +173,7 @@ class PartitionStorage(
                 "artist" to item.artist,
                 "album" to item.album,
                 "coverId" to item.coverId,
+                "localOnly" to item.localOnly,
             )
         }
         val envelope = newEnvelope(key).apply {

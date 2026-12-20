@@ -8,6 +8,7 @@ import app.easymusic.android.playback.AudioRangeChunk
 import app.easymusic.android.playback.AudioStreamApiClient
 import app.easymusic.android.playback.AudioStreamMeta
 import app.easymusic.android.playback.HttpAudioStreamApiClient
+import app.easymusic.android.playback.LocalAudio
 import app.easymusic.android.playback.NetworkRoute
 import app.easymusic.android.playback.PlayableAudioSource
 import app.easymusic.android.playback.PlaybackController
@@ -116,12 +117,14 @@ private class PlaybackAuthClient : SessionApiClient {
 }
 
 private class FakeAudioStreamClient : AudioStreamApiClient {
+    val probeCalls = AtomicInteger(0)
     var transcodeEnabledForAlpha = true
     var passthroughTrackId: String? = null
     var passthroughMime = "audio/mp4"
     var slowProbeTrackId: String? = null
     var slowProbeEntered: CountDownLatch? = null
     var slowProbeGate: CountDownLatch? = null
+    var unreachable = false
 
     override fun probeAudio(
         address: ServerAddress,
@@ -130,6 +133,8 @@ private class FakeAudioStreamClient : AudioStreamApiClient {
         trackId: String,
         quality: AudioQuality,
     ): ApiCallResult<AudioStreamMeta> {
+        probeCalls.incrementAndGet()
+        if (unreachable) return ApiCallResult.Failure(ApiError.Unreachable("后台无法连接"))
         if (trackId == slowProbeTrackId) {
             slowProbeEntered?.countDown()
             slowProbeGate?.await(5, TimeUnit.SECONDS)
@@ -659,6 +664,147 @@ fun main() {
             check(controller.currentState().status == PlaybackStatus.PAUSED)
             check(controller.currentState().queue == nextSnapshot.queue)
             check(coordinator.currentSnapshot().queue == nextSnapshot.queue)
+        }
+        regression("下载入口与断网恢复只读当前完整副本，在线入口仍按其音质播放") {
+            val snapshot = coordinator.currentSnapshot()
+            val active = checkNotNull(snapshot.activeServer)
+            val localTrack = track1.copy(trackId = "track-local")
+            val remoteOnly = track2.copy(trackId = "track-remote")
+            val media = coordinator.partitionStorage.writeDownloadPayload(active.partitionKey, localTrack.trackId, byteArrayOf(42))
+            val local = LocalAudio(media, AudioQuality.AAC_64, "audio/mp4", totalBytes = 1L)
+            val localEngine = FakePlayerEngine()
+            val localApi = FakeAudioStreamClient()
+            val localController = PlaybackController(coordinator, localApi, prefStore, localEngine, logger) { epoch, account, id ->
+                local.takeIf {
+                    coordinator.isCurrent(epoch, account.partitionKey) &&
+                        account.partitionKey == active.partitionKey && id == localTrack.trackId
+                }
+            }
+            try {
+                localController.updateQualityPreferences(QualityPreferences(wifi = AudioQuality.ORIGINAL))
+                localController.playTrack(snapshot.epoch, active, localTrack)
+                check(localApi.probeCalls.get() == 1 && localEngine.preparedSources.last().localAudio == null)
+                localController.playTrack(snapshot.epoch, active, localTrack, localOnly = true)
+                check(localController.currentState().isLocal)
+                check(localController.currentState().actualQualityDisplay() == "AAC 64k · 离线")
+                check(localEngine.preparedSources.last().actualQuality == AudioQuality.AAC_64)
+                check(localEngine.preparedSources.last().localAudio == local && localApi.probeCalls.get() == 1)
+                check(localController.enqueueNext(snapshot.epoch, active, localTrack, localOnly = true))
+                check(localController.appendToQueue(snapshot.epoch, active, remoteOnly))
+                val restored = coordinator.currentSnapshot()
+                check(restored.queue.items.map { it.localOnly } == listOf(true, true, false))
+                localController.skipNext()
+                localController.awaitStatus(PlaybackStatus.PLAYING)
+                check(localController.currentState().isLocal && localApi.probeCalls.get() == 1)
+                localController.setNetworkAvailable(false)
+                localController.skipNext()
+                localController.awaitStatus(PlaybackStatus.ERROR)
+                check(localController.currentState().errorDetail?.contains("离线时无法播放") == true)
+                check(localApi.probeCalls.get() == 1)
+                // 模拟进程终止和再启动。普通曲库条目的队列快照同样使用可用本机副本。
+                localController.playTrack(snapshot.epoch, active, localTrack)
+                localController.seekTo(19_000L)
+                val resumedEngine = FakePlayerEngine()
+                val resumed = PlaybackController(coordinator, localApi, prefStore, resumedEngine, logger) { _, account, id ->
+                    local.takeIf { account.partitionKey == active.partitionKey && id == localTrack.trackId }
+                }
+                try {
+                    resumed.setNetworkAvailable(false)
+                    resumed.restoreQueue(coordinator.currentSnapshot())
+                    check(resumed.currentState().status == PlaybackStatus.PAUSED && resumedEngine.preparedSources.isEmpty())
+                    resumed.resume()
+                    resumed.awaitStatus(PlaybackStatus.PLAYING)
+                    check(resumedEngine.preparedSources.single().startPositionMs == 19_000L && localApi.probeCalls.get() == 1)
+                    val staleCompletion = resumedEngine.complete
+                    val other = profAlpha.takeUnless { it.partitionKey == active.partitionKey } ?: beta
+                    val otherSnapshot = coordinator.switchServer(other.instanceId)
+                    resumed.restoreQueue(otherSnapshot)
+                    staleCompletion()
+                    val otherProfile = checkNotNull(otherSnapshot.activeServer)
+                    resumed.playTrack(otherSnapshot.epoch, otherProfile, localTrack, localOnly = true)
+                    check(resumed.currentState().status == PlaybackStatus.ERROR)
+                    check(resumedEngine.preparedSources.size == 1 && localApi.probeCalls.get() == 1)
+                } finally {
+                    resumed.release()
+                }
+            } finally {
+                localController.release()
+            }
+        }
+        regression("网络仍连接但后台不可达时，读取已完成的本机副本并显示实际档位") {
+            val snapshot = coordinator.currentSnapshot()
+            val active = checkNotNull(snapshot.activeServer)
+            val track = track2.copy(trackId = "track-unreachable")
+            val file = coordinator.partitionStorage.writeDownloadPayload(active.partitionKey, track.trackId, byteArrayOf(1))
+            val audio = LocalAudio(file, AudioQuality.ORIGINAL, "audio/flac", 1L)
+            val unreachableApi = FakeAudioStreamClient().apply { unreachable = true }
+            val player = FakePlayerEngine()
+            val playback = PlaybackController(coordinator, unreachableApi, prefStore, player, logger) { _, account, id ->
+                audio.takeIf { account.partitionKey == active.partitionKey && id == track.trackId }
+            }
+            try {
+                playback.playTrack(snapshot.epoch, active, track)
+                check(playback.currentState().status == PlaybackStatus.PLAYING && playback.currentState().isLocal)
+                check(unreachableApi.probeCalls.get() == 1)
+                check(player.preparedSources.single().localAudio == audio)
+            } finally {
+                playback.release()
+            }
+        }
+        regression("慢探测不阻塞后续播放和入队，队列按界面提交顺序保存") {
+            val snapshot = coordinator.currentSnapshot()
+            val active = checkNotNull(snapshot.activeServer)
+            val slowTrack = track1.copy(trackId = "slow-probe")
+            val audioApi = FakeAudioStreamClient().apply {
+                slowProbeTrackId = slowTrack.trackId
+                slowProbeEntered = CountDownLatch(1)
+                slowProbeGate = CountDownLatch(1)
+            }
+            val player = FakePlayerEngine()
+            val playback = PlaybackController(coordinator, audioApi, prefStore, player, logger)
+            try {
+                playback.playTrack(snapshot.epoch, active, slowTrack, asynchronous = true)
+                check(audioApi.slowProbeEntered!!.await(2, TimeUnit.SECONDS))
+                playback.playTrack(snapshot.epoch, active, track2, asynchronous = true)
+                check(playback.appendToQueue(snapshot.epoch, active, track1))
+                check(coordinator.currentSnapshot().queue.items.map { it.trackId } == listOf(track2.trackId, track1.trackId))
+                playback.awaitStatus(PlaybackStatus.PLAYING)
+                audioApi.slowProbeGate!!.countDown()
+                check(playback.currentState().track == track2)
+                check(player.preparedSources.single().track == track2)
+            } finally {
+                audioApi.slowProbeGate!!.countDown()
+                playback.release()
+            }
+        }
+        regression("未知 401 后仍用本机副本，退出后停止且不可看旧账号队列") {
+            val snapshot = coordinator.currentSnapshot()
+            val active = checkNotNull(snapshot.activeServer)
+            val track = track2.copy(trackId = "track-401")
+            val local = LocalAudio(
+                coordinator.partitionStorage.writeDownloadPayload(active.partitionKey, track.trackId, byteArrayOf(17)),
+                AudioQuality.ORIGINAL, "audio/flac", 1L,
+            )
+            val result = coordinator.executeProtected(snapshot.epoch, active) {
+                ApiCallResult.Failure(ApiError.Unauthorized("token_expired", "模拟认证已过期"))
+            }
+            check(result is app.easymusic.android.session.ScopedCallResult.Failure && result.reauthRequired)
+            val engineOffline = FakePlayerEngine()
+            val offlineApi = FakeAudioStreamClient()
+            val controllerOffline = PlaybackController(coordinator, offlineApi, prefStore, engineOffline, logger) { _, _, _ -> local }
+            try {
+                // 传入变化前的活动档案，仍须以会话当前状态为准且不进入网络调用。
+                controllerOffline.playTrack(snapshot.epoch, active, track)
+                check(controllerOffline.currentState().status == PlaybackStatus.PLAYING && controllerOffline.currentState().isLocal)
+                check(controllerOffline.currentState().reauthRequired)
+                check(offlineApi.probeCalls.get() == 0)
+                coordinator.logoutServer(active.instanceId)
+                check(controllerOffline.currentState().status == PlaybackStatus.IDLE && controllerOffline.currentState().track == null)
+                controllerOffline.playTrack(snapshot.epoch, active, track, localOnly = true)
+                check(engineOffline.preparedSources.size == 1)
+            } finally {
+                controllerOffline.release()
+            }
         }
         check(regressions.isEmpty()) { "回归失败 $regressions" }
 

@@ -11,6 +11,7 @@ import app.easymusic.android.session.SavedServerProfile
 import app.easymusic.android.session.ScopedCallResult
 import app.easymusic.android.session.SessionCoordinator
 import app.easymusic.android.session.SessionStopReason
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -60,6 +61,13 @@ data class FallbackConfirmation(
     val fallbackAcceptsRanges: Boolean,
 )
 
+data class LocalAudio(
+    val file: File,
+    val quality: AudioQuality,
+    val contentType: String,
+    val totalBytes: Long,
+)
+
 data class PlayableAudioSource(
     val playbackSeq: Long,
     val sessionEpoch: Long,
@@ -73,6 +81,7 @@ data class PlayableAudioSource(
     val acceptsRanges: Boolean,
     val startPositionMs: Long = 0L,
     val playWhenReady: Boolean = true,
+    val localAudio: LocalAudio? = null,
 )
 
 data class SleepTimer(val minutes: Int?)
@@ -99,6 +108,8 @@ data class PlaybackState(
     val canUndoQueueMove: Boolean = false,
     val sleepTimer: SleepTimer? = null,
     val playWhenReady: Boolean = false,
+    val networkAvailable: Boolean = true,
+    val isLocal: Boolean = false,
 ) {
     val selectedQuality: AudioQuality? get() = actualQuality ?: requestedQuality
     val canSkipNext: Boolean get() = queue.adjacentItemId(1) != null
@@ -106,7 +117,11 @@ data class PlaybackState(
 
     fun actualQualityDisplay(): String? {
         val actual = actualQuality ?: return null
-        return if (isPassthrough) "${actual.shortLabel} · 直传" else actual.shortLabel
+        return when {
+            isLocal -> "${actual.shortLabel} · 离线"
+            isPassthrough -> "${actual.shortLabel} · 直传"
+            else -> actual.shortLabel
+        }
     }
 }
 
@@ -146,6 +161,7 @@ class PlaybackController(
     private val preferenceStore: QualityPreferenceStore,
     private val engine: AudioPlayerEngine,
     private val logger: SanitizedLogger = SanitizedLogger(),
+    private val findLocalAudio: (Long, SavedServerProfile, String) -> LocalAudio? = { _, _, _ -> null },
 ) {
     private data class Scope(val epoch: Long, val profile: SavedServerProfile) {
         val partition = profile.partitionKey
@@ -207,6 +223,10 @@ class PlaybackController(
         updateState { it.copy(networkRoute = route) }
     }
 
+    fun setNetworkAvailable(available: Boolean) {
+        updateState { it.copy(networkAvailable = available) }
+    }
+
     fun updateQualityPreferences(prefs: QualityPreferences) {
         preferenceStore.save(prefs)
         updateState { it.copy(preferences = prefs) }
@@ -230,7 +250,7 @@ class PlaybackController(
         notifyListeners()
     }
 
-    /** 重建队列并从指定项播放。音质探测在调用方的 I/O 线程执行。 */
+    /** 同步重建并保存队列；界面可异步探测音质，以便后续操作按提交顺序执行。 */
     fun playTrack(
         epoch: Long,
         profile: SavedServerProfile,
@@ -238,10 +258,12 @@ class PlaybackController(
         queueTracks: List<PlaybackTrack> = listOf(track),
         startIndex: Int = 0,
         overrideQuality: AudioQuality? = null,
+        localOnly: Boolean = false,
+        asynchronous: Boolean = false,
     ) {
         val tracks = queueTracks.ifEmpty { listOf(track) }
         val currentIndex = startIndex.coerceIn(0, tracks.lastIndex)
-        val items = tracks.mapIndexed { index, item -> (if (index == currentIndex) track else item).newQueueItem() }
+        val items = tracks.mapIndexed { index, item -> (if (index == currentIndex) track else item).newQueueItem(localOnly) }
         val scope = Scope(epoch, profile)
         val probe = synchronized(stateLock) {
             if (released || !coordinator.isCurrent(epoch, scope.partition)) return
@@ -253,20 +275,20 @@ class PlaybackController(
             lastMove = null
             beginPlaybackLocked(scope, queue, overrideQuality, keepSleepTimer = sameScope)
         }
-        runProbe(probe)
+        if (asynchronous) launchProbe(probe) else runProbe(probe)
     }
 
-    fun enqueueNext(epoch: Long, profile: SavedServerProfile, track: PlaybackTrack): Boolean =
-        addToQueue(Scope(epoch, profile), track, next = true)
+    fun enqueueNext(epoch: Long, profile: SavedServerProfile, track: PlaybackTrack, localOnly: Boolean = false): Boolean =
+        addToQueue(Scope(epoch, profile), track, next = true, localOnly)
 
-    fun appendToQueue(epoch: Long, profile: SavedServerProfile, track: PlaybackTrack): Boolean =
-        addToQueue(Scope(epoch, profile), track, next = false)
+    fun appendToQueue(epoch: Long, profile: SavedServerProfile, track: PlaybackTrack, localOnly: Boolean = false): Boolean =
+        addToQueue(Scope(epoch, profile), track, next = false, localOnly)
 
-    private fun addToQueue(scope: Scope, track: PlaybackTrack, next: Boolean): Boolean {
+    private fun addToQueue(scope: Scope, track: PlaybackTrack, next: Boolean, localOnly: Boolean): Boolean {
         synchronized(stateLock) {
             if (released || !coordinator.isCurrent(scope.epoch, scope.partition)) return false
             val previous = queueForLocked(scope) ?: return false
-            val queue = previous.insert(track.newQueueItem(), next)
+            val queue = previous.insert(track.newQueueItem(localOnly), next)
             if (!persistQueueLocked(scope, queue)) return false
             lastMove = null
             if (playbackScope?.partition != scope.partition || playbackScope?.epoch != scope.epoch || state.track == null) {
@@ -430,6 +452,7 @@ class PlaybackController(
             canUndoQueueMove = lastMove != null,
             sleepTimer = state.sleepTimer.takeIf { keepTimer },
             playWhenReady = playWhenReady,
+            networkAvailable = state.networkAvailable,
         )
         engine.stop()
         return Probe(scope, state)
@@ -452,6 +475,11 @@ class PlaybackController(
         val requested = checkNotNull(request.requestedQuality)
         notifyListeners()
         if (!isPlaybackCurrent(seq, epoch, profile.partitionKey)) return
+        if (request.queue.currentItem?.localOnly == true || !state.networkAvailable ||
+            !profile.health.allowsProtectedNetwork) {
+            startLocalAudio(seq, Scope(epoch, profile), track, requireFile = true)
+            return
+        }
 
         // 探测请求音质（GET + Range: bytes=0-0）
         val probeResult = coordinator.executeProtected(epoch, profile) { token ->
@@ -491,6 +519,7 @@ class PlaybackController(
                 )
             }
             is ScopedCallResult.Failure -> {
+                if (tryLocalAfterNetworkFailure(seq, Scope(epoch, profile), track, probeResult)) return
                 val err = probeResult.error
                 val code = err.code
                 if (requested != AudioQuality.ORIGINAL && isTranscodeFallbackCode(code)) {
@@ -531,13 +560,58 @@ class PlaybackController(
                                 )
                             }
                         }
-                        is ScopedCallResult.Failure -> reportFailure(seq, Scope(epoch, profile), originalProbe.toPlaybackFailure())
+                        is ScopedCallResult.Failure -> {
+                            val scope = Scope(epoch, profile)
+                            if (!tryLocalAfterNetworkFailure(seq, scope, track, originalProbe)) {
+                                reportFailure(seq, scope, originalProbe.toPlaybackFailure())
+                            }
+                        }
                     }
                 } else {
                     reportFailure(seq, Scope(epoch, profile), probeResult.toPlaybackFailure())
                 }
             }
         }
+    }
+
+    private fun tryLocalAfterNetworkFailure(
+        seq: Long,
+        scope: Scope,
+        track: PlaybackTrack,
+        result: ScopedCallResult.Failure,
+    ): Boolean {
+        val offline = !state.networkAvailable
+        if (!offline && !result.reauthRequired && result.error !is ApiError.Unreachable) return false
+        return startLocalAudio(seq, scope, track, requireFile = offline)
+    }
+
+    private fun startLocalAudio(seq: Long, scope: Scope, track: PlaybackTrack, requireFile: Boolean): Boolean {
+        val snapshot = coordinator.currentSnapshot()
+        val profile = snapshot.activeServer
+        if (snapshot.epoch != scope.epoch || profile == null || profile.partitionKey != scope.partition ||
+            !profile.health.allowsOfflineDataAccess || !isPlaybackCurrent(seq, scope.epoch, scope.partition)) return true
+        val audio = findLocalAudio(scope.epoch, profile, track.trackId)
+        if (audio == null) {
+            if (requireFile) {
+                reportFailure(seq, scope, PlaybackFailure(
+                    detail = "此曲目未完成下载，离线时无法播放",
+                    reauthRequired = !profile.health.allowsProtectedNetwork,
+                ))
+            }
+            return requireFile
+        }
+        startEngine(
+            seq = seq,
+            epoch = scope.epoch,
+            profile = profile,
+            track = track,
+            requestedQuality = audio.quality,
+            meta = AudioStreamMeta(audio.quality, audio.contentType, audio.totalBytes, null, false),
+            isPassthrough = false,
+            notice = null,
+            localAudio = audio,
+        )
+        return true
     }
 
     private fun requestFallback(
@@ -764,6 +838,7 @@ class PlaybackController(
             partitionKey = scope?.partition,
             networkRoute = state.networkRoute,
             preferences = state.preferences,
+            networkAvailable = state.networkAvailable,
             queue = queue,
             sleepTimer = state.sleepTimer.takeIf { keepTimer },
             notice = notice,
@@ -804,6 +879,7 @@ class PlaybackController(
         isPassthrough: Boolean,
         notice: String?,
         confirmation: FallbackConfirmation? = null,
+        localAudio: LocalAudio? = null,
     ) {
         val scope = Scope(epoch, profile)
         synchronized(stateLock) {
@@ -818,6 +894,8 @@ class PlaybackController(
                 pendingFallback = null,
                 errorDetail = null,
                 notice = notice,
+                isLocal = localAudio != null,
+                reauthRequired = localAudio != null && !profile.health.allowsProtectedNetwork,
             )
         }
         notifyListeners()
@@ -839,6 +917,7 @@ class PlaybackController(
                     acceptsRanges = meta.acceptsRanges,
                     startPositionMs = state.positionMs,
                     playWhenReady = state.playWhenReady,
+                    localAudio = localAudio,
                 ),
                 onPrepared = { onEnginePrepared(seq, scope, it) },
                 onProgress = { position, duration -> onEngineProgress(seq, scope, position, duration) },

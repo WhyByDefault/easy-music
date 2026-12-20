@@ -5,7 +5,8 @@ import app.easymusic.android.partition.QueueRepeatMode
 import app.easymusic.android.partition.QueueSnapshot
 import java.util.UUID
 
-internal fun PlaybackTrack.newQueueItem() = QueueItem(UUID.randomUUID().toString(), trackId, title, artist, album, coverId)
+internal fun PlaybackTrack.newQueueItem(localOnly: Boolean) =
+    QueueItem(UUID.randomUUID().toString(), trackId, title, artist, album, coverId, localOnly)
 
 internal fun QueueItem.toPlaybackTrack() = PlaybackTrack(trackId, title, artist, album, coverId)
 
