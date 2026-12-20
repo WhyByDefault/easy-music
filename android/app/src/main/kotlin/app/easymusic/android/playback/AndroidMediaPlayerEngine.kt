@@ -359,7 +359,7 @@ internal class RangeHttpMediaDataSource(
 
     private fun failRead(failure: PlaybackFailure): Nothing {
         rangeFailure.compareAndSet(null, failure)
-        throw IOException(failure.detail)
+        throw PlaybackReadException(failure)
     }
 
     private companion object {
@@ -368,7 +368,8 @@ internal class RangeHttpMediaDataSource(
     }
 }
 
-internal class PlaybackReadException(val playbackFailure: PlaybackFailure) : IOException(playbackFailure.detail)
+// Media3 会记录异常，界面使用单独保存的故障详情。
+internal class PlaybackReadException(val playbackFailure: PlaybackFailure) : IOException("音频读取失败")
 
 /** 后台未提供随机读取时，完整校验临时文件后才供解码。 */
 internal fun downloadPlaybackFile(

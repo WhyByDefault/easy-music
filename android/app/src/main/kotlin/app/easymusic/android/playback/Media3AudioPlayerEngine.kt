@@ -248,7 +248,7 @@ private class ProtectedAudioInput(
         private var position = 0L
         private var remaining = 0L
 
-        override fun open(dataSpec: DataSpec): Long {
+        override fun open(dataSpec: DataSpec): Long = sanitizedIo {
             checkCurrent()
             transferInitializing(dataSpec)
             val size = if (rangeSource != null) {
@@ -264,13 +264,13 @@ private class ProtectedAudioInput(
             checkCurrent()
             uri = dataSpec.uri
             transferStarted(dataSpec)
-            return remaining
+            remaining
         }
 
-        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-            if (length == 0) return 0
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int = sanitizedIo {
+            if (length == 0) return@sanitizedIo 0
             checkCurrent()
-            if (remaining == 0L) return C.RESULT_END_OF_INPUT
+            if (remaining == 0L) return@sanitizedIo C.RESULT_END_OF_INPUT
             val requested = minOf(length.toLong(), remaining).toInt()
             val count = rangeSource?.readAt(position, buffer, offset, requested)
                 ?: checkNotNull(localFile).read(buffer, offset, requested)
@@ -279,12 +279,12 @@ private class ProtectedAudioInput(
             position += count
             remaining -= count
             bytesTransferred(count)
-            return count
+            count
         }
 
         override fun getUri(): Uri? = uri
 
-        override fun close() {
+        override fun close() = sanitizedIo {
             try {
                 localFile?.close()
             } finally {
@@ -333,4 +333,17 @@ private class ProtectedAudioInput(
     }
 
     private fun isCancelled(): Boolean = closed || !isCurrent()
+
+    private inline fun <T> sanitizedIo(action: () -> T): T {
+        // ExoPlayer 会输出加载异常。上层状态单独保存业务错误，不传给播放器日志。
+        try {
+            return action()
+        } catch (error: PlaybackReadException) {
+            throw error
+        } catch (_: IOException) {
+            throw IOException("音频读取失败")
+        } catch (_: SecurityException) {
+            throw IOException("音频文件访问失败")
+        }
+    }
 }
