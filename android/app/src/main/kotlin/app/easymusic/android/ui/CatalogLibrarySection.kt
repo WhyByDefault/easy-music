@@ -84,6 +84,7 @@ fun CatalogLibrarySection(
     onSnapshotChange: (ActiveSessionSnapshot) -> Unit,
     onPlayTrack: (tracks: List<MemberTrack>, startIndex: Int) -> Unit,
     onEnqueueTrack: (track: MemberTrack, playNext: Boolean) -> Unit,
+    onDownloadTrack: ((MemberTrack) -> Unit)?,
     onSwitchToAccountTab: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -983,6 +984,7 @@ fun CatalogLibrarySection(
                                             cancelPlayAll()
                                             onEnqueueTrack(track, false)
                                         },
+                                        onDownload = onDownloadTrack?.let { download -> { download(track) } },
                                     )
                                 }
                             }
@@ -1144,6 +1146,7 @@ private fun CatalogTrackRow(
     onPlay: () -> Unit,
     onPlayNext: () -> Unit,
     onAppend: () -> Unit,
+    onDownload: (() -> Unit)?,
 ) {
     val title = track.metadata.title.value
     val artist = track.metadata.artists?.value?.joinToString(" / ").orEmpty().ifBlank { "未知艺人" }
@@ -1224,6 +1227,7 @@ private fun CatalogTrackRow(
                 PlaybackItemMenu(label = "$title，更多播放操作") { dismiss ->
                     PlaybackMenuAction("下一首播放", dismiss, onPlayNext)
                     PlaybackMenuAction("加入队列", dismiss, onAppend)
+                    if (onDownload != null) PlaybackMenuAction("下载", dismiss, onDownload)
                 }
             }
         }

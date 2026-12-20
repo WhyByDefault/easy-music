@@ -48,6 +48,7 @@ fun PlaybackQueueSheet(
     epoch: Long,
     submit: (PlaybackController.() -> Unit) -> Unit,
     onDismiss: () -> Unit,
+    offlineTrackIds: Set<String>? = null,
 ) {
     val queue = state.queue
     val current = queue.currentItem
@@ -160,7 +161,11 @@ fun PlaybackQueueSheet(
                     ) {
                         Text(item.title, color = titleColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(
-                            text = if (selected) "当前队列项 · ${item.artist}" else item.artist,
+                            text = buildString {
+                                if (selected) append("当前队列项 · ")
+                                append(item.artist)
+                                if (offlineTrackIds != null && item.trackId !in offlineTrackIds) append(" · 离线不可播")
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

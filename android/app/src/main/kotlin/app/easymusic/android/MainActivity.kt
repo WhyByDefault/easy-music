@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
                         coordinator = sessionCoordinator,
                         catalogBrowser = app.catalogBrowser,
                         playbackController = playbackController,
+                        downloadCoordinator = app.downloadCoordinator,
                         snapshot = snapshot,
                         onSnapshotChange = { next ->
                             playbackController.restoreQueue(next)

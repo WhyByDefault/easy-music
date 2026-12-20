@@ -5,10 +5,12 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import app.easymusic.android.catalog.CatalogBrowser
 import app.easymusic.android.catalog.HttpCatalogApiClient
+import app.easymusic.android.downloads.DownloadCoordinator
 import app.easymusic.android.partition.PartitionStorage
 import app.easymusic.android.playback.AndroidNetworkRouteMonitor
 import app.easymusic.android.playback.HttpAudioStreamApiClient
 import app.easymusic.android.playback.Media3AudioPlayerEngine
+import app.easymusic.android.playback.LocalAudio
 import app.easymusic.android.playback.PlaybackController
 import app.easymusic.android.playback.QualityPreferenceStore
 import app.easymusic.android.security.AndroidKeyStoreCipher
@@ -37,6 +39,7 @@ class EasyMusicApplication : Application() {
         CatalogBrowser(sessionCoordinator, HttpCatalogApiClient(logger = logger), logger)
     }
     private val streamClient = HttpAudioStreamApiClient(logger = logger)
+    val downloadCoordinator by lazy { DownloadCoordinator(sessionCoordinator, streamClient, catalogBrowser) }
     val playbackEngine by lazy { Media3AudioPlayerEngine(this, sessionCoordinator, streamClient, logger) }
     val playbackController by lazy {
         PlaybackController(
@@ -45,6 +48,11 @@ class EasyMusicApplication : Application() {
             preferenceStore = QualityPreferenceStore(rootDir = storageRoot, logger = logger),
             engine = playbackEngine,
             logger = logger,
+            findLocalAudio = { epoch, profile, trackId ->
+                downloadCoordinator.findCompleted(epoch, profile, trackId)?.let { entry ->
+                    entry.file?.let { file -> LocalAudio(file, entry.quality, entry.contentType, entry.totalBytes) }
+                }
+            },
         ).also { controller ->
             playbackEngine.onExternalPause = {
                 playbackEngine.player.currentMediaItem?.mediaId?.toLongOrNull()?.let { sequence ->
@@ -52,7 +60,7 @@ class EasyMusicApplication : Application() {
                 }
             }
             controller.restoreQueue(sessionCoordinator.currentSnapshot())
-            AndroidNetworkRouteMonitor(this, controller::setNetworkRoute).start()
+            AndroidNetworkRouteMonitor(this, controller::setNetworkRoute).start(controller::setNetworkAvailable)
         }
     }
 }

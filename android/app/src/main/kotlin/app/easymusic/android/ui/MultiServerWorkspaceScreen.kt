@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -47,6 +48,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.easymusic.android.catalog.CatalogBrowser
+import app.easymusic.android.downloads.DownloadCoordinator
+import app.easymusic.android.downloads.DownloadEntry
+import app.easymusic.android.downloads.DownloadStatus
 import app.easymusic.android.partition.PartitionUsageSummary
 import app.easymusic.android.partition.ServerStorageSummary
 import app.easymusic.android.playback.PlaybackController
@@ -61,6 +65,7 @@ import app.easymusic.android.session.SessionHealth
 import app.easymusic.android.ui.components.EasyMusicPrimaryButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -97,6 +102,7 @@ fun MultiServerWorkspaceScreen(
     coordinator: SessionCoordinator,
     catalogBrowser: CatalogBrowser,
     playbackController: PlaybackController,
+    downloadCoordinator: DownloadCoordinator,
     snapshot: ActiveSessionSnapshot,
     onSnapshotChange: (ActiveSessionSnapshot) -> Unit,
     onAddServer: (prefillAddress: String) -> Unit,
@@ -120,8 +126,43 @@ fun MultiServerWorkspaceScreen(
     var showQueueSheet by remember(snapshot.epoch) { mutableStateOf(false) }
     var showLyricsDialog by remember(snapshot.epoch) { mutableStateOf(false) }
     val lyricOffsets = remember(snapshot.epoch, active.partitionKey) { mutableStateMapOf<String, Long>() }
+    var showDownloads by remember(snapshot.epoch) { mutableStateOf(false) }
+    var downloadTrack by remember(snapshot.epoch) { mutableStateOf<PlaybackTrack?>(null) }
     val currentPlayback = playbackState.takeIf {
         it.partitionKey == active.partitionKey && !active.health.isLocalDataLocked
+    }
+    val canDownload = playbackState.networkAvailable && active.health.allowsProtectedNetwork
+    val localData = active.health.allowsOfflineDataAccess
+    val observedDownloads by key(snapshot.epoch, active.partitionKey, localData) {
+        produceState(emptyList<DownloadEntry>(), downloadCoordinator, localData) {
+            if (!localData) return@produceState
+            val changes = Channel<Unit>(Channel.CONFLATED)
+            val listener: () -> Unit = { changes.trySend(Unit) }
+            downloadCoordinator.addListener(listener)
+            changes.trySend(Unit)
+            try {
+                for (change in changes) {
+                    value = withContext(Dispatchers.IO) { downloadCoordinator.entries(snapshot.epoch, active) }
+                }
+            } finally {
+                downloadCoordinator.removeListener(listener)
+                changes.close()
+            }
+        }
+    }
+    val completeIds = remember(observedDownloads) {
+        observedDownloads.filter { it.status == DownloadStatus.COMPLETED }.map { it.track.trackId }.toSet()
+    }
+    val runDownloadAction: (DownloadCoordinator.() -> Boolean) -> Unit = { operation ->
+        scope.launch {
+            val succeeded = withContext(queueDispatcher) {
+                if (!coordinator.isCurrent(snapshot.epoch, active.partitionKey)) false
+                else downloadCoordinator.operation()
+            }
+            if (!succeeded && coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+                feedbackMessage = "操作无法完成，请检查当前账号和任务状态"
+            }
+        }
     }
     val onLatestSnapshotChange by rememberUpdatedState(onSnapshotChange)
 
@@ -229,6 +270,9 @@ fun MultiServerWorkspaceScreen(
                     Spacer(Modifier.height(10.dp))
                 }
 
+                if (localData && currentTab == WorkspaceTab.LIBRARY && !canDownload) {
+                    OutlinedButton(onClick = { showDownloads = true }) { Text("查看离线下载") }
+                }
                 when (currentTab) {
                     WorkspaceTab.LIBRARY -> catalogStateHolder.SaveableStateProvider("catalog") {
                         CatalogLibrarySection(
@@ -281,6 +325,9 @@ fun MultiServerWorkspaceScreen(
                                     }
                                 }
                             },
+                            onDownloadTrack = if (canDownload) {
+                                { track -> downloadTrack = PlaybackTrack.fromMemberTrack(track) }
+                            } else null,
                             onSwitchToAccountTab = { currentTab = WorkspaceTab.MINE },
                         )
                     }
@@ -291,6 +338,12 @@ fun MultiServerWorkspaceScreen(
                             onLogoutClick = { showLogoutDialog = true },
                             onSignInClick = { reloginMode = ReloginMode.RELOGIN },
                         )
+                        if (localData) {
+                            OutlinedButton(
+                                onClick = { showDownloads = true },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("下载") }
+                        }
 
                         Spacer(Modifier.height(14.dp))
 
@@ -553,6 +606,55 @@ fun MultiServerWorkspaceScreen(
         }
     }
 
+    if (showDownloads && localData) {
+        DownloadsSheet(
+            entries = observedDownloads,
+            canDownload = canDownload,
+            onPlay = { track ->
+                showDownloads = false
+                submitQueueAction { playTrack(snapshot.epoch, active, track, localOnly = true) }
+            },
+            onEnqueue = { track, next ->
+                submitQueueAction {
+                    if (next) enqueueNext(snapshot.epoch, active, track, localOnly = true)
+                    else appendToQueue(snapshot.epoch, active, track, localOnly = true)
+                }
+            },
+            onResume = { entry ->
+                runDownloadAction { start(snapshot.epoch, active, entry.track, entry.quality) }
+            },
+            onCancel = { entry ->
+                runDownloadAction { cancel(snapshot.epoch, active, entry.track.trackId) }
+            },
+            onRemove = { entry ->
+                runDownloadAction {
+                    val trackId = entry.track.trackId
+                    val player = playbackController.currentState()
+                    if (player.partitionKey == active.partitionKey && player.isLocal && player.track?.trackId == trackId) {
+                        playbackController.stop(expectedSeq = player.playbackSeq)
+                    }
+                    remove(snapshot.epoch, active, trackId)
+                }
+            },
+            onClearCache = { runDownloadAction { clearPlaybackCache(snapshot.epoch, active) } },
+            onDismiss = { showDownloads = false },
+        )
+    }
+    downloadTrack?.let { track ->
+        if (canDownload) {
+            DownloadQualityDialog(
+                track = track,
+                preferred = playbackState.preferences.download,
+                supportsTranscode = active.transcode,
+                onChoose = { quality ->
+                    downloadTrack = null
+                    runDownloadAction { start(snapshot.epoch, active, track, quality) }
+                },
+                onDismiss = { downloadTrack = null },
+            )
+        }
+    }
+
     // 队列从播放器打开时，关闭弹层即可返回同一曲目和进度。
     val pendingFallback = currentPlayback?.pendingFallback
     if (showQueueSheet && currentPlayback != null && pendingFallback == null) {
@@ -561,6 +663,7 @@ fun MultiServerWorkspaceScreen(
             epoch = snapshot.epoch,
             submit = submitQueueAction,
             onDismiss = { showQueueSheet = false },
+            offlineTrackIds = completeIds.takeIf { !canDownload },
         )
     }
     if (showLyricsDialog && currentPlayback?.track != null && pendingFallback == null) {
@@ -590,7 +693,7 @@ fun MultiServerWorkspaceScreen(
     if (showNowPlayingDialog && !showQueueSheet && !showLyricsDialog && currentPlayback?.track != null && pendingFallback == null) {
         NowPlayingDialog(
             state = currentPlayback,
-            serverSupportsTranscode = active.transcode,
+            serverSupportsTranscode = active.transcode && !currentPlayback.isLocal,
             onDismiss = { showNowPlayingDialog = false },
             onTogglePlayPause = toggleCurrentPlayback,
             onSeekTo = { posMs ->
