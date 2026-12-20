@@ -5,6 +5,7 @@ import app.easymusic.android.security.deleteScopedDirectory
 import app.easymusic.android.security.writeAtomicBytes
 import java.io.File
 import java.security.MessageDigest
+import java.util.UUID
 
 /**
  * 按服务器实例稳定标识与成员稳定标识共同界定的本地隔离分区键。
@@ -72,12 +73,20 @@ data class QueueSnapshot(
     val currentItem: QueueItem? get() = items.getOrNull(currentIndex)
 }
 
+enum class PlayEventStatus { PENDING, CONFIRMED, FAILED }
+
 data class PendingPlayEvent(
     val eventId: String,
     val trackId: String,
     val playedAtUtc: String,
     val durationMs: Long,
-)
+    val status: PlayEventStatus = PlayEventStatus.PENDING,
+    val errorCode: String? = null,
+    val batchId: String? = null,
+) {
+    internal fun samePayload(other: PendingPlayEvent): Boolean =
+        eventId == other.eventId && trackId == other.trackId && playedAtUtc == other.playedAtUtc && durationMs == other.durationMs
+}
 
 /**
  * 单个账号分区的本机存储占用与待办统计（删除前向用户展示）。
@@ -304,43 +313,94 @@ class PartitionStorage(
         if (file.isFile) file.readBytes() else null
     }
 
-    fun readPendingEvents(key: PartitionKey): List<PendingPlayEvent> = synchronized(ioLock) {
+    fun readPendingEvents(key: PartitionKey): List<PendingPlayEvent> =
+        readPlayEventEntries(key).filter { it.status != PlayEventStatus.CONFIRMED }
+
+    fun readPlayEventEntries(key: PartitionKey): List<PendingPlayEvent> = synchronized(ioLock) {
         val obj = readPartitionEnvelope(pendingEventsFile(key), key) ?: return emptyList()
         val arr = obj["events"] as? List<*> ?: return emptyList()
-        val out = ArrayList<PendingPlayEvent>(arr.size)
-        for (entry in arr) {
-            val item = entry as? Map<*, *> ?: continue
-            out.add(
-                PendingPlayEvent(
-                    eventId = (item["eventId"] as? String).orEmpty(),
-                    trackId = (item["trackId"] as? String).orEmpty(),
-                    playedAtUtc = (item["playedAtUtc"] as? String).orEmpty(),
-                    durationMs = (item["durationMs"] as? Number)?.toLong() ?: 0L,
-                )
+        arr.mapNotNull { entry ->
+            val item = entry as? Map<*, *> ?: return@mapNotNull null
+            PendingPlayEvent(
+                eventId = (item["eventId"] as? String).orEmpty(),
+                trackId = (item["trackId"] as? String).orEmpty(),
+                playedAtUtc = (item["playedAtUtc"] as? String).orEmpty(),
+                durationMs = (item["durationMs"] as? Number)?.toLong() ?: 0L,
+                status = PlayEventStatus.entries.firstOrNull { it.name == item["status"] } ?: PlayEventStatus.PENDING,
+                errorCode = item["errorCode"] as? String,
+                batchId = item["batchId"] as? String,
             )
         }
-        out
     }
 
+    /** 旧格式待报记录以未确认状态读取，重复标识不得覆盖原载荷。 */
     fun appendPendingEvent(key: PartitionKey, event: PendingPlayEvent): List<PendingPlayEvent> = synchronized(ioLock) {
-        val current = readPendingEvents(key)
-        if (current.any { it.eventId == event.eventId }) {
-            return current
+        storePlayEvent(key, event)
+        readPendingEvents(key)
+    }
+
+    internal fun storePlayEvent(key: PartitionKey, event: PendingPlayEvent): Boolean = synchronized(ioLock) {
+        val current = readPlayEventEntries(key)
+        val existing = current.firstOrNull { it.eventId == event.eventId }
+        if (existing != null) return existing.samePayload(event)
+        writePlayEvents(key, current + event.copy(status = PlayEventStatus.PENDING, errorCode = null, batchId = null))
+        true
+    }
+
+    /** 发送前原子固定批次成员。响应不确定或进程重启时，仍只读取原批次待报项。 */
+    internal fun claimPlayEventBatch(key: PartitionKey, limit: Int): List<PendingPlayEvent> = synchronized(ioLock) {
+        require(limit in 1..100)
+        val current = readPlayEventEntries(key)
+        val pending = current.filter { it.status == PlayEventStatus.PENDING }
+        val existingBatchId = pending.firstNotNullOfOrNull { it.batchId }
+        if (existingBatchId != null) return pending.filter { it.batchId == existingBatchId }
+        if (pending.isEmpty()) return emptyList()
+        val batchId = UUID.randomUUID().toString()
+        val ids = pending.take(limit).map { it.eventId }.toSet()
+        val next = current.map { event ->
+            if (event.status == PlayEventStatus.PENDING && event.eventId in ids) event.copy(batchId = batchId) else event
         }
-        val next = current + event
-        val arr = next.map { item ->
+        writePlayEvents(key, next)
+        next.filter { it.batchId == batchId }
+    }
+
+    /** 服务端已确认整批，或明确指出应拒绝的单条记录。未明确拒绝的成员仍属原批次。 */
+    internal fun finishPlayEventBatch(
+        key: PartitionKey,
+        submitted: List<PendingPlayEvent>,
+        rejected: Map<Int, String>? = null,
+    ): Boolean = synchronized(ioLock) {
+        val batchId = submitted.firstOrNull()?.batchId ?: return false
+        val current = readPlayEventEntries(key)
+        if (current.filter { it.status == PlayEventStatus.PENDING && it.batchId == batchId } != submitted) return false
+        if (rejected != null && (rejected.isEmpty() || rejected.keys.any { it !in submitted.indices })) return false
+        val results = submitted.mapIndexedNotNull { index, event ->
+            if (rejected == null) {
+                event.eventId to event.copy(status = PlayEventStatus.CONFIRMED, batchId = null)
+            } else {
+                rejected[index]?.let { error ->
+                    event.eventId to event.copy(status = PlayEventStatus.FAILED, errorCode = error, batchId = null)
+                }
+            }
+        }.toMap()
+        writePlayEvents(key, current.map { event -> results[event.eventId] ?: event })
+        true
+    }
+
+    private fun writePlayEvents(key: PartitionKey, entries: List<PendingPlayEvent>) {
+        val arr = entries.map { item ->
             linkedMapOf(
                 "eventId" to item.eventId,
                 "trackId" to item.trackId,
                 "playedAtUtc" to item.playedAtUtc,
                 "durationMs" to item.durationMs,
+                "status" to item.status.name,
+                "errorCode" to item.errorCode,
+                "batchId" to item.batchId,
             )
         }
-        val envelope = newEnvelope(key).apply {
-            put("events", arr)
-        }
+        val envelope = newEnvelope(key).apply { put("events", arr) }
         writeAtomicBytes(pendingEventsFile(key), SimpleJson.encode(envelope).toByteArray(Charsets.UTF_8))
-        return next
     }
 
     fun summarizePartition(key: PartitionKey): PartitionUsageSummary = synchronized(ioLock) {
@@ -406,7 +466,7 @@ class PartitionStorage(
             it.isDirectory && File(it, "state.json").isFile
         } ?: 0
         val (_, cacheBytes) = measureDirFiles(File(dir, "cache"))
-        val pendingCount = countEnvelopeArray(File(dir, "pending_events.json"), "events")
+        val pendingCount = countUnconfirmedEvents(File(dir, "pending_events.json"))
         val queueCount = countEnvelopeArray(File(dir, "queue.json"), "items")
         val searchCount = countEnvelopeArray(File(dir, "search_history.json"), "queries")
         return PartitionUsageSummary(
@@ -439,6 +499,11 @@ class PartitionStorage(
         }
         return count to bytes
     }
+
+    private fun countUnconfirmedEvents(file: File): Int = runCatching {
+        val events = SimpleJson.parseObject(file.readText(Charsets.UTF_8))["events"] as? List<*>
+        events.orEmpty().count { (it as? Map<*, *>)?.get("status") != PlayEventStatus.CONFIRMED.name }
+    }.getOrDefault(0)
 
     private fun countEnvelopeArray(file: File, key: String): Int {
         if (!file.isFile) return 0

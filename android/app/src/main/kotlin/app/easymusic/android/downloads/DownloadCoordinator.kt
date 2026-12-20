@@ -58,7 +58,7 @@ class DownloadCoordinator(
 
     fun entries(epoch: Long, profile: SavedServerProfile): List<DownloadEntry> {
         val partition = profile.partitionKey
-        return sessionCoordinator.withActiveDownloadAccess(epoch, profile) {
+        return sessionCoordinator.withActivePartitionAccess(epoch, profile) {
             synchronized(jobsLock) {
                 storage.records(partition).map { record ->
                     val key = DownloadKey(partition, record.track.trackId)
@@ -77,8 +77,8 @@ class DownloadCoordinator(
 
     fun findCompleted(epoch: Long, profile: SavedServerProfile, trackId: String): DownloadEntry? {
         if (!TRACK_ID.matches(trackId)) return null
-        return sessionCoordinator.withActiveDownloadAccess(epoch, profile) {
-            val record = storage.read(profile.partitionKey, trackId) ?: return@withActiveDownloadAccess null
+        return sessionCoordinator.withActivePartitionAccess(epoch, profile) {
+            val record = storage.read(profile.partitionKey, trackId) ?: return@withActivePartitionAccess null
             if (record.complete) storage.entry(profile.partitionKey, record) else null
         }
     }
@@ -88,7 +88,7 @@ class DownloadCoordinator(
         if (!TRACK_ID.matches(track.trackId)) return false
         val key = DownloadKey(profile.partitionKey, track.trackId)
         val started = try {
-            sessionCoordinator.withActiveDownloadAccess(epoch, profile, requireOnline = true) {
+            sessionCoordinator.withActivePartitionAccess(epoch, profile, requireOnline = true) {
                 synchronized(jobsLock) {
                     if (closed || jobs.containsKey(key) || jobs.size >= MAX_SCHEDULED_DOWNLOADS) return@synchronized false
                     val original = storage.read(key.partition, key.trackId)
@@ -118,7 +118,7 @@ class DownloadCoordinator(
 
     /** 取消当前任务，保留已经写入有效检查点的片段。 */
     fun cancel(epoch: Long, profile: SavedServerProfile, trackId: String): Boolean {
-        val canceled = sessionCoordinator.withActiveDownloadAccess(epoch, profile) {
+        val canceled = sessionCoordinator.withActivePartitionAccess(epoch, profile) {
             synchronized(jobsLock) {
                 val key = DownloadKey(profile.partitionKey, trackId)
                 val job = jobs[key] ?: return@synchronized false
@@ -133,7 +133,7 @@ class DownloadCoordinator(
     /** 由界面确认后调用。仅删除发起操作时的活跃分区中的指定曲目。 */
     fun remove(epoch: Long, profile: SavedServerProfile, trackId: String): Boolean {
         if (!TRACK_ID.matches(trackId)) return false
-        val removed = sessionCoordinator.withActiveDownloadAccess(epoch, profile) {
+        val removed = sessionCoordinator.withActivePartitionAccess(epoch, profile) {
             synchronized(jobsLock) {
                 val key = DownloadKey(profile.partitionKey, trackId)
                 jobs[key]?.let { cancelLocked(key, it) }
@@ -146,7 +146,7 @@ class DownloadCoordinator(
     }
 
     fun clearPlaybackCache(epoch: Long, profile: SavedServerProfile): Boolean {
-        val cleared = sessionCoordinator.withActiveDownloadAccess(epoch, profile) {
+        val cleared = sessionCoordinator.withActivePartitionAccess(epoch, profile) {
             sessionCoordinator.partitionStorage.clearPlaybackCache(profile.partitionKey)
         } == true
         if (cleared) notifyListeners()
@@ -293,14 +293,14 @@ class DownloadCoordinator(
     }
 
     private fun <T> guarded(job: DownloadJob, action: () -> T): T? =
-        sessionCoordinator.withActiveDownloadAccess(job.epoch, job.profile, requireOnline = true) {
+        sessionCoordinator.withActivePartitionAccess(job.epoch, job.profile, requireOnline = true) {
             synchronized(jobsLock) {
                 if (job.canceled || jobs[job.key] !== job) null else action()
             }
         }
 
     private fun isCanceled(job: DownloadJob): Boolean =
-        job.canceled || sessionCoordinator.withActiveDownloadAccess(job.epoch, job.profile, requireOnline = true) { true } != true
+        job.canceled || sessionCoordinator.withActivePartitionAccess(job.epoch, job.profile, requireOnline = true) { true } != true
 
     private fun notifyListeners() {
         listeners.forEach { listener -> runCatching { listener() } }

@@ -806,8 +806,8 @@ class SessionCoordinator(
         return partitionStorage.readDownloadPayload(active.partitionKey, trackId)
     }
 
-    /** 本机下载写入和删除与会话选择串行，禁止旧账号的迟到结果发布。 */
-    internal fun <T> withActiveDownloadAccess(
+    /** 本机分区操作与会话选择串行，禁止旧账号的迟到结果发布。 */
+    internal fun <T> withActivePartitionAccess(
         epoch: Long,
         profile: SavedServerProfile,
         requireOnline: Boolean = false,
