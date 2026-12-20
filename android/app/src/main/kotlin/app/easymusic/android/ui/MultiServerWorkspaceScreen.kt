@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -117,6 +118,8 @@ fun MultiServerWorkspaceScreen(
     var playbackState by remember(playbackController) { mutableStateOf(playbackController.currentState()) }
     var showNowPlayingDialog by remember(snapshot.epoch) { mutableStateOf(false) }
     var showQueueSheet by remember(snapshot.epoch) { mutableStateOf(false) }
+    var showLyricsDialog by remember(snapshot.epoch) { mutableStateOf(false) }
+    val lyricOffsets = remember(snapshot.epoch, active.partitionKey) { mutableStateMapOf<String, Long>() }
     val currentPlayback = playbackState.takeIf {
         it.partitionKey == active.partitionKey && !active.health.isLocalDataLocked
     }
@@ -130,7 +133,10 @@ fun MultiServerWorkspaceScreen(
                 val next = playbackController.currentState()
                 val wasReauthRequired = playbackState.reauthRequired
                 playbackState = next
-                if (next.track == null) showNowPlayingDialog = false
+                if (next.track == null) {
+                    showNowPlayingDialog = false
+                    showLyricsDialog = false
+                }
                 if (next.reauthRequired && !wasReauthRequired) {
                     onLatestSnapshotChange(coordinator.currentSnapshot())
                 }
@@ -158,7 +164,7 @@ fun MultiServerWorkspaceScreen(
     }
     val toggleCurrentPlayback: () -> Unit = {
         submitQueueAction {
-            if (currentState().playbackSeq == currentPlayback?.playbackSeq) togglePlayPause()
+            currentPlayback?.let { togglePlayPause(expectedSeq = it.playbackSeq) }
         }
     }
 
@@ -557,7 +563,31 @@ fun MultiServerWorkspaceScreen(
             onDismiss = { showQueueSheet = false },
         )
     }
-    if (showNowPlayingDialog && !showQueueSheet && currentPlayback?.track != null && pendingFallback == null) {
+    if (showLyricsDialog && currentPlayback?.track != null && pendingFallback == null) {
+        val trackId = currentPlayback.track.trackId
+        PlaybackLyricsDialog(
+            playback = currentPlayback,
+            epoch = snapshot.epoch,
+            profile = active,
+            catalogBrowser = catalogBrowser,
+            offsetMs = lyricOffsets[trackId] ?: 0L,
+            isCurrent = {
+                val latest = playbackController.currentState()
+                coordinator.isCurrent(snapshot.epoch, active.partitionKey) &&
+                    latest.partitionKey == active.partitionKey && latest.playbackSeq == currentPlayback.playbackSeq &&
+                    latest.track?.trackId == trackId
+            },
+            onSessionChanged = { onSnapshotChange(coordinator.currentSnapshot()) },
+            onOffsetChange = { lyricOffsets[trackId] = it },
+            onSeek = { position ->
+                submitQueueAction { seekTo(position, expectedSeq = currentPlayback.playbackSeq) }
+            },
+            onTogglePlayback = toggleCurrentPlayback,
+            onRetryPlayback = retryPlayback,
+            onDismiss = { showLyricsDialog = false },
+        )
+    }
+    if (showNowPlayingDialog && !showQueueSheet && !showLyricsDialog && currentPlayback?.track != null && pendingFallback == null) {
         NowPlayingDialog(
             state = currentPlayback,
             serverSupportsTranscode = active.transcode,
@@ -571,6 +601,7 @@ fun MultiServerWorkspaceScreen(
             onPrevious = { submitQueueAction { skipPrevious(targetEpoch = snapshot.epoch) } },
             onNext = { submitQueueAction { skipNext(targetEpoch = snapshot.epoch) } },
             onOpenQueue = { showQueueSheet = true },
+            onOpenLyrics = { showLyricsDialog = true },
             onRetry = retryPlayback,
             onStop = {
                 submitQueueAction {

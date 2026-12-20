@@ -183,6 +183,7 @@ fun NowPlayingDialog(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onOpenQueue: () -> Unit,
+    onOpenLyrics: () -> Unit,
     onRetry: () -> Unit,
     onStop: () -> Unit,
     onSelectQuality: (AudioQuality) -> Unit,
@@ -422,10 +423,16 @@ fun NowPlayingDialog(
             }
         },
         dismissButton = {
-            TextButton(
-                onClick = onOpenQueue,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) { Text("播放队列") }
+            Row {
+                TextButton(
+                    onClick = onOpenLyrics,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("歌词") }
+                TextButton(
+                    onClick = onOpenQueue,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("播放队列") }
+            }
         },
     )
 }

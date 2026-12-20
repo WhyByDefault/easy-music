@@ -40,6 +40,7 @@ cp android/contract/Wire.kt \
     android/app/src/main/kotlin/app/easymusic/android/catalog/CatalogModels.kt \
     android/app/src/main/kotlin/app/easymusic/android/catalog/CatalogApiClient.kt \
     android/app/src/main/kotlin/app/easymusic/android/catalog/CatalogBrowser.kt \
+    android/app/src/main/kotlin/app/easymusic/android/lyrics/PlaybackLyrics.kt \
     android/app/src/main/kotlin/app/easymusic/android/playback/AudioQuality.kt \
     android/app/src/main/kotlin/app/easymusic/android/playback/AudioStreamApiClient.kt \
     android/app/src/main/kotlin/app/easymusic/android/playback/PlaybackController.kt \
@@ -50,6 +51,7 @@ cp android/contract/Wire.kt \
     android/checks/MultiServerSessionCheck.kt \
     android/checks/AccountManagementCheck.kt \
     android/checks/CatalogBrowseCheck.kt \
+    android/checks/LyricsCheck.kt \
     android/checks/PlaybackQualityCheck.kt \
     "$out/"
 KOTLIN_SRC_DIR="$out" sh scripts/contract/android.sh "$out/client.jar" --compile-only
@@ -58,4 +60,5 @@ java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" MultiServerSessionCheckKt
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" AccountManagementCheckKt
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" CatalogBrowseCheckKt
+java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" LyricsCheckKt
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" PlaybackQualityCheckKt
