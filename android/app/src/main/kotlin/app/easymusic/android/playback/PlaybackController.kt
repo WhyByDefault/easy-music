@@ -402,6 +402,33 @@ class PlaybackController(
         notifyListeners()
     }
 
+    /** 明确下架后移除该曲目的所有队列项，停住正在播放的对应曲目。 */
+    internal fun removeDelistedTrack(epoch: Long, profile: SavedServerProfile, trackId: String): Boolean {
+        val scope = Scope(epoch, profile)
+        val updated = synchronized(stateLock) {
+            if (released) return false
+            coordinator.withActiveDownloadAccess(epoch, profile, requireOnline = true) {
+                val previous = queueForLocked(scope) ?: return@withActiveDownloadAccess false
+                val queue = previous.removeTrack(trackId)
+                if (queue === previous) return@withActiveDownloadAccess true
+                val saved = persistQueueLocked(scope, queue)
+                if (activeScopeLocked(epoch)?.partition == scope.partition) {
+                    if (saved) lastMove = null
+                    if (state.track?.trackId == trackId) {
+                        // 写盘失败也先停止对应音频，下次核对时可以重试持久化。
+                        if (saved) showPausedQueueLocked(scope, queue)
+                        else resetPlaybackLocked(scope = scope, queue = previous)
+                    } else if (saved) {
+                        state = state.copy(queue = queue, canUndoQueueMove = false)
+                    }
+                }
+                saved
+            } == true
+        }
+        notifyListeners()
+        return updated
+    }
+
     fun setShuffle(enabled: Boolean, targetEpoch: Long? = null) = updateQueue(targetEpoch) {
         if (shuffle == enabled) this else this.setShuffle(enabled)
     }

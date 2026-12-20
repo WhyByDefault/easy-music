@@ -133,6 +133,9 @@ internal class DownloadStorage(private val partitions: PartitionStorage) {
     fun remove(key: PartitionKey, trackId: String): Boolean =
         deleteScopedDirectory(partitions.downloadRecordsDir(key), directory(key, trackId))
 
+    fun removeDelisted(key: PartitionKey, trackId: String): Boolean =
+        partitions.deleteSingleTrackPath(partitions.downloadRecordsDir(key), directory(key, trackId))
+
     fun entry(key: PartitionKey, record: DownloadRecord): DownloadEntry {
         val directory = directory(key, record.track.trackId)
         return DownloadEntry(

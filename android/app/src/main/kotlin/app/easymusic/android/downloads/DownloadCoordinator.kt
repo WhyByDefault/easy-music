@@ -153,6 +153,23 @@ class DownloadCoordinator(
         return cleared
     }
 
+    internal fun removeDelistedTrack(epoch: Long, profile: SavedServerProfile, trackId: String): Boolean {
+        if (!TRACK_ID.matches(trackId)) return false
+        val partition = profile.partitionKey
+        val removed = sessionCoordinator.withActiveDownloadAccess(epoch, profile, requireOnline = true) {
+            synchronized(jobsLock) {
+                val key = DownloadKey(partition, trackId)
+                jobs[key]?.let { cancelLocked(key, it) }
+                errors.remove(key)
+                val download = storage.removeDelisted(partition, trackId)
+                val cache = sessionCoordinator.partitionStorage.removeDelistedTrackFiles(partition, trackId)
+                download && cache
+            }
+        } == true
+        notifyListeners()
+        return removed
+    }
+
     override fun close() {
         synchronized(jobsLock) {
             if (closed) return

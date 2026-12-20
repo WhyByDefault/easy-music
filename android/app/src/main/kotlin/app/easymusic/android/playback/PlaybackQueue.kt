@@ -54,6 +54,20 @@ internal fun QueueSnapshot.removeItem(itemId: String): QueueSnapshot {
     return result.copy(currentIndex = remaining.indexOfFirst { it.itemId == currentItem?.itemId })
 }
 
+internal fun QueueSnapshot.removeTrack(trackId: String): QueueSnapshot {
+    val retained = items.filterNot { it.trackId == trackId }
+    if (retained.size == items.size) return this
+    if (retained.isEmpty()) return clearItems()
+    val retainedIds = retained.mapTo(HashSet()) { it.itemId }
+    val updated = copy(items = retained, shuffleOrder = shuffleOrder.filter { it in retainedIds })
+    val current = currentItem
+    if (current != null && current.itemId in retainedIds) {
+        return updated.copy(currentIndex = retained.indexOfFirst { it.itemId == current.itemId })
+    }
+    val next = items.drop(currentIndex + 1).firstOrNull { it.trackId != trackId } ?: retained.last()
+    return updated.selectItem(next.itemId)
+}
+
 internal fun QueueSnapshot.moveItem(itemId: String, toIndex: Int): QueueSnapshot {
     val fromIndex = items.indexOfFirst { it.itemId == itemId }
     if (fromIndex < 0 || toIndex !in items.indices || fromIndex == toIndex) return this

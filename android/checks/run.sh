@@ -62,6 +62,8 @@ cp android/contract/Wire.kt \
     android/checks/PlaybackEventSamplerCheck.kt \
     android/app/src/main/kotlin/app/easymusic/android/downloads/DownloadCoordinator.kt \
     android/app/src/main/kotlin/app/easymusic/android/downloads/DownloadStorage.kt \
+    android/app/src/main/kotlin/app/easymusic/android/reconnect/ReconnectCoordinator.kt \
+    android/checks/ReconnectCheck.kt \
     android/checks/DownloadCheck.kt \
     "$out/"
 KOTLIN_SRC_DIR="$out" sh scripts/contract/android.sh "$out/client.jar" --compile-only
@@ -75,3 +77,4 @@ java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" PlaybackEventSamplerCheckKt
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" DownloadCheckKt
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" PlayEventOutboxCheckKt
+java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" ReconnectCheckKt

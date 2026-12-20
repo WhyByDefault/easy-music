@@ -310,6 +310,7 @@ private class ProtectedAudioInput(
         rangeSource?.close()
         val destination = synchronized(fileLock) { cachedFile.also { cachedFile = null } }
         destination?.delete()
+        destination?.parentFile?.delete()
     }
 
     private fun openCompletedDownload(downloaded: LocalAudio): RandomAccessFile {
@@ -339,7 +340,7 @@ private class ProtectedAudioInput(
     private fun playbackFile(): File {
         synchronized(fileLock) { cachedFile?.let { return it } }
         checkCurrent()
-        val cacheDir = coordinator.partitionStorage.cacheDir(source.profile.partitionKey)
+        val cacheDir = coordinator.partitionStorage.streamCacheDir(source.profile.partitionKey, source.track.trackId)
         cacheDir.mkdirs()
         val destination = File.createTempFile("stream_", ".tmp", cacheDir)
         var retained = false
@@ -356,7 +357,10 @@ private class ProtectedAudioInput(
             fileFailure = error.playbackFailure
             throw error
         } finally {
-            if (!retained) destination.delete()
+            if (!retained) {
+                destination.delete()
+                cacheDir.delete()
+            }
         }
     }
 

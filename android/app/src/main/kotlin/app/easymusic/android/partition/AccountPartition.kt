@@ -4,6 +4,7 @@ import app.easymusic.android.security.SimpleJson
 import app.easymusic.android.security.deleteScopedDirectory
 import app.easymusic.android.security.writeAtomicBytes
 import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -133,6 +134,39 @@ class PartitionStorage(
         File(File(File(rootDir, "partitions"), key.instanceHash), key.userHash)
 
     fun cacheDir(key: PartitionKey): File = File(partitionDir(key), "cache")
+
+    internal fun streamCacheDir(key: PartitionKey, trackId: String): File {
+        require(CACHE_TRACK_ID.matches(trackId))
+        return File(File(cacheDir(key), "streaming"), trackId)
+    }
+
+    internal fun cachedStreamTracks(key: PartitionKey): List<String> = synchronized(ioLock) {
+        File(cacheDir(key), "streaming").list().orEmpty().filter(CACHE_TRACK_ID::matches)
+    }
+
+    internal fun removeDelistedTrackFiles(key: PartitionKey, trackId: String): Boolean = synchronized(ioLock) {
+        if (!CACHE_TRACK_ID.matches(trackId)) return@synchronized false
+        val cached = File(cacheDir(key), "${PartitionKey.sha256Hex(trackId)}.cache")
+        val oldDownload = File(downloadsDir(key), "${PartitionKey.sha256Hex(trackId)}.dl")
+        val removedCache = deleteSingleTrackPath(cacheDir(key), cached)
+        val removedDownload = deleteSingleTrackPath(downloadsDir(key), oldDownload)
+        val streams = streamCacheDir(key, trackId)
+        val removedStreams = deleteSingleTrackPath(checkNotNull(streams.parentFile), streams)
+        removedCache && removedDownload && removedStreams
+    }
+
+    internal fun deleteSingleTrackPath(base: File, target: File): Boolean {
+        // 曲目清理针对精确路径，目录和目标不能转向同分区中的其他文件。
+        if (target.parentFile != base ||
+            generateSequence(target) { it.parentFile }.takeWhile { it != rootDir }.any { Files.isSymbolicLink(it.toPath()) }
+        ) return false
+        if (!target.exists()) return true
+        return runCatching {
+            Files.walk(target.toPath()).use { paths ->
+                paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+            }
+        }.isSuccess
+    }
 
     fun downloadsDir(key: PartitionKey): File = File(partitionDir(key), "downloads")
 
@@ -537,6 +571,7 @@ class PartitionStorage(
     }
 
     private companion object {
+        val CACHE_TRACK_ID = Regex("[0-9a-f]{64}")
         const val DOWNLOAD_RECORDS_DIR = "tracks-v1"
         const val MAX_SEARCH_HISTORY = 30
     }

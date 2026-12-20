@@ -477,7 +477,7 @@ class HttpAudioStreamApiClient(
         actionName: String,
     ): ApiCallResult.Failure {
         val body = connection.errorStream?.use { readBoundedUtf8(it) }.orEmpty()
-        val problem = tryParseProblem(body)
+        val problem = tryParseProblem(body)?.takeIf { it.status == status }
         val effectiveRequestId = problem?.requestId?.takeIf { it.isNotBlank() } ?: requestId
         val err = mapHttpError(status, problem, effectiveRequestId)
         logger.warn(event = "$actionName.http_error", httpStatus = status, errorCode = err.code, requestId = effectiveRequestId)
