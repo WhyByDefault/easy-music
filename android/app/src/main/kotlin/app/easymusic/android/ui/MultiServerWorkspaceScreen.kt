@@ -2,6 +2,7 @@ package app.easymusic.android.ui
 
 import AssetTrack
 import MemberTrack
+import PlaylistSummary
 
 import android.app.Activity
 import android.content.Context
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -46,11 +48,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
@@ -75,6 +81,8 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -86,6 +94,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -191,6 +200,7 @@ fun MultiServerWorkspaceScreen(
 
     var currentTab by rememberSaveable { mutableStateOf(WorkspaceTab.HOME) }
     if (currentTab == WorkspaceTab.FEED) currentTab = WorkspaceTab.HOME
+    var focusCatalogSearchSignal by remember(snapshot.epoch) { mutableIntStateOf(0) }
     var feedbackMessage by remember(snapshot.epoch) { mutableStateOf<String?>(null) }
     val queueFeedback = remember(snapshot.epoch) { SnackbarHostState() }
 
@@ -489,6 +499,92 @@ fun MultiServerWorkspaceScreen(
             miniHorizontalDrag = 0f
         },
     )
+
+    // 首页与「我的」真实数据：按 (epoch, partitionKey) 严格隔离，切账号后自动重置。
+    var homeCatalogTracks by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(emptyList<PlaybackTrack>()) }
+    var homeCatalogLoading by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(false) }
+    var personalPlaylists by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(emptyList<PlaylistSummary>()) }
+    var playlistTrackCounts by remember(snapshot.epoch, active.partitionKey) { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var playlistsRefreshSignal by remember(snapshot.epoch, active.partitionKey) { mutableIntStateOf(0) }
+    var recentHistoryTracks by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(emptyList<PlaybackTrack>()) }
+
+    LaunchedEffect(snapshot.epoch, active.partitionKey, canDownload, completedDownloads) {
+        if (!canDownload) {
+            homeCatalogTracks = completedDownloads.map { it.track }
+            homeCatalogLoading = false
+            return@LaunchedEffect
+        }
+        homeCatalogLoading = true
+        val outcome = withContext(Dispatchers.IO) {
+            catalogBrowser.loadTracksPage(snapshot.epoch, active, limit = 30)
+        }
+        if (coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+            homeCatalogLoading = false
+            when (outcome) {
+                is CatalogPageOutcome.Loaded -> {
+                    val tracks = outcome.items.map { PlaybackTrack.fromMemberTrack(it) }
+                    homeCatalogTracks = tracks
+                    if (feedCatalogTracks.isEmpty()) feedCatalogTracks = tracks
+                }
+                is CatalogPageOutcome.Failure -> {
+                    if (homeCatalogTracks.isEmpty()) {
+                        homeCatalogTracks = completedDownloads.map { it.track }
+                    }
+                    if (outcome.reauthRequired) onSnapshotChange(coordinator.currentSnapshot())
+                }
+                CatalogPageOutcome.StaleDiscarded -> Unit
+            }
+        }
+    }
+
+    LaunchedEffect(snapshot.epoch, active.partitionKey, canDownload, active.playlists, playlistsRefreshSignal) {
+        if (!canDownload || !active.playlists) {
+            personalPlaylists = emptyList()
+            playlistTrackCounts = emptyMap()
+            return@LaunchedEffect
+        }
+        val (loaded, counts) = withContext(Dispatchers.IO) {
+            val items = when (val page = personalLibrary.playlists(snapshot.epoch, active, public = false, cursor = null)) {
+                is ScopedCallResult.Success -> page.value.items
+                else -> emptyList()
+            }
+            val map = LinkedHashMap<String, Int>()
+            for (item in items.take(10)) {
+                val detail = personalLibrary.playlist(snapshot.epoch, active, item.id)
+                if (detail is ScopedCallResult.Success) {
+                    map[item.id] = detail.value.tracks.size
+                }
+            }
+            items to map
+        }
+        if (coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+            personalPlaylists = loaded
+            playlistTrackCounts = counts
+        }
+    }
+
+    LaunchedEffect(snapshot.epoch, active.partitionKey, canDownload, homeCatalogTracks, completedDownloads) {
+        if (!canDownload) {
+            recentHistoryTracks = emptyList()
+            return@LaunchedEffect
+        }
+        val known = (homeCatalogTracks + completedDownloads.map { it.track }).associateBy { it.trackId }
+        val loaded = withContext(Dispatchers.IO) {
+            when (val page = playEvents.loadHistory(snapshot.epoch, active, limit = 12, cursor = null)) {
+                is ScopedCallResult.Success -> {
+                    val distinctIds = page.value.items.map { it.trackId }.distinct().take(6)
+                    distinctIds.mapNotNull { id ->
+                        known[id] ?: (catalogBrowser.loadTrackDetail(snapshot.epoch, active, id) as? ScopedCallResult.Success)
+                            ?.value?.let { PlaybackTrack.fromMemberTrack(it) }
+                    }
+                }
+                else -> emptyList()
+            }
+        }
+        if (coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+            recentHistoryTracks = loaded
+        }
+    }
 
     // 真实曲库刷歌候选池刷新（仅在在线且需要补足刷歌列表时拉取）
     suspend fun loadRealFeedCatalog(): List<PlaybackTrack> {
@@ -917,15 +1013,55 @@ fun MultiServerWorkspaceScreen(
                 when (currentTab) {
                     WorkspaceTab.HOME, WorkspaceTab.FEED -> HomeScreen(
                         playback = currentPlayback,
+                        catalogTracks = homeCatalogTracks,
+                        playlists = personalPlaylists,
+                        recentTracks = recentHistoryTracks,
+                        favoriteTrackIds = favoriteTrackIds,
+                        completeIds = completeIds,
+                        isLoading = homeCatalogLoading,
+                        isOffline = !canDownload,
+                        canFavorite = canDownload && active.favorites,
+                        favoriteBusyIds = favoriteBusyIds,
+                        canAddToPlaylist = canDownload && active.playlists,
+                        onSearchClick = {
+                            currentTab = WorkspaceTab.LIBRARY
+                            focusCatalogSearchSignal++
+                        },
                         onResume = {
                             val state = currentPlayback
                             if (state != null) submitQueueAction { resume(expectedSeq = state.playbackSeq) }
                         },
+                        onPlayTrack = { trackList, index ->
+                            val target = trackList.getOrNull(index) ?: return@HomeScreen
+                            submitQueueAction {
+                                playTrack(
+                                    epoch = snapshot.epoch,
+                                    profile = active,
+                                    track = target,
+                                    queueTracks = trackList,
+                                    startIndex = index,
+                                    localOnly = !canDownload,
+                                    asynchronous = true,
+                                )
+                            }
+                        },
+                        onToggleFavorite = toggleFavoriteTrack,
+                        onAddToPlaylist = { track ->
+                            playlistTrack = track
+                            showPlaylists = true
+                        },
+                        onOpenPlaylists = {
+                            playlistTrack = null
+                            showPlaylists = true
+                        },
+                        onOpenFeed = ::openFeedMode,
                         onOpenDownloads = { showDownloads = true },
                         onOpenLibrary = { currentTab = WorkspaceTab.LIBRARY },
                         downloadsAvailable = localData,
                         serverName = active.address.displayUrl,
                         accountLabel = active.account.displayName,
+                        isDarkTheme = isDarkTheme,
+                        reduceMotion = reduceMotion,
                         canResume = canDownload || currentPlayback?.queue?.currentItem?.trackId in completeIds,
                     )
                     WorkspaceTab.LIBRARY -> catalogStateHolder.SaveableStateProvider("catalog") {
@@ -1008,9 +1144,31 @@ fun MultiServerWorkspaceScreen(
                                 }
                             } else null,
                             onSwitchToAccountTab = { currentTab = WorkspaceTab.MINE },
+                            isOffline = !canDownload,
+                            downloadsAvailable = localData,
+                            onOpenDownloads = { showDownloads = true },
+                            focusSearchSignal = focusCatalogSearchSignal,
                         )
                     }
                     WorkspaceTab.MINE -> {
+                        val mineColors = MaterialTheme.colorScheme
+                        val mineMuted = mineColors.onSurfaceVariant
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.nav_mine),
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = mineColors.onBackground,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!canDownload) {
+                                Text("离线", color = mineMuted, fontSize = 13.sp)
+                            }
+                        }
+
                         // 顶部当前账号与后台卡片（复用公共组件，遵循 M0-H 右侧同位置按钮规则）
                         val healthLabel = when (active.health) {
                             SessionHealth.ACTIVE -> "会话正常"
@@ -1026,19 +1184,285 @@ fun MultiServerWorkspaceScreen(
                             onLogoutClick = { showLogoutDialog = true },
                             onSignInClick = { reloginMode = ReloginMode.RELOGIN },
                         )
-                        if (localData) {
-                            OutlinedButton(
-                                onClick = { showDownloads = true },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("下载") }
-                            OutlinedButton(onClick = { showPlayHistory = true }) { Text("播放历史") }
+
+                        // M0-H 3 图标快捷栏（我的收藏 / 离线下载 / 播放队列，横向 3 等分）
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 14.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 56.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        when {
+                                            !canDownload -> playerToast = "请联网后查看收藏"
+                                            !active.favorites -> playerToast = "当前后台未开启收藏功能"
+                                            else -> showFavorites = true
+                                        }
+                                    }
+                                    .padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Favorite,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(24.dp),
+                                    tint = mineColors.onBackground,
+                                )
+                                Text("我的收藏", modifier = Modifier.padding(top = 6.dp), fontSize = 13.sp, color = mineColors.onBackground)
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 56.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        if (localData) showDownloads = true
+                                        else playerToast = "当前账号本机数据已锁定"
+                                    }
+                                    .padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.download),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(24.dp),
+                                    tint = mineColors.onBackground,
+                                )
+                                Text("离线下载", modifier = Modifier.padding(top = 6.dp), fontSize = 13.sp, color = mineColors.onBackground)
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 56.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        if (currentPlayback != null) showQueueSheet = true
+                                        else playerToast = "暂无播放队列"
+                                    }
+                                    .padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.playlist_play_round),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(24.dp),
+                                    tint = mineColors.onBackground,
+                                )
+                                Text("播放队列", modifier = Modifier.padding(top = 6.dp), fontSize = 13.sp, color = mineColors.onBackground)
+                            }
                         }
-                        if (canDownload && active.favorites) {
-                            OutlinedButton(onClick = { showFavorites = true }) { Text("收藏") }
+
+                        // 「我的歌单」封面行列表（含管理与公开歌单订阅入口）
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "我的歌单",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = mineColors.onBackground,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (canDownload && active.playlists) {
+                                TextButton(
+                                    onClick = {
+                                        playlistTrack = null
+                                        showPlaylists = true
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text("管理 / 订阅 ›", fontSize = 13.sp)
+                                }
+                            }
                         }
-                        if (canDownload && active.playlists) {
-                            OutlinedButton(onClick = { playlistTrack = null; showPlaylists = true }) { Text("歌单") }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = mineColors.surface,
+                        ) {
+                            when {
+                                !canDownload -> {
+                                    Text(
+                                        text = "离线模式下暂不支持管理在线歌单",
+                                        modifier = Modifier.padding(16.dp),
+                                        fontSize = 13.sp,
+                                        color = mineMuted,
+                                    )
+                                }
+                                !active.playlists -> {
+                                    Text(
+                                        text = "当前后台未开启歌单功能",
+                                        modifier = Modifier.padding(16.dp),
+                                        fontSize = 13.sp,
+                                        color = mineMuted,
+                                    )
+                                }
+                                personalPlaylists.isEmpty() -> {
+                                    ListItem(
+                                        leadingContent = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(mineColors.surfaceVariant),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(painterResource(R.drawable.playlist_play_round), null, tint = mineMuted)
+                                            }
+                                        },
+                                        headlineContent = { Text("还没有个人歌单") },
+                                        supportingContent = { Text("点此新建歌单或查看公开订阅", fontSize = 12.sp) },
+                                        trailingContent = { Text("›", color = mineMuted) },
+                                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                        modifier = Modifier.clickable {
+                                            playlistTrack = null
+                                            showPlaylists = true
+                                        },
+                                    )
+                                }
+                                else -> {
+                                    Column {
+                                        personalPlaylists.forEachIndexed { idx, playlist ->
+                                            if (idx > 0) HorizontalDivider(color = mineColors.outlineVariant)
+                                            ListItem(
+                                                leadingContent = {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(48.dp)
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(mineColors.surfaceVariant),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Icon(painterResource(R.drawable.playlist_play_round), null, tint = mineMuted)
+                                                    }
+                                                },
+                                                headlineContent = {
+                                                    Text(playlist.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                },
+                                                trailingContent = {
+                                                    val countText = playlistTrackCounts[playlist.id]?.let { "$it 首" }
+                                                        ?: if (playlist.public) "公开" else "私密"
+                                                    Text("$countText   ›", color = mineMuted, fontSize = 13.sp)
+                                                },
+                                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                                modifier = Modifier.clickable {
+                                                    playlistTrack = null
+                                                    showPlaylists = true
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
+
+                        // 「最近播放」3 列圆角方形封面卡片（绑定真实播放历史）
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "最近播放",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = mineColors.onBackground,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (localData) {
+                                TextButton(
+                                    onClick = { showPlayHistory = true },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) {
+                                    Text("播放历史 ›", fontSize = 13.sp)
+                                }
+                            }
+                        }
+                        if (recentHistoryTracks.isEmpty()) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                color = mineColors.surface,
+                            ) {
+                                Text(
+                                    text = if (canDownload) "暂无最近播放记录，播放曲目后将在此展示" else "联网后可同步并查看最近播放记录",
+                                    modifier = Modifier.padding(16.dp),
+                                    fontSize = 13.sp,
+                                    color = mineMuted,
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                val topRecent = recentHistoryTracks.take(3)
+                                topRecent.forEachIndexed { idx, track ->
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable {
+                                                submitQueueAction {
+                                                    playTrack(
+                                                        epoch = snapshot.epoch,
+                                                        profile = active,
+                                                        track = track,
+                                                        queueTracks = topRecent,
+                                                        startIndex = idx,
+                                                        asynchronous = true,
+                                                    )
+                                                }
+                                            },
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(1f)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(mineColors.surfaceVariant),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.album_light),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(36.dp),
+                                                tint = mineMuted,
+                                            )
+                                        }
+                                        Text(
+                                            text = track.title,
+                                            modifier = Modifier.padding(top = 6.dp),
+                                            fontSize = 13.sp,
+                                            color = mineColors.onBackground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                repeat((3 - topRecent.size).coerceAtLeast(0)) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+
+                        // 正式设置区（外观主题 / 音质偏好 / 多后台切换 / 会话与安全管理）
+                        Spacer(Modifier.height(18.dp))
+                        Text(
+                            text = "设置",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = mineColors.onBackground,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
                         ThemePreferenceSection(themePreference, onThemeChange)
 
                         Spacer(Modifier.height(14.dp))
@@ -1551,7 +1975,10 @@ fun MultiServerWorkspaceScreen(
             personalLibrary, snapshot.epoch, active, playlistTrack,
             currentPlayback?.queue?.items.orEmpty().map { PlaybackTrack(it.trackId, it.title, it.artist) },
             playAsset,
-        ) { showPlaylists = false }
+        ) {
+            showPlaylists = false
+            playlistsRefreshSignal++
+        }
     }
     if (showFavorites && canDownload && active.favorites) {
         FavoritesSheet(

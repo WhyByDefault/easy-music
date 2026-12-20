@@ -20,8 +20,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -39,6 +43,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,8 +96,18 @@ fun CatalogLibrarySection(
     onAddToPlaylist: ((MemberTrack) -> Unit)?,
     onSwitchToAccountTab: () -> Unit,
     modifier: Modifier = Modifier,
+    isOffline: Boolean = false,
+    downloadsAvailable: Boolean = false,
+    onOpenDownloads: () -> Unit = {},
+    focusSearchSignal: Int = 0,
 ) {
     val scope = rememberCoroutineScope()
+    val searchFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(focusSearchSignal) {
+        if (focusSearchSignal > 0) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
 
     var selectedTab by rememberSaveable(active.instanceId, active.account.userId) {
         mutableStateOf(CatalogBrowseTab.TRACKS)
@@ -524,6 +540,15 @@ fun CatalogLibrarySection(
 
         Spacer(Modifier.height(12.dp))
 
+        WorkspaceSearchTopBar(
+            isOffline = isOffline,
+            onSearchClick = { runCatching { searchFocusRequester.requestFocus() } },
+            onOpenDownloads = onOpenDownloads,
+            downloadsAvailable = downloadsAvailable,
+        )
+
+        Spacer(Modifier.height(10.dp))
+
         // 多词搜索栏 + 模糊匹配开关
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -534,7 +559,9 @@ fun CatalogLibrarySection(
                 onValueChange = { searchInput = it },
                 label = "搜索曲库（支持多词与拼音）",
                 placeholder = "歌名、艺人、专辑或拼音",
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(searchFocusRequester),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { submitSearch(searchInput) }),
             )
@@ -1179,6 +1206,18 @@ private fun CatalogTrackRow(
             shape = RoundedCornerShape(10.dp),
         ) {
             Text(if (isCurrentPlaying) "播放中" else "播放", fontSize = 12.sp)
+        }
+        if (!unavailable && onPlaylist != null) {
+            IconButton(
+                onClick = onPlaylist,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "添加到歌单",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         if (!unavailable) {
             PlaybackItemMenu(label = "$title，更多播放操作") { dismiss ->
