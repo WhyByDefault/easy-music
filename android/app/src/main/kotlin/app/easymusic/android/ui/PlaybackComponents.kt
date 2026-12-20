@@ -1,22 +1,37 @@
 package app.easymusic.android.ui
 
+import android.provider.Settings
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -32,12 +47,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.easymusic.android.R
 import app.easymusic.android.playback.AudioQuality
 import app.easymusic.android.playback.FallbackConfirmation
 import app.easymusic.android.playback.NetworkRoute
@@ -46,126 +73,247 @@ import app.easymusic.android.playback.PlaybackStatus
 import app.easymusic.android.playback.QualityPreferences
 import app.easymusic.android.playback.formatAudioMimeLabel
 import app.easymusic.android.playback.formatMediaBytes
+import app.easymusic.android.ui.components.TrackCoverThumbnail
+import app.easymusic.android.ui.components.rememberLocalCoverBitmap
+import java.io.File
 import java.util.Locale
 
 /**
- * 悬浮迷你播放条（遵循 M0-H 基线，常驻底部导航上方，展示当前曲目、实际音质档位与播放控制）。
+ * 悬浮迷你播放条（遵循 M0-H 基线）：
+ * - 位于底部导航栏上方，支持点按或上拖展开播放器；
+ * - 左侧 52 dp 上探圆角封面带环形进度描边（无真实封面时使用专辑矢量占位）；
+ * - 右侧提供 130 ms 交叉淡入播放/暂停图标按钮与播放队列图标入口，保留错误重试与回退确认状态。
  */
 @Composable
 fun MiniPlayerBar(
     state: PlaybackState,
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onOpenQueue: () -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
+    coverFile: File? = null,
 ) {
     val track = state.track ?: return
-    Surface(
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val reduceMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+    val coverBitmap = rememberLocalCoverBitmap(coverFile, maxSidePx = 192)
+    val progress = if (state.durationMs > 0L) {
+        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+    val dragThresholdPx = with(density) { 28.dp.toPx() }
+    val maxPullPx = with(density) { 40.dp.toPx() }
+    val dragState = rememberDraggableState { delta ->
+        dragOffsetPx = (dragOffsetPx + delta).coerceIn(-maxPullPx, 0f)
+    }
+
+    val barShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+    val colors = MaterialTheme.colorScheme
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .clickable(onClick = onExpand),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        shadowElevation = 2.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            .heightIn(min = 58.dp)
+            .graphicsLayer {
+                translationY = if (reduceMotion) 0f else dragOffsetPx * 0.25f
+            }
+            .background(colors.onSurface.copy(alpha = 0.035f), barShape)
+            .draggable(
+                state = dragState,
+                orientation = Orientation.Vertical,
+                onDragStopped = { velocity ->
+                    val shouldExpand = dragOffsetPx <= -dragThresholdPx || velocity < -600f
+                    dragOffsetPx = 0f
+                    if (shouldExpand) onExpand()
+                },
+            )
+            .clickable(onClickLabel = "展开播放器", onClick = onExpand)
+            .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
+        // 52 dp 封面（轻度上探出播放条上缘）+ 绕圆角封面的进度描边
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .size(52.dp)
+                .offset(y = (-8).dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            TrackCoverThumbnail(
+                cover = coverBitmap,
+                size = 52.dp,
+                cornerRadius = 8.dp,
+                isHighlighted = state.status == PlaybackStatus.PLAYING,
+            )
+            if (progress > 0f) {
+                val progressColor = colors.primary
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val strokeWidth = 2.dp.toPx()
+                    val half = strokeWidth / 2f
+                    val path = Path().apply {
+                        addRoundRect(
+                            RoundRect(
+                                left = half,
+                                top = half,
+                                right = size.width - half,
+                                bottom = size.height - half,
+                                cornerRadius = CornerRadius(7.dp.toPx()),
+                            ),
+                        )
+                    }
+                    val measure = PathMeasure().apply { setPath(path, forceClosed = true) }
+                    val segment = Path()
+                    measure.getSegment(0f, measure.length * progress, segment, startWithMoveTo = true)
+                    drawPath(segment, color = progressColor, style = Stroke(width = strokeWidth))
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 12.dp, end = 4.dp),
+        ) {
+            val headline = buildAnnotatedString {
+                append(track.title)
+                if (track.artist.isNotBlank()) {
+                    val splitStart = length
+                    append("  ·  ")
+                    append(track.artist)
+                    addStyle(
+                        SpanStyle(
+                            color = colors.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Normal,
+                        ),
+                        start = splitStart,
+                        end = length,
+                    )
+                }
+            }
+            Text(
+                text = headline,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            val qualityBadge = state.actualQualityDisplay()
+            val statusNote = when (state.status) {
+                PlaybackStatus.LOADING -> if (state.playWhenReady) "正在加载音频…" else "正在加载 · 已暂停"
+                PlaybackStatus.AWAITING_FALLBACK_CONFIRM -> "等待确认超预算音质回退…"
+                PlaybackStatus.ERROR -> state.errorDetail ?: "播放失败"
+                PlaybackStatus.COMPLETED -> "已播完"
+                PlaybackStatus.PLAYING, PlaybackStatus.PAUSED -> {
+                    val posText = formatDurationMs(state.positionMs)
+                    val durText = if (state.durationMs > 0L) formatDurationMs(state.durationMs) else "--:--"
+                    "$posText / $durText"
+                }
+                PlaybackStatus.IDLE -> null
+            }
+            if (!qualityBadge.isNullOrBlank() || !statusNote.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = track.title,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    val qualityBadge = state.actualQualityDisplay()
                     if (!qualityBadge.isNullOrBlank()) {
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(5.dp),
+                            color = colors.secondaryContainer,
                         ) {
                             Text(
                                 text = qualityBadge,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = colors.onSecondaryContainer,
                             )
                         }
                     }
-                }
-                Spacer(Modifier.height(2.dp))
-                val subtitle = when (state.status) {
-                    PlaybackStatus.LOADING -> if (state.playWhenReady) "正在加载音频…" else "正在加载 · 已暂停"
-                    PlaybackStatus.AWAITING_FALLBACK_CONFIRM -> "等待确认超预算音质回退…"
-                    PlaybackStatus.ERROR -> state.errorDetail ?: "播放失败"
-                    PlaybackStatus.COMPLETED -> "${track.artist} · 已播完"
-                    PlaybackStatus.PLAYING, PlaybackStatus.PAUSED -> {
-                        val posText = formatDurationMs(state.positionMs)
-                        val durText = if (state.durationMs > 0L) formatDurationMs(state.durationMs) else "--:--"
-                        "${track.artist} · $posText / $durText"
+                    if (!statusNote.isNullOrBlank()) {
+                        Text(
+                            text = statusNote,
+                            fontSize = 11.sp,
+                            color = if (state.status == PlaybackStatus.ERROR) {
+                                colors.error
+                            } else {
+                                colors.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                    PlaybackStatus.IDLE -> track.artist
                 }
-                Text(
-                    text = subtitle,
-                    fontSize = 12.sp,
-                    color = if (state.status == PlaybackStatus.ERROR) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
+        }
 
-            Spacer(Modifier.width(8.dp))
-
-            when (state.status) {
-                PlaybackStatus.ERROR, PlaybackStatus.COMPLETED -> {
-                    OutlinedButton(
-                        onClick = onRetry,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text(if (state.status == PlaybackStatus.COMPLETED) "重播" else "重试")
-                    }
+        when (state.status) {
+            PlaybackStatus.ERROR, PlaybackStatus.COMPLETED -> {
+                OutlinedButton(
+                    onClick = onRetry,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text(if (state.status == PlaybackStatus.COMPLETED) "重播" else "重试", fontSize = 12.sp)
                 }
-                PlaybackStatus.LOADING, PlaybackStatus.PLAYING, PlaybackStatus.PAUSED -> {
-                    Button(
-                        onClick = onTogglePlayPause,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        val willPlay = if (state.status == PlaybackStatus.LOADING) state.playWhenReady else state.status == PlaybackStatus.PLAYING
-                        Text(if (willPlay) "暂停" else "播放")
-                    }
-                }
-                PlaybackStatus.AWAITING_FALLBACK_CONFIRM -> {
-                    OutlinedButton(
-                        onClick = onExpand,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("确认")
-                    }
-                }
-                PlaybackStatus.IDLE -> Unit
             }
+            PlaybackStatus.AWAITING_FALLBACK_CONFIRM -> {
+                OutlinedButton(
+                    onClick = onExpand,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("确认", fontSize = 12.sp)
+                }
+            }
+            PlaybackStatus.LOADING, PlaybackStatus.PLAYING, PlaybackStatus.PAUSED, PlaybackStatus.IDLE -> {
+                val willPlay = when (state.status) {
+                    PlaybackStatus.LOADING -> state.playWhenReady
+                    PlaybackStatus.PLAYING -> true
+                    PlaybackStatus.PAUSED, PlaybackStatus.IDLE -> false
+                    else -> false
+                }
+                val iconRes = if (willPlay) R.drawable.pause_round else R.drawable.play_arrow_round
+                val label = if (willPlay) "暂停" else "播放"
+                IconButton(
+                    onClick = onTogglePlayPause,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Crossfade(
+                        targetState = iconRes,
+                        animationSpec = if (reduceMotion) snap() else tween(130),
+                        label = "迷你条播放图标",
+                    ) { resId ->
+                        Icon(
+                            painter = painterResource(resId),
+                            contentDescription = label,
+                            modifier = Modifier.size(30.dp),
+                            tint = colors.onSurface,
+                        )
+                    }
+                }
+            }
+        }
+
+        IconButton(
+            onClick = onOpenQueue,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.thin_queue),
+                contentDescription = "播放队列",
+                modifier = Modifier.size(24.dp),
+                tint = colors.onSurface,
+            )
         }
     }
 }

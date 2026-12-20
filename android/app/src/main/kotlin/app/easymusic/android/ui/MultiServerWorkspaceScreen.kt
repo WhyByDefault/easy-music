@@ -2,9 +2,20 @@ package app.easymusic.android.ui
 
 import AssetTrack
 
+import android.provider.Settings
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -17,8 +28,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +39,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
@@ -48,6 +62,9 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -72,6 +89,7 @@ import app.easymusic.android.session.SavedServerProfile
 import app.easymusic.android.session.ScopedCallResult
 import app.easymusic.android.session.SessionCoordinator
 import app.easymusic.android.session.SessionHealth
+import app.easymusic.android.ui.components.EasyMusicAccountCard
 import app.easymusic.android.ui.components.EasyMusicPrimaryButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -79,10 +97,14 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class WorkspaceTab(val label: Int) {
-    HOME(R.string.nav_home),
-    LIBRARY(R.string.nav_library),
-    MINE(R.string.nav_mine),
+private enum class WorkspaceTab(
+    val label: Int,
+    val outlineIcon: Int,
+    val filledIcon: Int,
+) {
+    HOME(R.string.nav_home, R.drawable.home_light, R.drawable.home_materialicons),
+    LIBRARY(R.string.nav_library, R.drawable.album_light, R.drawable.album_materialicons),
+    MINE(R.string.nav_mine, R.drawable.person_light, R.drawable.person_materialicons),
 }
 
 private enum class ReloginMode {
@@ -261,7 +283,7 @@ fun MultiServerWorkspaceScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .safeDrawingPadding()
+                .statusBarsPadding()
                 .imePadding(),
         ) {
             // 主滚动内容区域
@@ -403,9 +425,18 @@ fun MultiServerWorkspaceScreen(
                         )
                     }
                     WorkspaceTab.MINE -> {
-                        // 顶部当前账号与后台卡片（遵循 M0-H：右侧同位置登录后描边「退出登录」，退出/失效后主色「登录服务器」）
-                        CurrentAccountCard(
-                            active = active,
+                        // 顶部当前账号与后台卡片（复用公共组件，遵循 M0-H 右侧同位置按钮规则）
+                        val healthLabel = when (active.health) {
+                            SessionHealth.ACTIVE -> "会话正常"
+                            SessionHealth.REAUTH_REQUIRED -> "会话待重新验证（离线下载可用）"
+                            SessionHealth.SIGNED_OUT -> "已退出登录（本机数据已锁定）"
+                            SessionHealth.LOCKED -> "会话已撤销或禁用（本机数据已锁定）"
+                        }
+                        EasyMusicAccountCard(
+                            displayName = active.account.displayName,
+                            subtitle = "@${active.account.username} · ${active.address.displayUrl}",
+                            statusText = "实例 ${active.instanceId.take(12)} · $healthLabel",
+                            isSignedIn = active.health == SessionHealth.ACTIVE,
                             onLogoutClick = { showLogoutDialog = true },
                             onSignInClick = { reloginMode = ReloginMode.RELOGIN },
                         )
@@ -639,45 +670,119 @@ fun MultiServerWorkspaceScreen(
 
             SnackbarHost(hostState = queueFeedback)
 
-            // 悬浮迷你播放条（常驻底部导航上方）
-            if (currentPlayback?.track != null) {
-                MiniPlayerBar(
-                    state = currentPlayback,
-                    onExpand = { showNowPlayingDialog = true },
-                    onTogglePlayPause = toggleCurrentPlayback,
-                    onRetry = retryPlayback,
-                )
+            // 底部一体化托盘：悬浮迷你播放条 + M0-H 三栏图标导航（145 ms 填充/描边与文字过渡）
+            val currentTrackCover = currentPlayback?.track?.trackId?.let { trackId ->
+                observedDownloads.firstOrNull {
+                    it.track.trackId == trackId && it.status == DownloadStatus.COMPLETED
+                }?.coverFile
             }
-
-            // 底部等宽导航栏（M0-H 基线）
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surface,
+            val context = LocalContext.current
+            val reduceMotion = remember(context) {
+                runCatching {
+                    Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+                }.getOrDefault(false)
+            }
+            // 使用带圆角背景的 Box 而非会裁剪子元素的 Surface，保留迷你条封面上探效果，并将底色延伸至系统手势区（与 M0-H bar.png 一致）
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                    ),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().selectableGroup(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                ) {
-                    for (tab in WorkspaceTab.entries) {
-                        val selected = currentTab == tab
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 52.dp)
-                                .selectable(selected = selected, role = Role.Tab) { currentTab = tab },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = stringResource(tab.label),
-                                fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+                    if (currentPlayback?.track != null) {
+                        MiniPlayerBar(
+                            state = currentPlayback,
+                            onExpand = { showNowPlayingDialog = true },
+                            onTogglePlayPause = toggleCurrentPlayback,
+                            onOpenQueue = { showQueueSheet = true },
+                            onRetry = retryPlayback,
+                            coverFile = currentTrackCover,
+                        )
+                    } else {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 58.dp)
+                            .selectableGroup(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                    ) {
+                        val colors = MaterialTheme.colorScheme
+                        for (tab in WorkspaceTab.entries) {
+                            val selected = currentTab == tab
+                            val interactionSource = remember { MutableInteractionSource() }
+                            val pressed by interactionSource.collectIsPressedAsState()
+                            val pressScale by animateFloatAsState(
+                                targetValue = if (pressed && !reduceMotion) 0.87f else 1f,
+                                animationSpec = if (reduceMotion) snap() else spring(0.55f, 700f),
+                                label = "导航按压缩放",
                             )
+                            val pulse = remember { Animatable(0f) }
+                            LaunchedEffect(selected, reduceMotion) {
+                                if (selected && !reduceMotion) {
+                                    pulse.snapTo(1f)
+                                    pulse.animateTo(0f, spring(0.44f, 460f))
+                                } else {
+                                    pulse.snapTo(0f)
+                                }
+                            }
+                            val ink by animateColorAsState(
+                                targetValue = if (selected) colors.onBackground else colors.onSurfaceVariant,
+                                animationSpec = if (reduceMotion) snap() else tween(145),
+                                label = "导航文字颜色",
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 58.dp)
+                                    .selectable(
+                                        selected = selected,
+                                        interactionSource = interactionSource,
+                                        indication = null,
+                                        role = Role.Tab,
+                                    ) { currentTab = tab }
+                                    .padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Crossfade(
+                                    targetState = selected,
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .graphicsLayer {
+                                            val k = pulse.value
+                                            scaleX = pressScale * (1f - 0.21f * k)
+                                            scaleY = pressScale * (1f - 0.24f * k)
+                                            rotationZ = if (tab == WorkspaceTab.LIBRARY) 45f * k else 0f
+                                            translationY = if (tab == WorkspaceTab.HOME || tab == WorkspaceTab.MINE) {
+                                                3.dp.toPx() * k
+                                            } else {
+                                                0f
+                                            }
+                                        },
+                                    animationSpec = if (reduceMotion) snap() else tween(145),
+                                    label = "导航图标填充",
+                                ) { isActive ->
+                                    Icon(
+                                        painter = painterResource(if (isActive) tab.filledIcon else tab.outlineIcon),
+                                        contentDescription = null,
+                                        modifier = Modifier.fillMaxSize(),
+                                        tint = ink,
+                                    )
+                                }
+                                Text(
+                                    text = stringResource(tab.label),
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp,
+                                    color = ink,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            }
                         }
                     }
                 }
@@ -998,79 +1103,6 @@ fun MultiServerWorkspaceScreen(
                 }
             },
         )
-    }
-}
-
-@Composable
-private fun CurrentAccountCard(
-    active: SavedServerProfile,
-    onLogoutClick: () -> Unit,
-    onSignInClick: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = active.account.displayName,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = "@${active.account.username} · ${active.address.displayUrl}",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                // 遵循 android/DESIGN.md：顶部账号卡右侧同一位置，登录后使用描边「退出登录」，退出/失效后使用主色「登录服务器」。
-                if (active.health == SessionHealth.ACTIVE) {
-                    OutlinedButton(
-                        onClick = onLogoutClick,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = MaterialTheme.colorScheme.primary,
-                        ),
-                    ) {
-                        Text("退出登录")
-                    }
-                } else {
-                    Button(
-                        onClick = onSignInClick,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text("登录服务器")
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            val healthLabel = when (active.health) {
-                SessionHealth.ACTIVE -> "会话正常"
-                SessionHealth.REAUTH_REQUIRED -> "会话待重新验证（离线下载可用）"
-                SessionHealth.SIGNED_OUT -> "已退出登录（本机数据已锁定）"
-                SessionHealth.LOCKED -> "会话已撤销或禁用（本机数据已锁定）"
-            }
-            Text(
-                text = "实例 ${active.instanceId.take(12)} · $healthLabel",
-                fontSize = 12.sp,
-                color = if (active.health == SessionHealth.ACTIVE) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.error
-                },
-            )
-        }
     }
 }
 

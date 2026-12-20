@@ -56,6 +56,7 @@ import app.easymusic.android.session.SavedServerProfile
 import app.easymusic.android.session.SessionCoordinator
 import app.easymusic.android.ui.components.EasyMusicPrimaryButton
 import app.easymusic.android.ui.components.EasyMusicTextField
+import app.easymusic.android.ui.components.EasyMusicTrackRow
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1158,85 +1159,34 @@ private fun CatalogTrackRow(
     val artist = track.metadata.artists?.value?.joinToString(" / ").orEmpty().ifBlank { "未知艺人" }
     val album = track.metadata.album?.value?.takeIf { it.isNotBlank() }
     val unavailable = track.status == "unavailable"
+    val metaLine = buildList {
+        add(artist)
+        if (album != null) add(album)
+        if (unavailable) add("暂不可用")
+    }.joinToString(" · ")
 
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = !unavailable, onClick = onPlay),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = if (isCurrentPlaying) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+    EasyMusicTrackRow(
+        title = title,
+        subtitle = metaLine,
+        onClick = onPlay,
+        isCurrentPlaying = isCurrentPlaying,
+        isUnavailable = unavailable,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Button(
+            onClick = onPlay,
+            enabled = !unavailable,
+            modifier = Modifier.heightIn(min = 48.dp),
+            shape = RoundedCornerShape(10.dp),
         ) {
-            // M0-H 基线：52 dp 圆角 8 dp 封面占位块
-            Surface(
-                modifier = Modifier.size(52.dp),
-                shape = RoundedCornerShape(8.dp),
-                color = if (isCurrentPlaying) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = title.take(1).ifBlank { "♪" },
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isCurrentPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            Spacer(Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    fontSize = 15.sp,
-                    fontWeight = if (isCurrentPlaying) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (isCurrentPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(2.dp))
-                val metaLine = buildList {
-                    add(artist)
-                    if (album != null) add(album)
-                    if (unavailable) add("暂不可用")
-                }.joinToString(" · ")
-                Text(
-                    text = metaLine,
-                    fontSize = 12.sp,
-                    color = if (unavailable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            Spacer(Modifier.width(6.dp))
-
-            Button(
-                onClick = onPlay,
-                enabled = !unavailable,
-                modifier = Modifier.heightIn(min = 48.dp),
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                Text(if (isCurrentPlaying) "播放中" else "播放", fontSize = 12.sp)
-            }
-            if (!unavailable) {
-                PlaybackItemMenu(label = "$title，更多播放操作") { dismiss ->
-                    PlaybackMenuAction("下一首播放", dismiss, onPlayNext)
-                    PlaybackMenuAction("加入队列", dismiss, onAppend)
-                    if (onDownload != null) PlaybackMenuAction("下载", dismiss, onDownload)
-                    if (onFavorite != null) PlaybackMenuAction("收藏", dismiss, onFavorite)
-                    if (onPlaylist != null) PlaybackMenuAction("加入歌单", dismiss, onPlaylist)
-                }
+            Text(if (isCurrentPlaying) "播放中" else "播放", fontSize = 12.sp)
+        }
+        if (!unavailable) {
+            PlaybackItemMenu(label = "$title，更多播放操作") { dismiss ->
+                PlaybackMenuAction("下一首播放", dismiss, onPlayNext)
+                PlaybackMenuAction("加入队列", dismiss, onAppend)
+                if (onDownload != null) PlaybackMenuAction("下载", dismiss, onDownload)
+                if (onFavorite != null) PlaybackMenuAction("收藏", dismiss, onFavorite)
+                if (onPlaylist != null) PlaybackMenuAction("加入歌单", dismiss, onPlaylist)
             }
         }
     }

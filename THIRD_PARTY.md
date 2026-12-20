@@ -56,6 +56,8 @@ Local validation only. The Debian image includes unmodified FFmpeg and ffprobe 7
 - [Google Material Design Icons](https://github.com/google/material-design-icons) 和 [Material Symbols](https://fonts.google.com/icons)，Google，Apache-2.0，保留[原始许可](prototypes/m0-h/ICON-LICENSE)。样板 0.1.1 取自 Google 发布的 SVG 快照，未记录统一的上游提交，以[源文件 SHA-256 清单](prototypes/m0-h/icons.sha256)标识逐件版本。将 SVG 路径和坐标转换为 Android VectorDrawable，在界面中着色。清单中的每个文件对应 prototypes/m0-h/app/src/main/res/drawable/ 下同名 XML，用于导航和播放控件。
 - 同目录 thin_*、lyric_style 为自绘图标。art、records 为生成的合成封面。截图与录屏均来自本项目样板。样板独立构建，正式客户端发布前另行核对实际使用的材料。
 
-## Android 正式应用播放（P2-06）
+## Android 正式应用播放与界面图标（P2）
 
 - [AndroidX Media3 1.5.1](https://github.com/androidx/media/tree/1.5.1) 的 `media3-exoplayer` 与 `media3-session`，The Android Open Source Project，[Apache-2.0](https://github.com/androidx/media/blob/1.5.1/LICENSE)，从 Google Maven 原样解析并随 APK 打包。用于解码、音频焦点、媒体会话与后台通知。直接依赖版本见 [Android 构建配置](android/app/build.gradle.kts)，发布前按实际 APK 的传递依赖复核许可和声明。
+- [Google Material Design Icons](https://github.com/google/material-design-icons) 和 [Material Symbols](https://fonts.google.com/icons)，Google，Apache-2.0，沿用[原始许可](prototypes/m0-h/ICON-LICENSE)与[源文件 SHA-256 清单](prototypes/m0-h/icons.sha256)。正式客户端从 `prototypes/m0-h/app/src/main/res/drawable/` 原样迁入以下 8 个 VectorDrawable 至 `android/app/src/main/res/drawable/`，用于三栏导航、账号头像占位、封面占位与迷你播放条控制：`home_light.xml`、`home_materialicons.xml`、`album_light.xml`、`album_materialicons.xml`、`person_light.xml`、`person_materialicons.xml`、`play_arrow_round.xml`、`pause_round.xml`。
+- `android/app/src/main/res/drawable/thin_queue.xml` 为本项目自绘线性矢量（随本仓库 Apache-2.0 发布），用于迷你播放条队列入口。
