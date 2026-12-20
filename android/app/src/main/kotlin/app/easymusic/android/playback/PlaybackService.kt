@@ -50,7 +50,9 @@ class PlaybackService : MediaSessionService() {
                     session: MediaSession,
                     controller: MediaSession.ControllerInfo,
                 ): MediaSession.ConnectionResult {
-                    if (!controller.isTrusted && !session.isMediaNotificationController(controller)) {
+                    if (controller.uid != applicationInfo.uid &&
+                        !controller.isTrusted && !session.isMediaNotificationController(controller)
+                    ) {
                         return MediaSession.ConnectionResult.reject()
                     }
                     return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
