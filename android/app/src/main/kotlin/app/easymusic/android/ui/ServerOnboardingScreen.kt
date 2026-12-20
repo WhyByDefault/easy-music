@@ -1,5 +1,8 @@
 package app.easymusic.android.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,7 +14,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -20,7 +22,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,8 +40,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.easymusic.android.security.CleartextHostPolicy
 import app.easymusic.android.server.DetectedServer
 import app.easymusic.android.server.ServerAddress
 import app.easymusic.android.server.ServerAddressResult
@@ -49,6 +52,7 @@ import app.easymusic.android.server.ServerProbeError
 import app.easymusic.android.server.ServerProber
 import app.easymusic.android.session.ActiveSessionSnapshot
 import app.easymusic.android.session.LoginOutcome
+import app.easymusic.android.session.SavedServerProfile
 import app.easymusic.android.session.SessionCoordinator
 import app.easymusic.android.ui.components.EasyMusicPrimaryButton
 import app.easymusic.android.ui.components.EasyMusicTextField
@@ -56,7 +60,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val ServerOnboardingStateSaver: Saver<ServerOnboardingState, List<Any?>> = Saver(
+internal val ServerOnboardingStateSaver: Saver<ServerOnboardingState, List<Any?>> = Saver(
     save = { s ->
         val err = s.error
         val errKind = when (err) {
@@ -127,248 +131,71 @@ private val ServerOnboardingStateSaver: Saver<ServerOnboardingState, List<Any?>>
     },
 )
 
+/**
+ * M0-H 基线首次连接与登录表单：
+ * - 24 dp 页边距、25 sp 半粗标题、13 sp 简洁说明（账号由管理员创建，无演示按钮与合成封面）；
+ * - 14 dp 圆角单行输入项（后台地址 / 账号 / 密码）与 54 dp 全宽胶囊主色按钮；
+ * - 完整保留匿名探测、明文 HTTP 风险确认弹窗、已有后台快捷切换，并在失败时保留已输入内容。
+ */
 @Composable
 fun ServerOnboardingScreen(
     prober: ServerProber,
     coordinator: SessionCoordinator,
     onLoginSuccess: (ActiveSessionSnapshot) -> Unit,
     initialAddress: String = "",
+    savedServers: List<SavedServerProfile> = emptyList(),
+    onSelectSavedServer: ((String) -> Unit)? = null,
+    isNetworkAvailable: Boolean = true,
     onCancel: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var state by rememberSaveable(initialAddress, stateSaver = ServerOnboardingStateSaver) {
         mutableStateOf(ServerOnboardingState(input = initialAddress))
     }
-    var probeGeneration by remember { mutableLongStateOf(0L) }
-    val scope = rememberCoroutineScope()
-
-    fun launchProbe(address: ServerAddress) {
-        val generation = probeGeneration + 1L
-        probeGeneration = generation
-        scope.launch {
-            val result = withContext(Dispatchers.IO) { prober.probe(address) }
-            if (probeGeneration == generation) {
-                state = state.onProbeResult(result)
-            }
-        }
-    }
-
-    fun submitAddress() {
-        val decision = state.submit()
-        state = decision.state
-        decision.addressToProbe?.let(::launchProbe)
-    }
-
-    Surface(
-        modifier = modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
-    ) {
-        val detected = state.detectedServer
-        if (detected == null) {
-            AddServerStep(
-                state = state,
-                onInputChange = { next ->
-                    probeGeneration += 1L
-                    state = state.onInputChange(next)
-                },
-                onSubmit = ::submitAddress,
-                onCancel = onCancel,
-            )
-        } else {
-            PersonalLoginStep(
-                server = detected,
-                cleartextConfirmedOrigin = state.confirmedCleartextOrigin,
-                coordinator = coordinator,
-                onEditServer = {
-                    probeGeneration += 1L
-                    state = state.editServer()
-                },
-                onLoginSuccess = onLoginSuccess,
-            )
-        }
-    }
-
-    val pendingCleartext = state.pendingCleartextConfirmation
-    if (pendingCleartext != null) {
-        AlertDialog(
-            onDismissRequest = { state = state.dismissCleartextConfirmation() },
-            title = { Text("确认明文 HTTP 连接") },
-            text = {
-                Text(
-                    text = "当前地址使用未加密的 HTTP（${pendingCleartext.cleartextOriginKey}），" +
-                        "网络传输内容可能被监听。推荐改用 HTTPS；若确认仅在受信任网络使用，可继续检测。" +
-                        "修改协议、主机或端口后将重新确认。",
-                    fontSize = 13.sp,
-                )
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { state = state.dismissCleartextConfirmation() },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("取消")
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val decision = state.confirmCleartextAndSubmit()
-                        state = decision.state
-                        decision.addressToProbe?.let(::launchProbe)
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("了解风险，继续检测")
-                }
-            },
-        )
-    }
-}
-
-@Composable
-private fun AddServerStep(
-    state: ServerOnboardingState,
-    onInputChange: (String) -> Unit,
-    onSubmit: () -> Unit,
-    onCancel: (() -> Unit)?,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .safeDrawingPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 20.dp),
-    ) {
-        if (onCancel != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Start,
-            ) {
-                TextButton(
-                    onClick = onCancel,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("返回当前后台")
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-        } else {
-            Spacer(Modifier.height(28.dp))
-        }
-        Text(
-            text = "添加音乐服务器",
-            fontSize = 22.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "输入自建或获准使用的兼容后台地址，支持端口与反向代理路径。推荐使用 HTTPS。",
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(24.dp))
-
-        EasyMusicTextField(
-            value = state.input,
-            onValueChange = onInputChange,
-            label = "后台地址",
-            placeholder = "https://music.example:8443/easymusic",
-            enabled = !state.isProbing,
-            isError = state.error != null,
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Uri,
-                imeAction = ImeAction.Done,
-            ),
-            keyboardActions = KeyboardActions(onDone = { onSubmit() }),
-        )
-
-        Spacer(Modifier.height(12.dp))
-        val err = state.error
-        if (err != null) {
-            ProbeErrorCard(error = err)
-            Spacer(Modifier.height(16.dp))
-        } else {
-            Spacer(Modifier.height(8.dp))
-        }
-
-        EasyMusicPrimaryButton(
-            text = if (state.error != null) "重试检测" else "检测并继续",
-            onClick = onSubmit,
-            loading = state.isProbing,
-            loadingText = "正在检测后台…",
-        )
-    }
-}
-
-@Composable
-private fun ProbeErrorCard(error: ServerProbeError) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.errorContainer,
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = error.title,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = error.detail,
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-            val reqId = error.requestId
-            if (!reqId.isNullOrBlank()) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = "追踪号：$reqId",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PersonalLoginStep(
-    server: DetectedServer,
-    cleartextConfirmedOrigin: String?,
-    coordinator: SessionCoordinator,
-    onEditServer: () -> Unit,
-    onLoginSuccess: (ActiveSessionSnapshot) -> Unit,
-) {
-    var username by rememberSaveable { mutableStateOf("") }
+    var username by rememberSaveable(initialAddress) { mutableStateOf("") }
     // 密码仅存于内存态，严禁使用 rememberSaveable 持久化到 Bundle。
-    var password by remember { mutableStateOf("") }
+    var password by remember(initialAddress) { mutableStateOf("") }
+    var probeGeneration by remember { mutableLongStateOf(0L) }
     var isLoggingIn by remember { mutableStateOf(false) }
-    var errorDetail by remember { mutableStateOf<String?>(null) }
-    var errorRequestId by remember { mutableStateOf<String?>(null) }
+    var loginErrorTitle by remember { mutableStateOf<String?>(null) }
+    var loginErrorDetail by remember { mutableStateOf<String?>(null) }
+    var loginErrorRequestId by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    fun submitLogin() {
+    val isBusy = state.isProbing || isLoggingIn
+
+    if (onCancel != null) {
+        BackHandler(enabled = !isBusy) {
+            password = ""
+            onCancel()
+        }
+    }
+
+    fun clearLoginError() {
+        loginErrorTitle = null
+        loginErrorDetail = null
+        loginErrorRequestId = null
+    }
+
+    fun runLogin(detected: DetectedServer, confirmedCleartextOrigin: String?) {
         if (isLoggingIn) return
-        if (username.isBlank() || password.isBlank()) {
-            errorDetail = "请填写账号和密码"
-            errorRequestId = null
+        val u = username.trim()
+        val p = password
+        if (u.isEmpty() || p.isEmpty()) {
+            loginErrorTitle = "请完善登录信息"
+            loginErrorDetail = "请填写账号和密码"
+            loginErrorRequestId = null
             return
         }
-        val pwdSnapshot = password
         isLoggingIn = true
-        errorDetail = null
-        errorRequestId = null
+        clearLoginError()
         scope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 coordinator.loginAndSaveServer(
-                    server = server,
-                    cleartextConfirmedOrigin = cleartextConfirmedOrigin,
-                    username = username,
-                    password = pwdSnapshot,
+                    server = detected,
+                    cleartextConfirmedOrigin = confirmedCleartextOrigin,
+                    username = u,
+                    password = p,
                 )
             }
             isLoggingIn = false
@@ -378,156 +205,345 @@ private fun PersonalLoginStep(
                     onLoginSuccess(outcome.snapshot)
                 }
                 is LoginOutcome.Failure -> {
-                    password = ""
-                    errorDetail = outcome.detail
-                    errorRequestId = outcome.requestId
+                    loginErrorTitle = "账号或登录验证失败"
+                    loginErrorDetail = outcome.detail
+                    loginErrorRequestId = outcome.requestId
                 }
             }
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .safeDrawingPadding()
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 20.dp),
+    fun launchProbeAndLogin(address: ServerAddress, confirmedCleartextOrigin: String?) {
+        val generation = probeGeneration + 1L
+        probeGeneration = generation
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { prober.probe(address, confirmedCleartextOrigin) }
+            if (probeGeneration == generation) {
+                val nextState = state.onProbeResult(result)
+                state = nextState
+                val detected = nextState.detectedServer
+                if (detected != null) {
+                    runLogin(detected, nextState.confirmedCleartextOrigin ?: confirmedCleartextOrigin)
+                }
+            }
+        }
+    }
+
+    fun submitForm() {
+        if (isBusy) return
+        clearLoginError()
+        if (!isNetworkAvailable) {
+            loginErrorTitle = "当前已离线"
+            loginErrorDetail = "当前设备处于离线状态，无法连接音乐服务器，请恢复网络后重试。"
+            return
+        }
+        if (state.input.isBlank() || username.isBlank() || password.isBlank()) {
+            loginErrorTitle = "请完善登录信息"
+            loginErrorDetail = "请填写后台地址、账号和密码"
+            return
+        }
+        val detected = state.detectedServer
+        if (detected != null) {
+            runLogin(detected, state.confirmedCleartextOrigin)
+            return
+        }
+        val decision = state.submit()
+        state = decision.state
+        decision.addressToProbe?.let { address ->
+            launchProbeAndLogin(address, decision.state.confirmedCleartextOrigin)
+        }
+    }
+
+    val probeErr = state.error
+    val displayErrorTitle = when {
+        probeErr != null -> probeErr.title
+        loginErrorTitle != null -> loginErrorTitle
+        else -> null
+    }
+    val displayErrorDetail = when {
+        probeErr != null -> probeErr.detail
+        loginErrorDetail != null -> loginErrorDetail
+        else -> null
+    }
+    val displayRequestId = probeErr?.requestId ?: loginErrorRequestId
+    val hasAddressError = probeErr != null
+    val hasCredentialError = probeErr == null && loginErrorDetail != null
+
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
     ) {
-        Spacer(Modifier.height(16.dp))
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface,
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            if (onCancel != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Start,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "已检测到兼容后台",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = server.address.displayUrl,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(
-                        onClick = onEditServer,
-                        enabled = !isLoggingIn,
+                    TextButton(
+                        onClick = {
+                            password = ""
+                            onCancel()
+                        },
+                        enabled = !isBusy,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text("更换后台")
+                        Text("‹ 返回")
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                val capabilities = buildList {
-                    add("API ${server.apiVersion}")
-                    add("版本 ${server.serverVersion}")
-                    add("基础播放")
-                    if (server.transcode) add("转码")
-                    if (server.relay) add("外部导入")
-                    if (!server.instanceId.isNullOrBlank()) {
-                        add("实例 ${server.instanceId.take(10)}")
-                    }
-                }.joinToString(" · ")
+                Spacer(Modifier.height(12.dp))
+            } else {
+                Spacer(Modifier.height(28.dp))
+            }
+
+            Text(
+                text = "登录音乐服务器",
+                fontSize = 25.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = "账号由服务器管理员创建，请使用已有个人账号登录。支持端口与反向代理路径，推荐使用 HTTPS。",
+                modifier = Modifier.padding(vertical = 12.dp),
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (!isNetworkAvailable) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Text(
+                        text = "当前设备已离线，请先检查网络连接后再登录。",
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            EasyMusicTextField(
+                value = state.input,
+                onValueChange = { next ->
+                    probeGeneration += 1L
+                    clearLoginError()
+                    state = state.onInputChange(next)
+                },
+                label = "后台地址",
+                placeholder = "https://music.example:8443/easymusic",
+                enabled = !isBusy,
+                isError = hasAddressError,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Next,
+                ),
+            )
+            Spacer(Modifier.height(10.dp))
+            EasyMusicTextField(
+                value = username,
+                onValueChange = {
+                    username = it
+                    clearLoginError()
+                },
+                label = "账号",
+                enabled = !isBusy,
+                isError = hasCredentialError,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            )
+            Spacer(Modifier.height(10.dp))
+            EasyMusicTextField(
+                value = password,
+                onValueChange = {
+                    password = it
+                    clearLoginError()
+                },
+                label = "密码",
+                enabled = !isBusy,
+                isError = hasCredentialError,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { submitForm() }),
+            )
+
+            LoginErrorFeedback(
+                title = displayErrorTitle,
+                detail = displayErrorDetail,
+                requestId = displayRequestId,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .heightIn(min = 24.dp),
+            )
+
+            Spacer(Modifier.height(8.dp))
+            EasyMusicPrimaryButton(
+                text = "登录",
+                onClick = ::submitForm,
+                loading = isBusy,
+                loadingText = if (state.isProbing) "正在检测后台…" else "正在登录…",
+            )
+
+            if (savedServers.isNotEmpty() && onSelectSavedServer != null) {
+                Spacer(Modifier.height(20.dp))
                 Text(
-                    text = capabilities,
+                    text = "已有后台快捷切换",
                     fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-        }
-
-        Spacer(Modifier.height(24.dp))
-        Text(
-            text = "登录个人账号",
-            fontSize = 22.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "账号由服务器管理员创建，请使用已有个人账号登录。每个后台独立保存个人账号与本地数据。",
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(16.dp))
-
-        EasyMusicTextField(
-            value = username,
-            onValueChange = {
-                username = it
-                errorDetail = null
-                errorRequestId = null
-            },
-            label = "账号",
-            enabled = !isLoggingIn,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-        )
-        Spacer(Modifier.height(12.dp))
-        EasyMusicTextField(
-            value = password,
-            onValueChange = {
-                password = it
-                errorDetail = null
-                errorRequestId = null
-            },
-            label = "密码",
-            enabled = !isLoggingIn,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Password,
-                imeAction = ImeAction.Done,
-            ),
-            keyboardActions = KeyboardActions(onDone = { submitLogin() }),
-        )
-
-        Spacer(Modifier.height(12.dp))
-        val err = errorDetail
-        if (!err.isNullOrBlank()) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.errorContainer,
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        text = err,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                    )
-                    val reqId = errorRequestId
-                    if (!reqId.isNullOrBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "追踪号：$reqId",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
-                        )
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (server in savedServers) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isBusy) {
+                                    password = ""
+                                    onSelectSavedServer(server.instanceId)
+                                },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${server.account.displayName} (@${server.account.username})",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = server.address.displayUrl,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    text = "切换 ›",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
-        } else {
-            Spacer(Modifier.height(8.dp))
         }
+    }
 
-        EasyMusicPrimaryButton(
-            text = "登录",
-            onClick = ::submitLogin,
-            loading = isLoggingIn,
-            loadingText = "正在登录…",
+    val pendingCleartext = state.pendingCleartextConfirmation
+    if (pendingCleartext != null) {
+        CleartextConfirmationDialog(
+            originKey = pendingCleartext.cleartextOriginKey,
+            policy = state.pendingCleartextPolicy ?: CleartextHostPolicy.REQUIRE_LOCAL_CONFIRMATION,
+            onDismiss = { state = state.dismissCleartextConfirmation() },
+            onConfirm = {
+                val decision = state.confirmCleartextAndSubmit()
+                state = decision.state
+                decision.addressToProbe?.let { address ->
+                    launchProbeAndLogin(address, decision.state.confirmedCleartextOrigin)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+internal fun CleartextConfirmationDialog(
+    originKey: String?,
+    policy: CleartextHostPolicy = CleartextHostPolicy.REQUIRE_LOCAL_CONFIRMATION,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val isPublicIpDebug = policy == CleartextHostPolicy.REQUIRE_PUBLIC_IP_DEBUG_CONFIRMATION
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isPublicIpDebug) "高风险：确认调试公网明文 HTTP" else "确认明文 HTTP 连接") },
+        text = {
+            Text(
+                text = if (isPublicIpDebug) {
+                    "【仅限调试过渡】当前地址是公网 IP 明文 HTTP（${originKey.orEmpty()}），" +
+                        "账号密码、会话令牌与请求内容将在公网明文传输，存在严重窃听与中间人劫持风险。" +
+                        "正式版已彻底禁止此项，请尽快改用 HTTPS。仅在确认仅用于受控调试时继续；修改协议、主机或端口后将重新确认。"
+                } else {
+                    "当前地址使用未加密的 HTTP（${originKey.orEmpty()}），" +
+                        "网络传输内容可能被监听。推荐改用 HTTPS；若确认仅在受信任局域网使用（且不经不可信网络或公网 VPN 路由），可继续检测。" +
+                        "修改协议、主机或端口后将重新确认。"
+                },
+                fontSize = 13.sp,
+            )
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("取消")
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(if (isPublicIpDebug) "已知晓公网明文风险，继续调试" else "了解风险，继续检测")
+            }
+        },
+    )
+}
+
+@Composable
+internal fun LoginErrorFeedback(
+    title: String?,
+    detail: String?,
+    requestId: String?,
+    modifier: Modifier = Modifier,
+) {
+    if (detail.isNullOrBlank()) {
+        Spacer(modifier)
+        return
+    }
+    Column(modifier = modifier) {
+        val message = buildString {
+            if (!title.isNullOrBlank() && !detail.startsWith(title)) {
+                append(title)
+                append("：")
+            }
+            append(detail)
+            if (!requestId.isNullOrBlank()) {
+                append("（追踪号：")
+                append(requestId)
+                append("）")
+            }
+        }
+        Text(
+            text = message,
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.error,
         )
     }
 }

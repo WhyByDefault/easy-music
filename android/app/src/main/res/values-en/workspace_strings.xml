@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_home">Home</string>
+    <string name="nav_feed">Discover</string>
+    <string name="nav_library">Library</string>
+    <string name="nav_mine">My Music</string>
+    <string name="nav_feed_cd">Discover, open full-screen vertical swipe feed</string>
+    <string name="home_current_server">Current server</string>
+    <string name="home_current_account">Current account</string>
+    <string name="home_listening">Keep listening</string>
+    <string name="home_empty_queue">Your queue is empty</string>
+    <string name="home_position">Playback position %1$s</string>
+    <string name="home_position_duration">Playback position %1$s of %2$s</string>
+    <string name="home_now_playing">Playing</string>
+    <string name="home_loading_audio">Loading audio</string>
+    <string name="home_resume">Resume playback</string>
+    <string name="home_replay">Play again</string>
+    <string name="home_retry">Retry playback</string>
+    <string name="home_offline_unavailable">This track is currently unavailable offline</string>
+    <string name="home_browse_library">Browse library</string>
+    <string name="home_open_downloads">View downloads</string>
+    <string name="theme_mode">Appearance</string>
+    <string name="theme_system">Use system setting</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_save_failed">Could not save the appearance setting. Try again.</string>
+</resources>

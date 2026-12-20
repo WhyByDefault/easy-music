@@ -134,6 +134,11 @@ func (h *HTTPHandlers) RequireAuth(writeOp bool, next http.HandlerFunc) http.Han
 	return h.requireAuth(writeOp, true, next)
 }
 
+// RequireMemberUpload 校验认证、同源和 CSRF。正文的二进制格式由具体入口校验。
+func (h *HTTPHandlers) RequireMemberUpload(next http.HandlerFunc) http.HandlerFunc {
+	return h.requireAuth(true, false, next)
+}
+
 // RevalidateRequest 重新核验当前请求的会话与账号状态，用于等待转码等长操作交付前的权限复核。
 func (h *HTTPHandlers) RevalidateRequest(w http.ResponseWriter, r *http.Request) bool {
 	tok, transport, err := extractAccessToken(r)

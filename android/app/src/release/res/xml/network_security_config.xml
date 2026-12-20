@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Release 严格方案 B：Android 平台层不支持按 CIDR 配置私有局域网网段，故 base-config 保留 cleartextTrafficPermitted="true"
+         以兼容用户自托管私有局域网 IP；所有公网 IP、公网域名及非 localhost 域名的明文 HTTP 由应用层 CleartextPolicy + HttpConnectionFactory 强制拦截。
+         HTTPS 仅信任系统根证书，无 debug-overrides，绝不信任用户证书。 -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

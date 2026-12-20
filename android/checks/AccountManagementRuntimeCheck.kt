@@ -112,9 +112,9 @@ fun main(args: Array<String>) {
     val addrA2 = (ServerAddress.parse(urlA2) as ServerAddressResult.Valid).address
     val addrB = (ServerAddress.parse(urlB) as ServerAddressResult.Valid).address
 
-    val probeA1 = prober.probe(addrA1) as ServerProbeResult.Compatible
-    val probeA2 = prober.probe(addrA2) as ServerProbeResult.Compatible
-    val probeB = prober.probe(addrB) as ServerProbeResult.Compatible
+    val probeA1 = prober.probe(addrA1, addrA1.cleartextOriginKey) as ServerProbeResult.Compatible
+    val probeA2 = prober.probe(addrA2, addrA2.cleartextOriginKey) as ServerProbeResult.Compatible
+    val probeB = prober.probe(addrB, addrB.cleartextOriginKey) as ServerProbeResult.Compatible
     val instA = probeA1.server.instanceId!!
     val instB = probeB.server.instanceId!!
     check(instA == probeA2.server.instanceId) { "同实例反代必须返回相同 instanceId" }

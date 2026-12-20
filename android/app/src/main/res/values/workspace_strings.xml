@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nav_home">首页</string>
+    <string name="nav_feed">刷歌</string>
+    <string name="nav_library">曲库</string>
+    <string name="nav_mine">我的</string>
+    <string name="nav_feed_cd">刷歌，进入全屏上下滑切歌</string>
+    <string name="home_current_server">当前后台</string>
+    <string name="home_current_account">当前账号</string>
+    <string name="home_listening">继续收听</string>
+    <string name="home_empty_queue">暂无播放队列</string>
+    <string name="home_position">播放位置 %1$s</string>
+    <string name="home_position_duration">播放位置 %1$s / %2$s</string>
+    <string name="home_now_playing">正在播放</string>
+    <string name="home_loading_audio">正在加载音频</string>
+    <string name="home_resume">继续播放</string>
+    <string name="home_replay">重新播放</string>
+    <string name="home_retry">重试播放</string>
+    <string name="home_offline_unavailable">这首曲目当前无法离线播放</string>
+    <string name="home_browse_library">浏览曲库</string>
+    <string name="home_open_downloads">查看下载</string>
+    <string name="theme_mode">外观</string>
+    <string name="theme_system">跟随系统</string>
+    <string name="theme_light">浅色</string>
+    <string name="theme_dark">深色</string>
+    <string name="theme_save_failed">未能保存外观设置，请重试</string>
+</resources>

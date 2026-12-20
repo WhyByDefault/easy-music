@@ -277,6 +277,7 @@ fun main() {
             credentialStore = CredentialStore(rootDir, CatalogTestCipher(), logger),
             partitionStorage = PartitionStorage(rootDir),
             logger = logger,
+            backendIdentity = { _, _ -> true },
         )
         val catalogApi = FakeCatalogApiClient()
         val browser = CatalogBrowser(coordinator = coordinator, apiClient = catalogApi, logger = logger)

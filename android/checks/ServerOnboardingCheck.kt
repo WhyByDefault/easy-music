@@ -30,7 +30,7 @@ fun main() {
             audio = true,
             transcode = true,
             relay = false,
-            instanceId = "em_0123456789abcdef0123456789abcdef",
+            instanceId = "em_0123456789abcdef0123456789abcdef", favorites = null, playlists = null, playlistSubscriptions = null, playlistCopy = null,
         ),
     )
     check(realResult is ServerProbeResult.Compatible) { "真实后台应判兼容: $realResult" }
@@ -39,14 +39,14 @@ fun main() {
 
     val minimalResult = evaluateServiceInfo(
         httpsAddr,
-        ServiceInfo(apiVersion = "v1", version = "compat-1", audio = true, transcode = null, relay = null, instanceId = null),
+        ServiceInfo(apiVersion = "v1", version = "compat-1", audio = true, transcode = null, relay = null, instanceId = null, favorites = null, playlists = null, playlistSubscriptions = null, playlistCopy = null),
     )
     check(minimalResult is ServerProbeResult.Compatible) { "缺省可选能力的兼容后台应判兼容: $minimalResult" }
     check(!minimalResult.server.transcode && !minimalResult.server.relay && minimalResult.server.instanceId == null)
 
     val badVersion = evaluateServiceInfo(
         httpsAddr,
-        ServiceInfo(apiVersion = "v2", version = "2.0.0", audio = true, transcode = true, relay = false, instanceId = null),
+        ServiceInfo(apiVersion = "v2", version = "2.0.0", audio = true, transcode = true, relay = false, instanceId = null, favorites = null, playlists = null, playlistSubscriptions = null, playlistCopy = null),
         requestIdHeader = "req-v2",
     )
     check(badVersion is ServerProbeResult.Failure && badVersion.error is ServerProbeError.Incompatible)
@@ -54,7 +54,7 @@ fun main() {
 
     val noAudio = evaluateServiceInfo(
         httpsAddr,
-        ServiceInfo(apiVersion = "v1", version = "0.1.0", audio = false, transcode = false, relay = false, instanceId = null),
+        ServiceInfo(apiVersion = "v1", version = "0.1.0", audio = false, transcode = false, relay = false, instanceId = null, favorites = null, playlists = null, playlistSubscriptions = null, playlistCopy = null),
     )
     check(noAudio is ServerProbeResult.Failure && noAudio.error is ServerProbeError.Incompatible)
 
@@ -119,6 +119,10 @@ fun main() {
     val detected = DetectedServer(httpsAddr, "v1", "0.1.0-dev", audio = true, transcode = true, relay = false)
     state = state.onProbeResult(ServerProbeResult.Compatible(detected))
     check(!state.isProbing && state.error == null && state.detectedServer == detected)
+
+    // 修改后台地址输入时必须清除旧 detectedServer，避免复用已探测的旧后台地址
+    val changedAfterDetect = state.onInputChange("http://192.168.1.20:8080")
+    check(changedAfterDetect.detectedServer == null) { "修改后台地址后必须清除旧 detectedServer" }
 
     state = state.editServer()
     check(state.detectedServer == null && state.input == "https://music.example:8443/proxy")

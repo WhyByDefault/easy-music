@@ -1,14 +1,18 @@
 package app.easymusic.android.ui
 
 import SessionMeta
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,8 +45,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.easymusic.android.partition.PartitionUsageSummary
 import app.easymusic.android.partition.ServerStorageSummary
+import app.easymusic.android.security.CleartextHostPolicy
+import app.easymusic.android.security.CleartextPolicy
 import app.easymusic.android.server.ServerAddress
 import app.easymusic.android.server.ServerAddressResult
+import app.easymusic.android.server.ServerOnboardingState
 import app.easymusic.android.server.ServerProbeResult
 import app.easymusic.android.server.ServerProber
 import app.easymusic.android.session.ActiveSessionSnapshot
@@ -104,145 +111,297 @@ fun ReloginOrSwitchAccountDialog(
     subtitle: String,
     onDismiss: () -> Unit,
     onSuccess: (ActiveSessionSnapshot, String) -> Unit,
+    onSessionChanged: () -> Unit,
+    isNetworkAvailable: Boolean = true,
 ) {
+    val initialAddress = profile.address.displayUrl
+    var onboardingState by remember(profile.instanceId) {
+        mutableStateOf(
+            ServerOnboardingState(
+                input = initialAddress,
+                confirmedCleartextOrigin = profile.cleartextConfirmedOrigin,
+            ),
+        )
+    }
+    var probeGeneration by remember(profile.instanceId) { mutableLongStateOf(0L) }
     var username by remember(profile.instanceId, prefillUsername) { mutableStateOf(prefillUsername) }
     // 密码仅存于内存态，严禁使用 rememberSaveable 持久化到 Bundle。
     var password by remember(profile.instanceId) { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
+    var errorTitle by remember { mutableStateOf<String?>(null) }
     var errorDetail by remember { mutableStateOf<String?>(null) }
     var errorRequestId by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
-    fun submit() {
-        if (isSubmitting) return
-        val u = username.trim()
-        val p = password
-        if (u.isEmpty() || p.isEmpty()) {
-            errorDetail = "请填写账号和密码"
-            errorRequestId = null
-            return
-        }
-        isSubmitting = true
+    val isBusy = isSubmitting || onboardingState.isProbing
+
+    BackHandler(enabled = !isBusy) {
+        password = ""
+        onDismiss()
+    }
+
+    fun clearErrors() {
+        errorTitle = null
         errorDetail = null
         errorRequestId = null
-        scope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                coordinator.reloginServer(
-                    instanceId = profile.instanceId,
-                    username = u,
-                    password = p,
-                    prober = prober,
-                )
-            }
-            isSubmitting = false
-            password = ""
-            when (outcome) {
-                is LoginOutcome.Success -> {
-                    val activeAcc = outcome.snapshot.activeServer?.account
-                    val notice = if (activeAcc != null && activeAcc.userId == profile.account.userId) {
-                        "已重新登录 @${activeAcc.username}，本机数据已恢复"
-                    } else {
-                        "已切换至 @${activeAcc?.username ?: u}，原账号数据已安全锁定隔离"
-                    }
-                    onSuccess(outcome.snapshot, notice)
+    }
+
+    fun handleOutcome(outcome: LoginOutcome, previousEpoch: Long, submittedUsername: String) {
+        when (outcome) {
+            is LoginOutcome.Success -> {
+                password = ""
+                val activeAcc = outcome.snapshot.activeServer?.account
+                val notice = if (activeAcc != null && activeAcc.userId == profile.account.userId &&
+                    outcome.snapshot.activeServer?.instanceId == profile.instanceId
+                ) {
+                    "已重新登录 @${activeAcc.username}，本机数据已恢复"
+                } else {
+                    "已切换至 @${activeAcc?.username ?: submittedUsername}，原账号数据已安全锁定隔离"
                 }
-                is LoginOutcome.Failure -> {
-                    errorDetail = outcome.detail
-                    errorRequestId = outcome.requestId
+                onSuccess(outcome.snapshot, notice)
+            }
+            is LoginOutcome.Failure -> {
+                if (coordinator.currentEpoch() != previousEpoch) onSessionChanged()
+                errorTitle = "登录验证失败"
+                errorDetail = outcome.detail
+                errorRequestId = outcome.requestId
+            }
+        }
+    }
+
+    fun launchProbeAndLogin(address: ServerAddress, confirmedCleartextOrigin: String?) {
+        val generation = probeGeneration + 1L
+        probeGeneration = generation
+        val previousEpoch = coordinator.currentEpoch()
+        val u = username.trim()
+        val p = password
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { prober.probe(address, confirmedCleartextOrigin) }
+            if (probeGeneration == generation) {
+                val nextState = onboardingState.onProbeResult(result)
+                onboardingState = nextState
+                val detected = nextState.detectedServer
+                if (detected != null) {
+                    isSubmitting = true
+                    val outcome = withContext(Dispatchers.IO) {
+                        coordinator.loginAndSaveServer(
+                            server = detected,
+                            cleartextConfirmedOrigin = nextState.confirmedCleartextOrigin ?: confirmedCleartextOrigin,
+                            username = u,
+                            password = p,
+                        )
+                    }
+                    isSubmitting = false
+                    handleOutcome(outcome, previousEpoch, u)
                 }
             }
         }
     }
 
-    AlertDialog(
-        onDismissRequest = {
-            if (!isSubmitting) {
-                password = ""
-                onDismiss()
+    fun submit() {
+        if (isBusy) return
+        clearErrors()
+        if (!isNetworkAvailable) {
+            errorTitle = "当前已离线"
+            errorDetail = "当前设备处于离线状态，无法连接音乐服务器，请恢复网络后重试。"
+            return
+        }
+        val trimmedAddress = onboardingState.input.trim()
+        val u = username.trim()
+        val p = password
+        if (trimmedAddress.isEmpty() || u.isEmpty() || p.isEmpty()) {
+            errorTitle = "请完善登录信息"
+            errorDetail = "请填写后台地址、账号和密码"
+            return
+        }
+        val sameAddress = trimmedAddress.trimEnd('/') == initialAddress.trimEnd('/')
+        if (sameAddress) {
+            isSubmitting = true
+            val previousEpoch = coordinator.currentEpoch()
+            scope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    coordinator.reloginServer(
+                        instanceId = profile.instanceId,
+                        username = u,
+                        password = p,
+                        prober = prober,
+                    )
+                }
+                isSubmitting = false
+                handleOutcome(outcome, previousEpoch, u)
             }
-        },
-        title = { Text(title) },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    text = subtitle,
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "后台地址：${profile.address.displayUrl}",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.height(12.dp))
-                EasyMusicTextField(
-                    value = username,
-                    onValueChange = {
-                        username = it
-                        errorDetail = null
+        } else {
+            val detected = onboardingState.detectedServer
+            if (detected != null) {
+                isSubmitting = true
+                val previousEpoch = coordinator.currentEpoch()
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        coordinator.loginAndSaveServer(
+                            server = detected,
+                            cleartextConfirmedOrigin = onboardingState.confirmedCleartextOrigin,
+                            username = u,
+                            password = p,
+                        )
+                    }
+                    isSubmitting = false
+                    handleOutcome(outcome, previousEpoch, u)
+                }
+            } else {
+                val decision = onboardingState.submit()
+                onboardingState = decision.state
+                decision.addressToProbe?.let { address ->
+                    launchProbeAndLogin(address, decision.state.confirmedCleartextOrigin)
+                }
+            }
+        }
+    }
+
+    val probeErr = onboardingState.error
+    val displayErrorTitle = probeErr?.title ?: errorTitle
+    val displayErrorDetail = probeErr?.detail ?: errorDetail
+    val displayRequestId = probeErr?.requestId ?: errorRequestId
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Start,
+            ) {
+                TextButton(
+                    onClick = {
+                        password = ""
+                        onDismiss()
                     },
-                    label = "账号",
-                    enabled = !isSubmitting,
-                    isError = errorDetail != null,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                )
-                Spacer(Modifier.height(10.dp))
-                EasyMusicTextField(
-                    value = password,
-                    onValueChange = {
-                        password = it
-                        errorDetail = null
-                    },
-                    label = "密码",
-                    enabled = !isSubmitting,
-                    isError = errorDetail != null,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        imeAction = ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { submit() }),
-                )
-                if (!errorDetail.isNullOrBlank()) {
-                    Spacer(Modifier.height(10.dp))
+                    enabled = !isBusy,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text("‹ 返回")
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+
+            Text(
+                text = title,
+                fontSize = 25.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = subtitle,
+                modifier = Modifier.padding(vertical = 12.dp),
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (!isNetworkAvailable) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
                     Text(
-                        text = buildString {
-                            append(errorDetail)
-                            if (!errorRequestId.isNullOrBlank()) {
-                                append("（追踪号：")
-                                append(errorRequestId)
-                                append("）")
-                            }
-                        },
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.error,
+                        text = "当前设备已离线，请先检查网络连接后再登录。",
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = {
-                    password = ""
-                    onDismiss()
+
+            EasyMusicTextField(
+                value = onboardingState.input,
+                onValueChange = { next ->
+                    probeGeneration += 1L
+                    clearErrors()
+                    onboardingState = onboardingState.onInputChange(next)
                 },
-                enabled = !isSubmitting,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text("取消")
-            }
-        },
-        confirmButton = {
-            Button(
+                label = "后台地址",
+                placeholder = "https://music.example:8443/easymusic",
+                enabled = !isBusy,
+                isError = probeErr != null,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    imeAction = ImeAction.Next,
+                ),
+            )
+            Spacer(Modifier.height(10.dp))
+            EasyMusicTextField(
+                value = username,
+                onValueChange = {
+                    username = it
+                    clearErrors()
+                },
+                label = "账号",
+                enabled = !isBusy,
+                isError = probeErr == null && errorDetail != null,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            )
+            Spacer(Modifier.height(10.dp))
+            EasyMusicTextField(
+                value = password,
+                onValueChange = {
+                    password = it
+                    clearErrors()
+                },
+                label = "密码",
+                enabled = !isBusy,
+                isError = probeErr == null && errorDetail != null,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+            )
+
+            LoginErrorFeedback(
+                title = displayErrorTitle,
+                detail = displayErrorDetail,
+                requestId = displayRequestId,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .heightIn(min = 24.dp),
+            )
+
+            Spacer(Modifier.height(8.dp))
+            EasyMusicPrimaryButton(
+                text = "登录",
                 onClick = ::submit,
-                enabled = !isSubmitting,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text(if (isSubmitting) "正在登录…" else "登录")
-            }
-        },
-    )
+                loading = isBusy,
+                loadingText = if (onboardingState.isProbing) "正在检测后台…" else "正在登录…",
+            )
+        }
+    }
+
+    val pendingCleartext = onboardingState.pendingCleartextConfirmation
+    if (pendingCleartext != null) {
+        CleartextConfirmationDialog(
+            originKey = pendingCleartext.cleartextOriginKey,
+            policy = onboardingState.pendingCleartextPolicy ?: CleartextHostPolicy.REQUIRE_LOCAL_CONFIRMATION,
+            onDismiss = { onboardingState = onboardingState.dismissCleartextConfirmation() },
+            onConfirm = {
+                val decision = onboardingState.confirmCleartextAndSubmit()
+                onboardingState = decision.state
+                decision.addressToProbe?.let { address ->
+                    launchProbeAndLogin(address, decision.state.confirmedCleartextOrigin)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -257,6 +416,7 @@ fun UpdateServerAddressDialog(
     var inputUrl by remember(profile.instanceId) { mutableStateOf(profile.address.displayUrl) }
     var confirmedOrigin by remember(profile.instanceId) { mutableStateOf(profile.cleartextConfirmedOrigin) }
     var pendingCleartext by remember { mutableStateOf<ServerAddress?>(null) }
+    var pendingCleartextPolicy by remember { mutableStateOf<CleartextHostPolicy?>(null) }
     var isProbing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var differentInstanceUrl by remember { mutableStateOf<String?>(null) }
@@ -270,7 +430,7 @@ fun UpdateServerAddressDialog(
         errorMessage = null
         differentInstanceUrl = null
         scope.launch {
-            val probeResult = withContext(Dispatchers.IO) { prober.probe(address) }
+            val probeResult = withContext(Dispatchers.IO) { prober.probe(address, originConfirmation) }
             if (probeGen != gen) return@launch
             when (probeResult) {
                 is ServerProbeResult.Failure -> {
@@ -316,10 +476,19 @@ fun UpdateServerAddressDialog(
             }
             is ServerAddressResult.Valid -> {
                 val addr = parsed.address
-                if (addr.isCleartext && confirmedOrigin != addr.cleartextOriginKey) {
-                    pendingCleartext = addr
+                if (addr.isCleartext) {
+                    val hostKind = CleartextPolicy.classifyHost(addr.host)
+                    val policy = CleartextPolicy.evaluate(addr)
+                    if (policy == CleartextHostPolicy.FORBIDDEN) {
+                        errorMessage = CleartextPolicy.forbiddenMessage(hostKind)
+                    } else if (confirmedOrigin != addr.cleartextOriginKey) {
+                        pendingCleartext = addr
+                        pendingCleartextPolicy = policy
+                    } else {
+                        runProbeAndVerify(addr, confirmedOrigin)
+                    }
                 } else {
-                    runProbeAndVerify(addr, if (addr.isCleartext) confirmedOrigin else null)
+                    runProbeAndVerify(addr, null)
                 }
             }
         }
@@ -397,18 +566,29 @@ fun UpdateServerAddressDialog(
 
     val cleartextAddr = pendingCleartext
     if (cleartextAddr != null) {
+        val isPublicIpDebug = pendingCleartextPolicy == CleartextHostPolicy.REQUIRE_PUBLIC_IP_DEBUG_CONFIRMATION
         AlertDialog(
-            onDismissRequest = { pendingCleartext = null },
-            title = { Text("确认明文 HTTP 新地址") },
+            onDismissRequest = {
+                pendingCleartext = null
+                pendingCleartextPolicy = null
+            },
+            title = { Text(if (isPublicIpDebug) "高风险：确认调试公网明文新地址" else "确认明文 HTTP 新地址") },
             text = {
                 Text(
-                    text = "新地址使用未加密的 HTTP（${cleartextAddr.cleartextOriginKey}），协议、主机或端口已变更，网络内容可能被监听。仅在受信任网络下继续。",
+                    text = if (isPublicIpDebug) {
+                        "【仅限调试过渡】新地址是公网 IP 明文 HTTP（${cleartextAddr.cleartextOriginKey}），密码与会话令牌将在公网明文传输，存在严重窃听与劫持风险。正式版已禁用此项，请尽快改用 HTTPS。"
+                    } else {
+                        "新地址使用未加密的 HTTP（${cleartextAddr.cleartextOriginKey}），协议、主机或端口已变更，网络内容可能被监听。仅在受信任局域网下继续。"
+                    },
                     fontSize = 13.sp,
                 )
             },
             dismissButton = {
                 TextButton(
-                    onClick = { pendingCleartext = null },
+                    onClick = {
+                        pendingCleartext = null
+                        pendingCleartextPolicy = null
+                    },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text("取消")
@@ -420,11 +600,12 @@ fun UpdateServerAddressDialog(
                         val origin = cleartextAddr.cleartextOriginKey
                         confirmedOrigin = origin
                         pendingCleartext = null
+                        pendingCleartextPolicy = null
                         runProbeAndVerify(cleartextAddr, origin)
                     },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text("了解风险，继续核验")
+                    Text(if (isPublicIpDebug) "已知晓公网明文风险，继续调试" else "了解风险，继续核验")
                 }
             },
         )

@@ -18,7 +18,7 @@ fun main(args: Array<String>) {
     check(parsed is ServerAddressResult.Valid) { "地址解析失败: $parsed" }
 
     val prober = HttpServerProber(connectTimeoutMs = 4_000, readTimeoutMs = 4_000)
-    val result = prober.probe(parsed.address)
+    val result = prober.probe(parsed.address, parsed.address.cleartextOriginKey)
 
     when (expected) {
         "compatible" -> {

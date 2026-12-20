@@ -194,6 +194,10 @@ data class ServiceInfo(
     val transcode: Boolean?,
     val relay: Boolean?,
     val instanceId: String?,
+    val favorites: Boolean?,
+    val playlists: Boolean?,
+    val playlistSubscriptions: Boolean?,
+    val playlistCopy: Boolean?,
 )
 fun readServiceInfo(o: JSONObject) = ServiceInfo(
     o.get("apiVersion") as String,
@@ -201,7 +205,11 @@ fun readServiceInfo(o: JSONObject) = ServiceInfo(
     o.get("audio") as Boolean,
     if (o.has("transcode")) o.get("transcode") as Boolean else null,
     if (o.has("relay")) o.get("relay") as Boolean else null,
-    if (o.has("instanceId")) readString(o.get("instanceId"), 8, 64, null, null, false) else null
+    if (o.has("instanceId")) readString(o.get("instanceId"), 8, 64, null, null, false) else null,
+    if (o.has("favorites")) o.get("favorites") as Boolean else null,
+    if (o.has("playlists")) o.get("playlists") as Boolean else null,
+    if (o.has("playlistSubscriptions")) o.get("playlistSubscriptions") as Boolean else null,
+    if (o.has("playlistCopy")) o.get("playlistCopy") as Boolean else null
 )
 
 data class FieldError(
@@ -814,4 +822,89 @@ fun readAdminDiagnostics(o: JSONObject) = AdminDiagnostics(
     readList(o.get("config"), null, null) { v0 -> readAdminConfigEntry(v0 as JSONObject) },
     readList(o.get("degradedSources"), null, null) { v0 -> readAdminDegradedSource(v0 as JSONObject) },
     readList(o.get("recentErrors"), null, null) { v0 -> readAdminDiagnosticError(v0 as JSONObject) }
+)
+
+data class AssetTrack(
+    val trackId: String,
+    val title: String,
+    val artist: String,
+    val status: String,
+)
+fun readAssetTrack(o: JSONObject) = AssetTrack(
+    readString(o.get("trackId"), 64, 64, null, null, false),
+    readString(o.get("title"), null, 65536, null, null, false),
+    readString(o.get("artist"), null, 65536, null, null, false),
+    readString(o.get("status"), null, null, setOf("active", "unavailable", "delisted", "missing"), null, false)
+)
+
+data class FavoritePage(
+    val items: List<AssetTrack>,
+    val nextCursor: String?,
+)
+fun readFavoritePage(o: JSONObject) = FavoritePage(
+    readList(o.get("items"), null, 100) { v0 -> readAssetTrack(v0 as JSONObject) },
+    if (o.has("nextCursor")) readString(o.get("nextCursor"), null, 128, null, null, false) else null
+)
+
+data class PlaylistSummary(
+    val id: String,
+    val title: String,
+    val description: String,
+    val public: Boolean,
+    val version: Long,
+    val owned: Boolean,
+    val subscribed: Boolean,
+    val hasCover: Boolean,
+)
+fun readPlaylistSummary(o: JSONObject) = PlaylistSummary(
+    readString(o.get("id"), 1, 64, null, null, false),
+    readString(o.get("title"), 1, 200, null, null, false),
+    readString(o.get("description"), null, 2000, null, null, false),
+    o.get("public") as Boolean,
+    readLong(o.get("version"), 1L, null),
+    o.get("owned") as Boolean,
+    o.get("subscribed") as Boolean,
+    o.get("hasCover") as Boolean
+)
+
+data class PlaylistPage(
+    val items: List<PlaylistSummary>,
+    val nextCursor: String?,
+)
+fun readPlaylistPage(o: JSONObject) = PlaylistPage(
+    readList(o.get("items"), null, 100) { v0 -> readPlaylistSummary(v0 as JSONObject) },
+    if (o.has("nextCursor")) readString(o.get("nextCursor"), null, 128, null, null, false) else null
+)
+
+data class PlaylistDetail(
+    val playlist: PlaylistSummary,
+    val tracks: List<AssetTrack>,
+)
+fun readPlaylistDetail(o: JSONObject) = PlaylistDetail(
+    readPlaylistSummary(o.get("playlist") as JSONObject),
+    readList(o.get("tracks"), null, 1000) { v0 -> readAssetTrack(v0 as JSONObject) }
+)
+
+data class PlaylistCreate(
+    val title: String,
+    val description: String,
+)
+fun readPlaylistCreate(o: JSONObject) = PlaylistCreate(
+    readString(o.get("title"), 1, 200, null, null, false),
+    readString(o.get("description"), null, 2000, null, null, false)
+)
+
+data class PlaylistUpdate(
+    val version: Long,
+    val title: String,
+    val description: String,
+    val public: Boolean,
+    val trackIds: List<String>,
+)
+fun readPlaylistUpdate(o: JSONObject) = PlaylistUpdate(
+    readLong(o.get("version"), 1L, null),
+    readString(o.get("title"), 1, 200, null, null, false),
+    readString(o.get("description"), null, 2000, null, null, false),
+    o.get("public") as Boolean,
+    readList(o.get("trackIds"), null, 1000) { v0 -> readString(v0, 64, 64, null, null, false) }
 )

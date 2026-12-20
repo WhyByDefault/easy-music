@@ -255,19 +255,29 @@ fun main() {
         val logSink = RecordingLogSink()
         val logger = SanitizedLogger(sink = logSink)
 
-        // 1. 日志脱敏断言（含引号内空格密码与多段分号 Cookie 头）
+        // 1. 日志脱敏断言（含引号内空格密码、多段分号 Cookie 头及禁止未知文本直记）
         val secretAccess = "access_token_a_initial_123456"
         val secretRefresh = "refresh_token_a_initial_123456"
         val secretPassword = "Super Secret Password!99"
+        val redacted = SanitizedLogger.redactSensitive(
+            "Authorization: Bearer $secretAccess accessToken=\"$secretAccess\" refreshToken=$secretRefresh password=\"$secretPassword\" Cookie: a=1; sid=secretCookie123; theme=dark"
+        )
+        check(!redacted.contains(secretAccess)) { "脱敏泄露 accessToken: $redacted" }
+        check(!redacted.contains(secretRefresh)) { "脱敏泄露 refreshToken: $redacted" }
+        check(!redacted.contains("Secret") && !redacted.contains("Password!99")) { "脱敏泄露含空格密码: $redacted" }
+        check(!redacted.contains("secretCookie123")) { "脱敏泄露多段 Cookie: $redacted" }
         logger.warn(
             event = "diag.test",
-            note = "Authorization: Bearer $secretAccess accessToken=\"$secretAccess\" refreshToken=$secretRefresh password=\"$secretPassword\" Cookie: a=1; sid=secretCookie123; theme=dark",
+            errorCode = "Bearer $secretAccess",
+            requestId = "password=$secretPassword",
         )
         val loggedLine = logSink.lines.last()
-        check(!loggedLine.contains(secretAccess)) { "日志泄露 accessToken: $loggedLine" }
-        check(!loggedLine.contains(secretRefresh)) { "日志泄露 refreshToken: $loggedLine" }
-        check(!loggedLine.contains("Secret") && !loggedLine.contains("Password!99")) { "日志泄露含空格密码: $loggedLine" }
-        check(!loggedLine.contains("secretCookie123")) { "日志泄露多段 Cookie: $loggedLine" }
+        check(loggedLine.contains("code=unknown_error_code") && loggedLine.contains("requestId=invalid_request_id")) {
+            "未知错误码与非法 requestId 必须降级: $loggedLine"
+        }
+        check(!loggedLine.contains(secretAccess) && !loggedLine.contains("Secret")) {
+            "日志不得泄露敏感原文: $loggedLine"
+        }
 
         val credObj = StoredCredentials(secretAccess, secretRefresh, "sess-1", "", "", "")
         check(!credObj.toString().contains(secretAccess) && !credObj.toString().contains(secretRefresh)) {
@@ -278,7 +288,7 @@ fun main() {
         val credStore = CredentialStore(rootDir, cipher, logger)
         val partitionStorage = PartitionStorage(rootDir)
         val api = StubSessionApiClient()
-        val coordinator = SessionCoordinator(rootDir, api, credStore, partitionStorage, logger)
+        val coordinator = SessionCoordinator(rootDir, api, credStore, partitionStorage, logger, backendIdentity = { _, _ -> true })
 
         // 2. 缺失 instanceId 的后台不得建立持久化登录分区
         val noIdOutcome = coordinator.loginAndSaveServer(
@@ -471,7 +481,7 @@ fun main() {
             }
 
             // 8. 进程重启恢复：重新实例化 SessionCoordinator，核对 profiles.json 与加密凭据完整回读
-            val restarted = SessionCoordinator(rootDir, api, credStore, partitionStorage, logger)
+            val restarted = SessionCoordinator(rootDir, api, credStore, partitionStorage, logger, backendIdentity = { _, _ -> true })
             val recoveredSnap = restarted.currentSnapshot()
             check(recoveredSnap.servers.size == 2) { "重启后应恢复 2 个已登录后台" }
             check(recoveredSnap.activeServer?.account?.username == "charlie") { "重启后应恢复上次活跃账号 charlie" }

@@ -15,6 +15,21 @@ sql:
     schema:
       - internal/platform/sql/001_platform.up.sql
       - internal/auth/sql/002_auth.up.sql
+      - internal/catalogscan/sql/003_catalog.up.sql
+      - internal/catalogscan/sql/004_availability.up.sql
+      - internal/catalogscan/sql/006_member_catalog.up.sql
+      - internal/favorites/sql/008_favorites.up.sql
+    queries: internal/favorites/sql/queries.sql
+    gen:
+      go:
+        package: queries
+        out: internal/favorites/queries
+        emit_empty_slices: true
+        omit_unused_structs: true
+  - engine: sqlite
+    schema:
+      - internal/platform/sql/001_platform.up.sql
+      - internal/auth/sql/002_auth.up.sql
     queries: internal/auth/sql/queries.sql
     gen:
       go:
@@ -52,5 +67,20 @@ sql:
         package: queries
         out: internal/playhistory/queries
         emit_json_tags: true
+        emit_empty_slices: true
+        omit_unused_structs: true
+  - engine: sqlite
+    schema:
+      - internal/auth/sql/002_auth.up.sql
+      - internal/catalogscan/sql/003_catalog.up.sql
+      - internal/catalogscan/sql/004_availability.up.sql
+      - internal/catalogscan/sql/006_member_catalog.up.sql
+      - internal/playlist/sql/009_playlists.up.sql
+      - internal/playlist/sql/010_playlist_subscriptions.up.sql
+    queries: internal/playlist/sql/queries.sql
+    gen:
+      go:
+        package: queries
+        out: internal/playlist/queries
         emit_empty_slices: true
         omit_unused_structs: true

@@ -6,7 +6,11 @@ import MemberSearchPage
 import MemberTrackPage
 import Problem
 import SessionPage
+import app.easymusic.android.security.CleartextBlockedException
+import app.easymusic.android.security.CleartextHostEvaluator
+import app.easymusic.android.security.HttpConnectionFactory
 import app.easymusic.android.security.SanitizedLogger
+import app.easymusic.android.security.VariantCleartextPolicy
 import app.easymusic.android.server.ServerAddress
 import app.easymusic.android.server.ServerProbeError
 import app.easymusic.android.server.classifyProbeException
@@ -21,7 +25,7 @@ import readSessionPage
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.URL
+import java.net.InetAddress
 import java.net.URLEncoder
 
 sealed interface ApiError {
@@ -136,6 +140,8 @@ class HttpSessionApiClient(
     private val logger: SanitizedLogger = SanitizedLogger(),
     private val connectTimeoutMs: Int = 8_000,
     private val readTimeoutMs: Int = 10_000,
+    private val cleartextEvaluator: CleartextHostEvaluator = VariantCleartextPolicy::evaluateHost,
+    private val hostResolver: (String) -> Array<InetAddress> = InetAddress::getAllByName,
 ) : SessionApiClient {
 
     override fun login(
@@ -327,6 +333,7 @@ class HttpSessionApiClient(
         val status: Int,
         val body: String,
         val requestId: String?,
+        val rawRequestId: String?,
     )
 
     private fun executeNoContent(
@@ -349,7 +356,7 @@ class HttpSessionApiClient(
     ) {
         is ApiCallResult.Failure -> raw
         is ApiCallResult.Success -> {
-            logger.info(event = "$actionName.ok", httpStatus = raw.value.status, requestId = raw.value.requestId)
+            logger.info(event = "$actionName.ok", httpStatus = raw.value.status, requestId = raw.value.rawRequestId)
             ApiCallResult.Success(Unit, raw.value.requestId)
         }
     }
@@ -380,6 +387,7 @@ class HttpSessionApiClient(
         }
         val status = raw.status
         val requestId = raw.requestId
+        val rawRequestId = raw.rawRequestId
         val parsed = try {
             parser(JSONObject(raw.body))
         } catch (_: JSONException) {
@@ -387,7 +395,7 @@ class HttpSessionApiClient(
                 event = "$actionName.invalid_json",
                 httpStatus = status,
                 errorCode = "invalid_response_schema",
-                requestId = requestId,
+                requestId = rawRequestId,
             )
             return ApiCallResult.Failure(
                 ApiError.HttpFailure(
@@ -402,7 +410,7 @@ class HttpSessionApiClient(
                 event = "$actionName.schema_mismatch",
                 httpStatus = status,
                 errorCode = "invalid_response_schema",
-                requestId = requestId,
+                requestId = rawRequestId,
             )
             return ApiCallResult.Failure(
                 ApiError.HttpFailure(
@@ -417,7 +425,7 @@ class HttpSessionApiClient(
                 event = "$actionName.schema_mismatch",
                 httpStatus = status,
                 errorCode = "invalid_response_schema",
-                requestId = requestId,
+                requestId = rawRequestId,
             )
             return ApiCallResult.Failure(
                 ApiError.HttpFailure(
@@ -428,7 +436,7 @@ class HttpSessionApiClient(
                 )
             )
         }
-        logger.info(event = "$actionName.ok", httpStatus = status, requestId = requestId)
+        logger.info(event = "$actionName.ok", httpStatus = status, requestId = rawRequestId)
         return ApiCallResult.Success(parsed, requestId)
     }
 
@@ -441,22 +449,18 @@ class HttpSessionApiClient(
         requestBody: String?,
         actionName: String,
     ): ApiCallResult<RawHttpResponse> {
-        if (address.isCleartext && cleartextConfirmedOrigin != address.cleartextOriginKey) {
-            logger.warn(event = "$actionName.cleartext_blocked", errorCode = "cleartext_unconfirmed")
-            return ApiCallResult.Failure(
-                ApiError.TransportBlocked("明文 HTTP 连接尚未针对当前协议、主机与端口确认，已阻止发送认证请求")
-            )
-        }
-
         var connection: HttpURLConnection? = null
         return try {
-            val url = URL("${address.displayUrl}$pathAndQuery")
-            connection = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = method
-                connectTimeout = connectTimeoutMs
-                readTimeout = readTimeoutMs
-                instanceFollowRedirects = false
-                useCaches = false
+            connection = HttpConnectionFactory.open(
+                address = address,
+                pathAndQuery = pathAndQuery,
+                cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+                method = method,
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs,
+                evaluator = cleartextEvaluator,
+                hostResolver = hostResolver,
+            ).apply {
                 setRequestProperty("Accept", "application/json")
                 if (!accessToken.isNullOrBlank()) {
                     setRequestProperty("Authorization", "Bearer $accessToken")
@@ -473,24 +477,32 @@ class HttpSessionApiClient(
             }
 
             val status = connection.responseCode
-            val requestId = connection.getHeaderField("X-Request-Id")
+            val rawHeaderRequestId = connection.getHeaderField("X-Request-Id")
+            val safeHeaderRequestId = SanitizedLogger.sanitizeRequestIdOrNull(rawHeaderRequestId)
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val body = if (stream != null) readBoundedUtf8(stream) else ""
 
             if (status in 200..299) {
-                return ApiCallResult.Success(RawHttpResponse(status, body, requestId), requestId)
+                return ApiCallResult.Success(
+                    RawHttpResponse(status, body, safeHeaderRequestId, rawHeaderRequestId),
+                    safeHeaderRequestId,
+                )
             }
 
             val problem = tryParseProblem(body)
-            val effectiveRequestId = problem?.requestId?.takeIf { it.isNotBlank() } ?: requestId
-            val err = mapHttpError(status, problem, effectiveRequestId)
+            val rawEffectiveRequestId = problem?.requestId?.takeIf { it.isNotBlank() } ?: rawHeaderRequestId
+            val safeEffectiveRequestId = SanitizedLogger.sanitizeRequestIdOrNull(problem?.requestId) ?: safeHeaderRequestId
+            val err = mapHttpError(status, problem, safeEffectiveRequestId)
             logger.warn(
                 event = "$actionName.http_error",
                 httpStatus = status,
                 errorCode = err.code,
-                requestId = effectiveRequestId,
+                requestId = rawEffectiveRequestId,
             )
             ApiCallResult.Failure(err)
+        } catch (blocked: CleartextBlockedException) {
+            logger.warn(event = "$actionName.cleartext_blocked", errorCode = blocked.errorCode)
+            ApiCallResult.Failure(ApiError.TransportBlocked(blocked.detail))
         } catch (error: Exception) {
             val classified = classifyProbeException(error)
             val (apiErr, errCode) = when (classified) {

@@ -1,6 +1,7 @@
 package app.easymusic.android.server
 
 import ServiceInfo
+import app.easymusic.android.security.SanitizedLogger
 import readProblem
 import readServiceInfo
 import java.io.EOFException
@@ -31,6 +32,10 @@ data class DetectedServer(
     val transcode: Boolean,
     val relay: Boolean,
     val instanceId: String? = null,
+    val favorites: Boolean = false,
+    val playlists: Boolean = false,
+    val playlistSubscriptions: Boolean = false,
+    val playlistCopy: Boolean = false,
 )
 
 sealed interface ServerProbeError {
@@ -76,17 +81,18 @@ fun evaluateServiceInfo(
     info: ServiceInfo,
     requestIdHeader: String? = null,
 ): ServerProbeResult {
+    val safeRequestId = SanitizedLogger.sanitizeRequestIdOrNull(requestIdHeader)
     if (info.apiVersion != SUPPORTED_API_VERSION) {
         return ServerProbeResult.Failure(
             ServerProbeError.Incompatible(
                 "后台 API 版本不受支持（收到 ${info.apiVersion}，需要 $SUPPORTED_API_VERSION）",
-                requestIdHeader,
+                safeRequestId,
             )
         )
     }
     if (!info.audio) {
         return ServerProbeResult.Failure(
-            ServerProbeError.Incompatible("后台未提供基础音频播放能力", requestIdHeader)
+            ServerProbeError.Incompatible("后台未提供基础音频播放能力", safeRequestId)
         )
     }
     return ServerProbeResult.Compatible(
@@ -98,6 +104,10 @@ fun evaluateServiceInfo(
             transcode = info.transcode ?: false,
             relay = info.relay ?: false,
             instanceId = info.instanceId?.takeIf { it.isNotBlank() },
+            favorites = info.favorites ?: false,
+            playlists = info.playlists ?: false,
+            playlistSubscriptions = info.playlistSubscriptions ?: false,
+            playlistCopy = info.playlistCopy ?: false,
         )
     )
 }
@@ -108,27 +118,28 @@ fun evaluateInfoResponse(
     body: String,
     requestIdHeader: String? = null,
 ): ServerProbeResult {
+    val safeHeaderRequestId = SanitizedLogger.sanitizeRequestIdOrNull(requestIdHeader)
     if (httpStatus == 200) {
         val info = try {
             readServiceInfo(JSONObject(body))
         } catch (_: JSONException) {
             return ServerProbeResult.Failure(
-                ServerProbeError.Incompatible("返回内容不是有效的 EasyMusic 服务信息", requestIdHeader)
+                ServerProbeError.Incompatible("返回内容不是有效的 EasyMusic 服务信息", safeHeaderRequestId)
             )
         } catch (_: ClassCastException) {
             return ServerProbeResult.Failure(
-                ServerProbeError.Incompatible("服务信息字段类型不符合 EasyMusic v1 契约", requestIdHeader)
+                ServerProbeError.Incompatible("服务信息字段类型不符合 EasyMusic v1 契约", safeHeaderRequestId)
             )
         } catch (_: IllegalArgumentException) {
             return ServerProbeResult.Failure(
-                ServerProbeError.Incompatible("服务信息内容不符合 EasyMusic v1 契约", requestIdHeader)
+                ServerProbeError.Incompatible("服务信息内容不符合 EasyMusic v1 契约", safeHeaderRequestId)
             )
         }
-        return evaluateServiceInfo(address, info, requestIdHeader)
+        return evaluateServiceInfo(address, info, safeHeaderRequestId)
     }
 
     val problem = tryParseProblem(body)
-    val effectiveRequestId = problem?.requestId?.takeIf { it.isNotBlank() } ?: requestIdHeader
+    val effectiveRequestId = SanitizedLogger.sanitizeRequestIdOrNull(problem?.requestId) ?: safeHeaderRequestId
 
     if (httpStatus in 300..399) {
         return ServerProbeResult.Failure(

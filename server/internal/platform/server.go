@@ -15,15 +15,19 @@ import (
 
 // RunOptions 提供正式服务启动时的模块迁移与 HTTP 路由装配钩子。
 type RunOptions struct {
-	Args       []string
-	Environ    []string
-	Stdout     io.Writer
-	Stderr     io.Writer
-	Version    string
-	Audio      bool
-	Transcode  bool
-	Migrations []Migration
-	Setup      func(ctx context.Context, cfg *Config, store *Store, logger *Logger) (register func(mux *http.ServeMux), cleanup func(), err error)
+	Args                  []string
+	Environ               []string
+	Stdout                io.Writer
+	Stderr                io.Writer
+	Version               string
+	Audio                 bool
+	Transcode             bool
+	Favorites             bool
+	Playlists             bool
+	PlaylistSubscriptions bool
+	PlaylistCopy          bool
+	Migrations            []Migration
+	Setup                 func(ctx context.Context, cfg *Config, store *Store, logger *Logger) (register func(mux *http.ServeMux), cleanup func(), err error)
 }
 
 // Run 执行仅含平台基座的正式 EasyMusic 服务生命周期。
@@ -144,11 +148,15 @@ func RunWithOptions(ctx context.Context, opts RunOptions) error {
 		Store:   store,
 		Logger:  logger,
 		Capabilities: Capabilities{
-			Version:    opts.Version,
-			Audio:      opts.Audio,
-			Transcode:  transcodeReady,
-			Relay:      false,
-			InstanceID: instanceID,
+			Version:               opts.Version,
+			Audio:                 opts.Audio,
+			Transcode:             transcodeReady,
+			Relay:                 false,
+			InstanceID:            instanceID,
+			Favorites:             opts.Favorites,
+			Playlists:             opts.Playlists,
+			PlaylistSubscriptions: opts.PlaylistSubscriptions,
+			PlaylistCopy:          opts.PlaylistCopy,
 		},
 		Register: registerRoutes,
 	})

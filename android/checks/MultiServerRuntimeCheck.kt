@@ -98,9 +98,9 @@ fun main(args: Array<String>) {
     val addrB = (ServerAddress.parse(urlB) as ServerAddressResult.Valid).address
 
     // 1. 匿名探测两套真实服务，核对各自独立的稳定 instanceId
-    val probeA = prober.probe(addrA)
+    val probeA = prober.probe(addrA, addrA.cleartextOriginKey)
     check(probeA is ServerProbeResult.Compatible) { "probeA failed: $probeA" }
-    val probeB = prober.probe(addrB)
+    val probeB = prober.probe(addrB, addrB.cleartextOriginKey)
     check(probeB is ServerProbeResult.Compatible) { "probeB failed: $probeB" }
     check(!probeA.server.instanceId.isNullOrBlank()) { "server A missing instanceId" }
     check(!probeB.server.instanceId.isNullOrBlank()) { "server B missing instanceId" }

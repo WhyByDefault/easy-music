@@ -11,12 +11,17 @@ import app.easymusic.android.partition.PartitionUsageSummary
 import app.easymusic.android.partition.PendingPlayEvent
 import app.easymusic.android.partition.QueueSnapshot
 import app.easymusic.android.partition.ServerStorageSummary
+import app.easymusic.android.security.CleartextHostEvaluator
+import app.easymusic.android.security.CleartextHostPolicy
+import app.easymusic.android.security.CleartextPolicy
 import app.easymusic.android.security.CredentialStore
 import app.easymusic.android.security.SanitizedLogger
 import app.easymusic.android.security.SimpleJson
 import app.easymusic.android.security.StoredCredentials
+import app.easymusic.android.security.VariantCleartextPolicy
 import app.easymusic.android.security.writeAtomicBytes
 import app.easymusic.android.server.DetectedServer
+import app.easymusic.android.server.HttpServerProber
 import app.easymusic.android.server.ServerAddress
 import app.easymusic.android.server.ServerAddressResult
 import app.easymusic.android.server.ServerProbeResult
@@ -27,6 +32,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class SessionHealth {
     /** 正常登录：允许受保护联网请求、同步与离线读取。 */
@@ -74,6 +80,11 @@ data class SavedServerProfile(
     val account: SavedAccountSummary,
     val health: SessionHealth = SessionHealth.ACTIVE,
     val currentSessionId: String? = null,
+    val favorites: Boolean = false,
+    val playlists: Boolean = false,
+    val playlistSubscriptions: Boolean = false,
+    val playlistCopy: Boolean = false,
+    val credentialCleanupFailed: Boolean = false,
 ) {
     val partitionKey: PartitionKey
         get() = PartitionKey(instanceId = instanceId, userId = account.userId)
@@ -152,9 +163,14 @@ class SessionCoordinator(
     private val logger: SanitizedLogger = SanitizedLogger(),
     private val onBeforeSwitch: ((PartitionKey) -> Unit)? = null,
     private val onSessionStopped: ((PartitionKey, SessionStopReason) -> Unit)? = null,
+    private val backendIdentity: ((ServerAddress, String) -> Boolean)? = null,
+    private val cleartextEvaluator: CleartextHostEvaluator = VariantCleartextPolicy::evaluateHost,
 ) {
     private val stateLock = Any()
     private val epochCounter = AtomicLong(1L)
+    private val networkGeneration = AtomicLong()
+    private val loginInProgress = AtomicBoolean()
+    private val loginListeners = CopyOnWriteArrayList<() -> Unit>()
     private val profiles = LinkedHashMap<String, SavedServerProfile>()
     private var activeInstanceId: String? = null
 
@@ -187,6 +203,36 @@ class SessionCoordinator(
 
     fun currentEpoch(): Long = epochCounter.get()
 
+    fun networkChanged() { networkGeneration.incrementAndGet() }
+
+    fun currentNetworkGeneration(): Long = networkGeneration.get()
+
+    // 每次发送凭据前匿名核对当前地址，不复用上一次网络或实例的核验结果。
+    private fun verifyBackend(
+        address: ServerAddress,
+        instanceId: String,
+        cleartextConfirmedOrigin: String?,
+        generation: Long,
+    ): Boolean {
+        if (CleartextPolicy.checkRequestAllowed(address, cleartextConfirmedOrigin, cleartextEvaluator) != null) {
+            return false
+        }
+        if (generation != networkGeneration.get()) return false
+        val verified = backendIdentity?.invoke(address, instanceId) ?: run {
+            val detected = (
+                HttpServerProber(cleartextEvaluator = cleartextEvaluator)
+                    .probe(address, cleartextConfirmedOrigin) as? ServerProbeResult.Compatible
+                )?.server
+            detected != null && detected.instanceId == instanceId && detected.address == address
+        }
+        return verified && generation == networkGeneration.get()
+    }
+
+    private fun verifyBackend(profile: SavedServerProfile, generation: Long): Boolean =
+        verifyBackend(profile.address, profile.instanceId, profile.cleartextConfirmedOrigin, generation)
+
+    private fun backendUnavailable() = ApiError.Unreachable("后台实例或网络尚未核验，已阻止发送凭据，请重试")
+
     fun currentSnapshot(): ActiveSessionSnapshot = synchronized(stateLock) {
         buildSnapshotLocked()
     }
@@ -204,6 +250,28 @@ class SessionCoordinator(
         password: String,
         deviceName: String = "EasyMusic Android",
     ): LoginOutcome {
+        if (!loginInProgress.compareAndSet(false, true)) return LoginOutcome.Failure("正在核验账号，请稍后重试")
+        try {
+            return performLogin(server, cleartextConfirmedOrigin, username, password, deviceName)
+        } finally {
+            loginInProgress.set(false)
+            loginListeners.forEach { listener -> runCatching { listener() } }
+        }
+    }
+
+    fun isLoginInProgress(): Boolean = loginInProgress.get()
+
+    fun addLoginListener(listener: () -> Unit) { loginListeners.addIfAbsent(listener) }
+
+    fun removeLoginListener(listener: () -> Unit) { loginListeners.remove(listener) }
+
+    private fun performLogin(
+        server: DetectedServer,
+        cleartextConfirmedOrigin: String?,
+        username: String,
+        password: String,
+        deviceName: String,
+    ): LoginOutcome {
         val instanceId = server.instanceId?.trim().orEmpty()
         if (instanceId.isEmpty()) {
             logger.warn(event = "session.login_rejected_no_instance_id")
@@ -215,6 +283,15 @@ class SessionCoordinator(
             return LoginOutcome.Failure("请填写账号和密码")
         }
 
+        val cleartextBlocked = CleartextPolicy.checkRequestAllowed(server.address, cleartextConfirmedOrigin, cleartextEvaluator)
+        if (cleartextBlocked != null) {
+            return LoginOutcome.Failure(cleartextBlocked.detail)
+        }
+
+        val generation = currentNetworkGeneration()
+        if (!verifyBackend(server.address, instanceId, cleartextConfirmedOrigin, generation)) {
+            return LoginOutcome.Failure(backendUnavailable().detail)
+        }
         val result = apiClient.login(
             address = server.address,
             cleartextConfirmedOrigin = cleartextConfirmedOrigin,
@@ -228,7 +305,11 @@ class SessionCoordinator(
                 requestId = result.error.requestId,
             )
             is ApiCallResult.Success -> {
+                if (generation != currentNetworkGeneration()) return LoginOutcome.Failure(backendUnavailable().detail)
                 val payload = result.value
+                if (payload.user.status != "active" || payload.session.transport != "bearer" || payload.session.id.isBlank()) {
+                    return LoginOutcome.Failure("后台返回的登录会话身份无效")
+                }
                 val access = payload.accessToken
                 val refresh = payload.refreshToken
                 if (access.isNullOrBlank() || refresh.isNullOrBlank()) {
@@ -243,6 +324,10 @@ class SessionCoordinator(
                     audio = server.audio,
                     transcode = server.transcode,
                     relay = server.relay,
+                    favorites = server.favorites,
+                    playlists = server.playlists,
+                    playlistSubscriptions = server.playlistSubscriptions,
+                    playlistCopy = server.playlistCopy,
                     account = SavedAccountSummary(
                         userId = payload.user.id,
                         username = payload.user.username,
@@ -254,12 +339,21 @@ class SessionCoordinator(
                 )
 
                 val partition = newProfile.partitionKey
+                var clearFailed = false
                 val previousActive = synchronized(stateLock) {
+                    if (generation != currentNetworkGeneration()) return LoginOutcome.Failure(backendUnavailable().detail)
                     val prev = activeInstanceId?.let { profiles[it] }
                     // 若同一后台之前登录了其他账号，清除旧账号凭据（保留其隔离数据待原账号重登恢复）
                     val existing = profiles[instanceId]
                     if (existing != null && existing.account.userId != newProfile.account.userId) {
-                        credentialStore.clear(existing.partitionKey)
+                        // 先持久化锁定，再尝试删除；强杀或删除失败后旧凭据也不能恢复为可用会话。
+                        profiles[instanceId] = existing.copy(health = SessionHealth.LOCKED, currentSessionId = null, credentialCleanupFailed = true)
+                        if (activeInstanceId == instanceId) epochCounter.incrementAndGet()
+                        saveProfilesLocked()
+                        if (!credentialStore.clear(existing.partitionKey)) {
+                            clearFailed = true
+                            return@synchronized existing.partitionKey
+                        }
                     }
                     credentialStore.save(
                         partition = partition,
@@ -276,6 +370,7 @@ class SessionCoordinator(
                     onBeforeSwitch?.invoke(previousActive)
                     notifySessionStopped(previousActive, SessionStopReason.SWITCH)
                 }
+                if (clearFailed) return LoginOutcome.Failure("旧账号凭据清除失败，本机数据已锁定，请重试登录")
                 val snapshot = synchronized(stateLock) { buildSnapshotLocked() }
                 LoginOutcome.Success(snapshot)
             }
@@ -295,11 +390,16 @@ class SessionCoordinator(
     ): LoginOutcome {
         val existing = synchronized(stateLock) { profiles[instanceId] }
             ?: return LoginOutcome.Failure("目标后台不存在")
-        if (existing.address.isCleartext && existing.cleartextConfirmedOrigin != existing.address.cleartextOriginKey) {
-            return LoginOutcome.Failure("明文 HTTP 连接尚未针对当前地址确认，已阻止发送凭据")
+        val cleartextBlocked = CleartextPolicy.checkRequestAllowed(
+            existing.address,
+            existing.cleartextConfirmedOrigin,
+            cleartextEvaluator,
+        )
+        if (cleartextBlocked != null) {
+            return LoginOutcome.Failure(cleartextBlocked.detail)
         }
         val detected = if (prober != null) {
-            when (val probeRes = prober.probe(existing.address)) {
+            when (val probeRes = prober.probe(existing.address, existing.cleartextConfirmedOrigin)) {
                 is ServerProbeResult.Failure -> {
                     return LoginOutcome.Failure(
                         detail = "${probeRes.error.title}：${probeRes.error.detail}",
@@ -329,6 +429,10 @@ class SessionCoordinator(
                 audio = existing.audio,
                 transcode = existing.transcode,
                 relay = existing.relay,
+                favorites = existing.favorites,
+                playlists = existing.playlists,
+                playlistSubscriptions = existing.playlistSubscriptions,
+                playlistCopy = existing.playlistCopy,
                 instanceId = existing.instanceId,
             )
         }
@@ -373,17 +477,29 @@ class SessionCoordinator(
                     expectedInstanceId = existing.instanceId,
                 )
             }
-            if (detected.address.isCleartext && cleartextConfirmedOrigin != detected.address.cleartextOriginKey) {
-                logger.warn(
-                    event = "server.address_update_cleartext_unconfirmed",
-                    partitionTag = existing.partitionKey.shortTag,
-                )
-                return@synchronized UpdateAddressOutcome.CleartextConfirmationRequired(detected.address)
+            if (detected.address.isCleartext) {
+                val hostKind = CleartextPolicy.classifyHost(detected.address.host)
+                if (cleartextEvaluator(hostKind) == CleartextHostPolicy.FORBIDDEN) {
+                    logger.warn(
+                        event = "server.address_update_cleartext_forbidden",
+                        partitionTag = existing.partitionKey.shortTag,
+                        errorCode = CleartextPolicy.CODE_PUBLIC_BLOCKED,
+                    )
+                    return@synchronized UpdateAddressOutcome.Rejected(CleartextPolicy.forbiddenMessage(hostKind))
+                }
+                if (cleartextConfirmedOrigin != detected.address.cleartextOriginKey) {
+                    logger.warn(
+                        event = "server.address_update_cleartext_unconfirmed",
+                        partitionTag = existing.partitionKey.shortTag,
+                        errorCode = CleartextPolicy.CODE_UNCONFIRMED,
+                    )
+                    return@synchronized UpdateAddressOutcome.CleartextConfirmationRequired(detected.address)
+                }
             }
 
             // 同实例改址：绝不把旧令牌直接发往新地址；若原先已锁定则严禁降级解锁为 REAUTH_REQUIRED。
-            credentialStore.clear(existing.partitionKey)
-            val nextHealth = if (existing.health.isLocalDataLocked) existing.health else SessionHealth.REAUTH_REQUIRED
+            val removed = credentialStore.clear(existing.partitionKey)
+            val nextHealth = if (!removed) SessionHealth.LOCKED else if (existing.health.isLocalDataLocked) existing.health else SessionHealth.REAUTH_REQUIRED
             val updated = existing.copy(
                 address = detected.address,
                 cleartextConfirmedOrigin = if (detected.address.isCleartext) cleartextConfirmedOrigin else null,
@@ -391,8 +507,13 @@ class SessionCoordinator(
                 audio = detected.audio,
                 transcode = detected.transcode,
                 relay = detected.relay,
+                favorites = detected.favorites,
+                playlists = detected.playlists,
+                playlistSubscriptions = detected.playlistSubscriptions,
+                playlistCopy = detected.playlistCopy,
                 health = nextHealth,
                 currentSessionId = null,
+                credentialCleanupFailed = !removed,
             )
             profiles[instanceId] = updated
             if (activeInstanceId == instanceId) {
@@ -415,17 +536,21 @@ class SessionCoordinator(
      * 随后使用已捕获令牌尽最大努力吊销服务端会话（绝不将任何刷新后的新凭据写回磁盘）。
      */
     fun logoutServer(instanceId: String): LogoutOutcome {
+        var localCleared = false
         val captured: Pair<SavedServerProfile, StoredCredentials?> = synchronized(stateLock) {
             val current = profiles[instanceId] ?: return LogoutOutcome(false, buildSnapshotLocked())
             val creds = credentialStore.load(current.partitionKey)
-            credentialStore.clear(current.partitionKey)
             profiles[instanceId] = current.copy(
                 health = SessionHealth.SIGNED_OUT,
                 currentSessionId = null,
+                credentialCleanupFailed = true,
             )
             if (activeInstanceId == instanceId) {
                 epochCounter.incrementAndGet()
             }
+            saveProfilesLocked()
+            localCleared = credentialStore.clear(current.partitionKey)
+            profiles[instanceId] = checkNotNull(profiles[instanceId]).copy(credentialCleanupFailed = !localCleared)
             saveProfilesLocked()
             logger.info(event = "session.logged_out", partitionTag = current.partitionKey.shortTag)
             current to creds
@@ -435,17 +560,19 @@ class SessionCoordinator(
 
         var remoteRevoked = false
         var note: String? = null
-        if (creds != null && profile.health == SessionHealth.ACTIVE) {
+        val generation = currentNetworkGeneration()
+        if (creds != null && profile.health == SessionHealth.ACTIVE && verifyBackend(profile, generation)) {
             when (val res = apiClient.logout(profile.address, profile.cleartextConfirmedOrigin, creds.accessToken)) {
                 is ApiCallResult.Success -> remoteRevoked = true
                 is ApiCallResult.Failure -> {
                     val err = res.error
-                    if (err is ApiError.Unauthorized && !isTerminalRevocation(err.code)) {
+                    if (err is ApiError.Unauthorized && !isTerminalRevocation(err.code) && verifyBackend(profile, generation)) {
                         // 仅用已捕获 refreshToken 在内存中单次换票以完成远端吊销，绝不落盘。
                         when (val ref = apiClient.refresh(profile.address, profile.cleartextConfirmedOrigin, creds.refreshToken)) {
                             is ApiCallResult.Success -> {
                                 val nextAccess = ref.value.accessToken
-                                if (!nextAccess.isNullOrBlank() &&
+                                if (!nextAccess.isNullOrBlank() && ref.value.user.id == profile.account.userId &&
+                                    ref.value.session.id == creds.sessionId && ref.value.session.transport == "bearer" && verifyBackend(profile, generation) &&
                                     apiClient.logout(profile.address, profile.cleartextConfirmedOrigin, nextAccess) is ApiCallResult.Success
                                 ) {
                                     remoteRevoked = true
@@ -466,7 +593,7 @@ class SessionCoordinator(
         return LogoutOutcome(
             remoteRevoked = remoteRevoked,
             snapshot = currentSnapshot(),
-            note = note,
+            note = if (!localCleared) "本机数据已锁定，但凭据文件清除失败，请重试退出登录。" else note,
         )
     }
 
@@ -551,12 +678,15 @@ class SessionCoordinator(
                     val locked = synchronized(stateLock) {
                         val current = profiles[profile.instanceId]
                         if (current != null && current.account.userId == partition.userId) {
-                            credentialStore.clear(partition)
                             profiles[profile.instanceId] = current.copy(
                                 health = SessionHealth.LOCKED,
                                 currentSessionId = null,
+                                credentialCleanupFailed = true,
                             )
                             epochCounter.incrementAndGet()
+                            saveProfilesLocked()
+                            val cleared = credentialStore.clear(partition)
+                            profiles[profile.instanceId] = checkNotNull(profiles[profile.instanceId]).copy(credentialCleanupFailed = !cleared)
                             saveProfilesLocked()
                             logger.info(event = "session.current_revoked", partitionTag = partition.shortTag)
                             true
@@ -624,7 +754,8 @@ class SessionCoordinator(
                 val payload = callResult.value
                 val nextAccess = payload.accessToken
                 val nextRefresh = payload.refreshToken
-                if (nextAccess.isNullOrBlank() || nextRefresh.isNullOrBlank()) {
+                if (nextAccess.isNullOrBlank() || nextRefresh.isNullOrBlank() ||
+                    payload.user.id != partition.userId || payload.user.status != "active" || payload.session.transport != "bearer") {
                     return ScopedCallResult.Failure(
                         ApiError.HttpFailure(
                             status = 500,
@@ -695,12 +826,13 @@ class SessionCoordinator(
             if (wasActive) {
                 epochCounter.incrementAndGet()
             }
-            credentialStore.clear(partition)
-            removed = partitionStorage.deletePartition(partition)
+            val credentialsRemoved = credentialStore.clear(partition)
+            removed = partitionStorage.deletePartition(partition) && credentialsRemoved
             if (current != null && current.account.userId == userId) {
                 profiles[instanceId] = current.copy(
                     health = SessionHealth.SIGNED_OUT,
                     currentSessionId = null,
+                    credentialCleanupFailed = !credentialsRemoved,
                 )
                 saveProfilesLocked()
             }
@@ -711,7 +843,7 @@ class SessionCoordinator(
         }
         capturedForLogout?.let { (prof, creds) ->
             try {
-                apiClient.logout(prof.address, prof.cleartextConfirmedOrigin, creds.accessToken)
+                if (verifyBackend(prof, currentNetworkGeneration())) apiClient.logout(prof.address, prof.cleartextConfirmedOrigin, creds.accessToken)
             } catch (_: Exception) {
                 // 远端吊销失败不阻塞本地数据清理
             }
@@ -742,14 +874,16 @@ class SessionCoordinator(
             if (activeInstanceId == instanceId) {
                 epochCounter.incrementAndGet()
             }
-            credentialStore.clearServer(instanceId)
-            deleted = partitionStorage.deleteServerPartitions(instanceId)
-            profiles.remove(instanceId)
-            if (activeInstanceId == instanceId) {
-                activeInstanceId = profiles.keys.firstOrNull()
+            profiles[instanceId] = existing.copy(health = SessionHealth.LOCKED, currentSessionId = null, credentialCleanupFailed = true)
+            saveProfilesLocked()
+            val credentialsRemoved = credentialStore.clearServer(instanceId)
+            deleted = credentialsRemoved && partitionStorage.deleteServerPartitions(instanceId)
+            if (credentialsRemoved) {
+                profiles.remove(instanceId)
+                if (activeInstanceId == instanceId) activeInstanceId = profiles.keys.firstOrNull()
             }
             saveProfilesLocked()
-            logger.info(event = "server.deleted", partitionTag = existing.partitionKey.shortTag)
+            if (credentialsRemoved) logger.info(event = "server.deleted", partitionTag = existing.partitionKey.shortTag)
         }
 
         val (removedProfile, removedCreds) = captured ?: return DeleteServerOutcome(
@@ -760,7 +894,7 @@ class SessionCoordinator(
         notifySessionStopped(removedProfile.partitionKey, SessionStopReason.SERVER_DELETED)
 
         var remoteLogoutAttempted = false
-        if (removedCreds != null && removedProfile.health == SessionHealth.ACTIVE) {
+        if (removedCreds != null && removedProfile.health == SessionHealth.ACTIVE && verifyBackend(removedProfile, currentNetworkGeneration())) {
             remoteLogoutAttempted = true
             try {
                 apiClient.logout(
@@ -789,6 +923,45 @@ class SessionCoordinator(
         if (!active.health.allowsOfflineDataAccess) return null
         return partitionStorage.readDownloadPayload(active.partitionKey, trackId)
     }
+
+    /** 本机分区操作与会话选择串行，禁止旧账号的迟到结果发布。 */
+    internal fun <T> withActivePartitionAccess(
+        epoch: Long,
+        profile: SavedServerProfile,
+        requireOnline: Boolean = false,
+        action: () -> T,
+    ): T? = synchronized(stateLock) {
+        if (!isCurrentLocked(epoch, profile.partitionKey)) return null
+        val active = profiles[profile.instanceId] ?: return null
+        if (active.address != profile.address || active.cleartextConfirmedOrigin != profile.cleartextConfirmedOrigin) return null
+        if (!active.health.allowsOfflineDataAccess || requireOnline && !active.health.allowsProtectedNetwork) return null
+        action()
+    }
+
+    internal fun <T> withActiveDownloadAccess(
+        epoch: Long,
+        profile: SavedServerProfile,
+        requireOnline: Boolean = false,
+        action: () -> T,
+    ): T? = withActivePartitionAccess(epoch, profile, requireOnline, action)
+
+    /** 只刷新匿名能力，同一地址与实例的既有凭据保持原样。 */
+    fun refreshAssetCapabilities(epoch: Long, profile: SavedServerProfile, detected: DetectedServer): Boolean =
+        synchronized(stateLock) {
+            if (!isCurrentLocked(epoch, profile.partitionKey)) return@synchronized false
+            val active = profiles[profile.instanceId] ?: return@synchronized false
+            if (detected.instanceId != active.instanceId || detected.address != active.address) return@synchronized false
+            val next = active.copy(
+                favorites = detected.favorites,
+                playlists = detected.playlists,
+                playlistSubscriptions = detected.playlistSubscriptions,
+                playlistCopy = detected.playlistCopy,
+            )
+            if (next == active) return@synchronized false
+            profiles[active.instanceId] = next
+            saveProfilesLocked()
+            true
+        }
 
     /**
      * 读取当前活跃分区的本地播放缓存：SIGNED_OUT / LOCKED 严格锁定返回 null。
@@ -874,11 +1047,20 @@ class SessionCoordinator(
         profile: SavedServerProfile,
         snapshot: QueueSnapshot,
     ): ActiveSessionSnapshot? = synchronized(stateLock) {
-        if (!isCurrentLocked(epoch, profile.partitionKey)) return null
-        val active = activeInstanceId?.let { profiles[it] } ?: return null
-        if (!active.health.allowsOfflineDataAccess) return null
+        if (persistActiveQueue(epoch, profile, snapshot)) buildSnapshotLocked() else null
+    }
+
+    /** 只写队列快照，避免位置检查点反复读取无关的搜索历史和待报事件。 */
+    internal fun persistActiveQueue(
+        epoch: Long,
+        profile: SavedServerProfile,
+        snapshot: QueueSnapshot,
+    ): Boolean = synchronized(stateLock) {
+        if (!isCurrentLocked(epoch, profile.partitionKey)) return false
+        val active = activeInstanceId?.let { profiles[it] } ?: return false
+        if (!active.health.allowsOfflineDataAccess) return false
         partitionStorage.writeQueue(active.partitionKey, snapshot)
-        buildSnapshotLocked()
+        true
     }
 
     fun <T> executeProtected(
@@ -892,11 +1074,15 @@ class SessionCoordinator(
             return ScopedCallResult.StaleDiscarded
         }
 
+        val generation = currentNetworkGeneration()
+        if (!verifyBackend(profile, generation)) return ScopedCallResult.Failure(backendUnavailable())
         val (currentProfile, creds) = synchronized(stateLock) {
             if (!isCurrentLocked(epoch, partition)) {
                 return ScopedCallResult.StaleDiscarded
             }
             val prof = profiles[profile.instanceId] ?: return ScopedCallResult.StaleDiscarded
+            if (prof.address != profile.address || prof.cleartextConfirmedOrigin != profile.cleartextConfirmedOrigin ||
+                generation != networkGeneration.get()) return ScopedCallResult.StaleDiscarded
             if (!prof.health.allowsProtectedNetwork) {
                 return ScopedCallResult.Failure(
                     error = ApiError.Unauthorized("reauth_required", "会话已失效或已退出，请重新登录当前后台"),
@@ -915,8 +1101,9 @@ class SessionCoordinator(
         }
         val expectedSessionId = creds.sessionId
 
+        if (!isCurrent(epoch, partition) || generation != networkGeneration.get()) return ScopedCallResult.StaleDiscarded
         val firstAttempt = call(creds.accessToken)
-        if (!isCurrent(epoch, partition)) {
+        if (!isCurrent(epoch, partition) || generation != networkGeneration.get()) {
             logger.info(event = "session.stale_response_discarded", partitionTag = partition.shortTag)
             return ScopedCallResult.StaleDiscarded
         }
@@ -938,15 +1125,16 @@ class SessionCoordinator(
                 }
 
                 // 同会话并发续期合并（single-flight）
-                val refreshed = refreshSingleFlight(currentProfile, creds.accessToken, expectedSessionId)
+                val refreshed = refreshSingleFlight(currentProfile, creds.accessToken, expectedSessionId, generation)
                 return when (refreshed) {
                     is RefreshOutcome.Rotated -> {
                         if (!isCurrent(epoch, partition)) {
                             logger.info(event = "session.stale_after_refresh_discarded", partitionTag = partition.shortTag)
                             return ScopedCallResult.StaleDiscarded
                         }
+                        if (!verifyBackend(profile, generation) || !isCurrent(epoch, partition)) return ScopedCallResult.StaleDiscarded
                         val retry = call(refreshed.accessToken)
-                        if (!isCurrent(epoch, partition)) {
+                        if (!isCurrent(epoch, partition) || generation != networkGeneration.get()) {
                             logger.info(event = "session.stale_retry_discarded", partitionTag = partition.shortTag)
                             return ScopedCallResult.StaleDiscarded
                         }
@@ -998,6 +1186,7 @@ class SessionCoordinator(
         profile: SavedServerProfile,
         failedAccessToken: String,
         expectedSessionId: String,
+        generation: Long,
     ): RefreshOutcome {
         val partition = profile.partitionKey
         var owner = false
@@ -1049,11 +1238,16 @@ class SessionCoordinator(
             } else if (latest.accessToken != failedAccessToken && latest.sessionId == expectedSessionId) {
                 RefreshOutcome.Rotated(latest.accessToken, latest.sessionId)
             } else {
-                when (val res = apiClient.refresh(profile.address, profile.cleartextConfirmedOrigin, latest.refreshToken)) {
+                if (!verifyBackend(profile, generation)) RefreshOutcome.TransientFailure(backendUnavailable())
+                else when (val res = apiClient.refresh(profile.address, profile.cleartextConfirmedOrigin, latest.refreshToken)) {
                     is ApiCallResult.Success -> {
                         val nextAccess = res.value.accessToken
                         val nextRefresh = res.value.refreshToken
-                        if (nextAccess.isNullOrBlank() || nextRefresh.isNullOrBlank()) {
+                        if (generation != networkGeneration.get()) {
+                            RefreshOutcome.TransientFailure(backendUnavailable())
+                        } else if (nextAccess.isNullOrBlank() || nextRefresh.isNullOrBlank() ||
+                            res.value.user.id != partition.userId || res.value.user.status != "active" ||
+                            res.value.session.id != expectedSessionId || res.value.session.transport != "bearer") {
                             invalidatePartitionCredentials(partition, "refresh_invalid_payload", expectedSessionId)
                             RefreshOutcome.ReauthRequired(
                                 ApiError.Unauthorized("refresh_invalid_payload", "后台续期未返回有效令牌，请重新登录", res.requestId)
@@ -1062,7 +1256,7 @@ class SessionCoordinator(
                             // 仅在原账号、同地址、同会话且仍为 ACTIVE 时原子落盘轮换凭据，严禁覆盖并发退出/锁定/改址/换号！
                             val stillSameSession = synchronized(stateLock) {
                                 val current = profiles[partition.instanceId]
-                                if (current != null &&
+                                if (generation == networkGeneration.get() && current != null &&
                                     current.account.userId == partition.userId &&
                                     current.health == SessionHealth.ACTIVE &&
                                     current.address == profile.address &&
@@ -1096,7 +1290,9 @@ class SessionCoordinator(
                     }
                     is ApiCallResult.Failure -> {
                         val err = res.error
-                        if (err is ApiError.Unauthorized) {
+                        if (generation != networkGeneration.get()) {
+                            RefreshOutcome.TransientFailure(backendUnavailable())
+                        } else if (err is ApiError.Unauthorized) {
                             invalidatePartitionCredentials(partition, err.code, expectedSessionId)
                             logger.warn(
                                 event = "session.refresh_unauthorized",
@@ -1146,19 +1342,21 @@ class SessionCoordinator(
             if (!terminal && current.health.isLocalDataLocked) {
                 return@synchronized false
             }
-            credentialStore.clear(partition)
-            val changed = current.health != nextHealth || current.currentSessionId != null
+            val cleared = credentialStore.clear(partition)
+            val resultingHealth = if (cleared) nextHealth else SessionHealth.LOCKED
+            val changed = current.health != resultingHealth || current.currentSessionId != null || current.credentialCleanupFailed != !cleared
             if (changed) {
                 profiles[partition.instanceId] = current.copy(
-                    health = nextHealth,
+                    health = resultingHealth,
                     currentSessionId = null,
+                    credentialCleanupFailed = !cleared,
                 )
-                if (terminal && activeInstanceId == partition.instanceId) {
+                if (resultingHealth.isLocalDataLocked && activeInstanceId == partition.instanceId) {
                     epochCounter.incrementAndGet()
                 }
                 saveProfilesLocked()
             }
-            terminal
+            resultingHealth.isLocalDataLocked
         }
         if (shouldNotifyStopped) {
             notifySessionStopped(partition, SessionStopReason.REVOKED)
@@ -1245,12 +1443,17 @@ class SessionCoordinator(
                 "audio" to p.audio,
                 "transcode" to p.transcode,
                 "relay" to p.relay,
+                "favorites" to p.favorites,
+                "playlists" to p.playlists,
+                "playlistSubscriptions" to p.playlistSubscriptions,
+                "playlistCopy" to p.playlistCopy,
                 "userId" to p.account.userId,
                 "username" to p.account.username,
                 "displayName" to p.account.displayName,
                 "role" to p.account.role,
                 "health" to p.health.name,
                 "currentSessionId" to p.currentSessionId,
+                "credentialCleanupFailed" to p.credentialCleanupFailed,
             )
         }
         val root = linkedMapOf<String, Any?>(
@@ -1281,7 +1484,16 @@ class SessionCoordinator(
                 } catch (_: Exception) {
                     SessionHealth.ACTIVE
                 }
-                val confirmedOrigin = (obj["cleartextConfirmedOrigin"] as? String)?.takeIf { it.isNotBlank() }
+                val rawConfirmedOrigin = (obj["cleartextConfirmedOrigin"] as? String)?.takeIf { it.isNotBlank() }
+                // 历史持久化若含当前变体已禁止的明文地址，保留本机离线数据不删除，但撤销确认状态以阻断联网发包。
+                val confirmedOrigin = if (
+                    parsedAddr.address.isCleartext &&
+                    cleartextEvaluator(CleartextPolicy.classifyHost(parsedAddr.address.host)) == CleartextHostPolicy.FORBIDDEN
+                ) {
+                    null
+                } else {
+                    rawConfirmedOrigin
+                }
                 val savedSessionId = (obj["currentSessionId"] as? String)?.takeIf { it.isNotBlank() }
                 profiles[instanceId] = SavedServerProfile(
                     instanceId = instanceId,
@@ -1291,14 +1503,19 @@ class SessionCoordinator(
                     audio = (obj["audio"] as? Boolean) ?: true,
                     transcode = (obj["transcode"] as? Boolean) ?: false,
                     relay = (obj["relay"] as? Boolean) ?: false,
+                    favorites = (obj["favorites"] as? Boolean) ?: false,
+                    playlists = (obj["playlists"] as? Boolean) ?: false,
+                    playlistSubscriptions = (obj["playlistSubscriptions"] as? Boolean) ?: false,
+                    playlistCopy = (obj["playlistCopy"] as? Boolean) ?: false,
                     account = SavedAccountSummary(
                         userId = userId,
                         username = username,
                         displayName = displayName.ifBlank { username },
                         role = role.ifBlank { "member" },
                     ),
-                    health = health,
+                    health = if ((obj["credentialCleanupFailed"] as? Boolean) == true) SessionHealth.LOCKED else health,
                     currentSessionId = savedSessionId,
+                    credentialCleanupFailed = (obj["credentialCleanupFailed"] as? Boolean) == true,
                 )
             }
             val savedActive = (root["activeInstanceId"] as? String)?.takeIf { it.isNotBlank() }

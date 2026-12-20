@@ -12,8 +12,10 @@ import (
 	"github.com/yongchangsong/easy-music/server/internal/adminui"
 	"github.com/yongchangsong/easy-music/server/internal/auth"
 	"github.com/yongchangsong/easy-music/server/internal/catalogscan"
+	"github.com/yongchangsong/easy-music/server/internal/favorites"
 	"github.com/yongchangsong/easy-music/server/internal/platform"
 	"github.com/yongchangsong/easy-music/server/internal/playhistory"
+	"github.com/yongchangsong/easy-music/server/internal/playlist"
 	"github.com/yongchangsong/easy-music/server/internal/streaming/original"
 	"github.com/yongchangsong/easy-music/server/internal/streaming/transcode"
 )
@@ -25,18 +27,24 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	migrations := append(auth.Migrations(),
+		catalogscan.ScanMigration(), catalogscan.AvailabilityMigration(),
+		catalogscan.UploadMigration(), catalogscan.MemberCatalogMigration(),
+		playhistory.Migration(), favorites.Migration())
+	migrations = append(migrations, playlist.Migrations()...)
 	err := platform.RunWithOptions(ctx, platform.RunOptions{
-		Args:      os.Args[1:],
-		Environ:   os.Environ(),
-		Stdout:    os.Stdout,
-		Stderr:    os.Stderr,
-		Version:   version,
-		Audio:     true,
-		Transcode: true,
-		Migrations: append(auth.Migrations(),
-			catalogscan.ScanMigration(), catalogscan.AvailabilityMigration(),
-			catalogscan.UploadMigration(), catalogscan.MemberCatalogMigration(),
-			playhistory.Migration()),
+		Args:                  os.Args[1:],
+		Environ:               os.Environ(),
+		Stdout:                os.Stdout,
+		Stderr:                os.Stderr,
+		Version:               version,
+		Audio:                 true,
+		Transcode:             true,
+		Favorites:             true,
+		Playlists:             true,
+		PlaylistSubscriptions: true,
+		PlaylistCopy:          true,
+		Migrations:            migrations,
 		Setup: func(ctx context.Context, cfg *platform.Config, store *platform.Store, logger *platform.Logger) (func(mux *http.ServeMux), func(), error) {
 			authSvc, err := auth.NewService(ctx, auth.ServiceOptions{
 				Store:              store,
@@ -81,6 +89,8 @@ func main() {
 			uploads := catalogscan.StartUploads(ctx, scanner)
 			memberCatalog := catalogscan.NewMemberCatalog(store)
 			playHistory := playhistory.NewService(playhistory.ServiceOptions{Store: store})
+			favoriteLibrary := favorites.NewService(store)
+			playlists := playlist.NewService(store)
 			adminOps := adminops.NewHandlers(adminops.Options{
 				CatalogStats:    scanner.OverviewStats,
 				TranscodeStatus: transcodeSvc.Status,
@@ -88,24 +98,26 @@ func main() {
 				RecentErrors:    logger.RecentErrors,
 			})
 			return func(mux *http.ServeMux) {
-				adminui.Register(mux)
-				authHTTP.Register(mux)
-				adminOps.Register(mux, authHTTP.RequireAdmin)
-				scanner.Register(mux, authHTTP.RequireAdmin)
-				uploads.Register(mux, authHTTP)
-				memberCatalog.Register(mux, authHTTP.RequireAuth, authHTTP.RequireAdmin)
-				original.Register(mux, original.Options{
-					Catalog:        scanner,
-					Transcoder:     transcodeSvc,
-					RequireAuth:    authHTTP.RequireAuth,
-					RevalidateAuth: authHTTP.RevalidateRequest,
-				})
-				transcodeSvc.RegisterAdmin(mux, authHTTP.RequireAdmin)
-				playHistory.Register(mux, authHTTP.RequireAuth)
-			}, func() {
-				transcodeSvc.Close()
-				stopScan()
-			}, nil
+					adminui.Register(mux)
+					authHTTP.Register(mux)
+					adminOps.Register(mux, authHTTP.RequireAdmin)
+					scanner.Register(mux, authHTTP.RequireAdmin)
+					uploads.Register(mux, authHTTP)
+					memberCatalog.Register(mux, authHTTP.RequireAuth, authHTTP.RequireAdmin)
+					original.Register(mux, original.Options{
+						Catalog:        scanner,
+						Transcoder:     transcodeSvc,
+						RequireAuth:    authHTTP.RequireAuth,
+						RevalidateAuth: authHTTP.RevalidateRequest,
+					})
+					transcodeSvc.RegisterAdmin(mux, authHTTP.RequireAdmin)
+					playHistory.Register(mux, authHTTP.RequireAuth)
+					favoriteLibrary.Register(mux, authHTTP.RequireAuth)
+					playlists.Register(mux, authHTTP.RequireAuth, authHTTP.RequireMemberUpload)
+				}, func() {
+					transcodeSvc.Close()
+					stopScan()
+				}, nil
 		},
 	})
 	if err != nil {

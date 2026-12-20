@@ -1,7 +1,12 @@
 package app.easymusic.android.playback
 
 import Problem
+import app.easymusic.android.security.CleartextBlockedException
+import app.easymusic.android.security.CleartextHostEvaluator
+import app.easymusic.android.security.CleartextPolicy
+import app.easymusic.android.security.HttpConnectionFactory
 import app.easymusic.android.security.SanitizedLogger
+import app.easymusic.android.security.VariantCleartextPolicy
 import app.easymusic.android.server.ServerAddress
 import app.easymusic.android.server.ServerProbeError
 import app.easymusic.android.server.classifyProbeException
@@ -14,7 +19,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.URL
+import java.net.InetAddress
 
 data class AudioStreamMeta(
     val actualQuality: AudioQuality,
@@ -32,6 +37,47 @@ data class AudioRangeChunk(
     val totalLength: Long,
     val etag: String?,
 )
+
+data class AudioDownloadVersion(
+    val quality: AudioQuality,
+    val contentType: String,
+    val totalBytes: Long,
+    val etag: String,
+)
+
+sealed interface AudioDownloadSegment {
+    val version: AudioDownloadVersion
+
+    data class Partial(
+        override val version: AudioDownloadVersion,
+        val offset: Long,
+        val bytes: ByteArray,
+    ) : AudioDownloadSegment
+
+    /** 正文已完整写入调用方提供的暂存文件。 */
+    data class Full(override val version: AudioDownloadVersion) : AudioDownloadSegment
+}
+
+interface AudioDownloadTransport {
+    fun fetchDownloadSegment(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+        trackId: String,
+        quality: AudioQuality,
+        offset: Long,
+        previous: AudioDownloadVersion?,
+        fullOutput: File,
+        isCancelled: () -> Boolean,
+    ): ApiCallResult<AudioDownloadSegment>
+
+    fun fetchDownloadCover(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+        coverId: String,
+    ): ApiCallResult<ByteArray>
+}
 
 interface AudioStreamApiClient {
     /**
@@ -79,7 +125,138 @@ class HttpAudioStreamApiClient(
     private val connectTimeoutMs: Int = 8_000,
     private val probeReadTimeoutMs: Int = 30_000,
     private val chunkReadTimeoutMs: Int = 20_000,
-) : AudioStreamApiClient {
+    private val cleartextEvaluator: CleartextHostEvaluator = VariantCleartextPolicy::evaluateHost,
+    private val hostResolver: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+) : AudioStreamApiClient, AudioDownloadTransport {
+
+    override fun fetchDownloadSegment(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+        trackId: String,
+        quality: AudioQuality,
+        offset: Long,
+        previous: AudioDownloadVersion?,
+        fullOutput: File,
+        isCancelled: () -> Boolean,
+    ): ApiCallResult<AudioDownloadSegment> {
+        val action = "audio.offline_download"
+        validateRequest(address, cleartextConfirmedOrigin, trackId, action)?.let { return it }
+        if (offset < 0L || offset > Long.MAX_VALUE - DOWNLOAD_CHUNK_BYTES || offset > 0L &&
+            (previous == null || previous.totalBytes <= offset || !isDownloadValidator(previous.etag))
+        ) {
+            return ApiCallResult.Failure(ApiError.HttpFailure(400, "invalid_range", "下载续传位置无效"))
+        }
+        if (isCancelled()) return ApiCallResult.Failure(ApiError.Unreachable("下载已暂停"))
+        val end = offset + DOWNLOAD_CHUNK_BYTES - 1L
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = openAudioConnection(
+                address = address,
+                cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+                pathAndQuery = "/v1/audio/$trackId?quality=${quality.wireValue}",
+                accessToken = accessToken,
+                timeoutMs = chunkReadTimeoutMs,
+            ).apply {
+                setRequestProperty("Range", "bytes=$offset-$end")
+                if (offset > 0L && previous != null) setRequestProperty("If-Range", previous.etag)
+            }
+            val status = connection.responseCode
+            val rawRequestId = connection.getHeaderField("X-Request-Id")
+            val requestId = SanitizedLogger.sanitizeRequestIdOrNull(rawRequestId)
+            if (status != 206 && status != 200) return handleErrorResponse(connection, status, rawRequestId, action)
+            val encoding = connection.getHeaderField("Content-Encoding")
+            if (encoding != null && !encoding.trim().equals("identity", ignoreCase = true)) throw InvalidAudioRange()
+            val actual = AudioQuality.fromWire(connection.getHeaderField("X-Quality"))
+            if (actual != quality) {
+                return ApiCallResult.Failure(ApiError.HttpFailure(status, "download_quality_mismatch",
+                    "后台未返回所选下载音质，请选择其他档位", requestId))
+            }
+            val etag = connection.getHeaderField("ETag")?.trim()?.takeIf(::isDownloadValidator)
+                ?: throw InvalidAudioRange("下载需要可校验的强 ETag")
+            val contentType = connection.getHeaderField("Content-Type")?.trim().orEmpty()
+            val segment = if (status == 206) {
+                val range = validateContentRange(connection, offset, end)
+                val version = AudioDownloadVersion(actual, contentType, range.total, etag)
+                if (range.total <= 0L || offset > 0L && previous != version) {
+                    throw InvalidAudioRange("后台返回的续传范围或音频版本不一致")
+                }
+                val body = connection.inputStream.use { readExactRange(it, range.length, requireEof = true) }
+                AudioDownloadSegment.Partial(version, offset, body)
+            } else {
+                val length = validateFullResponse(connection)
+                if (length <= 0L) throw InvalidAudioRange("后台未声明完整音频长度")
+                connection.inputStream.use { input ->
+                    FileOutputStream(fullOutput).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var remaining = length
+                        while (remaining > 0L) {
+                            if (isCancelled()) return ApiCallResult.Failure(ApiError.Unreachable("下载已暂停"))
+                            val count = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+                            if (count <= 0) throw InvalidAudioRange()
+                            output.write(buffer, 0, count)
+                            remaining -= count
+                        }
+                        if (input.read() != -1) throw InvalidAudioRange()
+                        output.fd.sync()
+                    }
+                }
+                AudioDownloadSegment.Full(AudioDownloadVersion(actual, contentType, length, etag))
+            }
+            if (isCancelled()) return ApiCallResult.Failure(ApiError.Unreachable("下载已暂停"))
+            ApiCallResult.Success(segment, requestId)
+        } catch (error: Exception) {
+            classifyException(error, action)
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    override fun fetchDownloadCover(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        accessToken: String,
+        coverId: String,
+    ): ApiCallResult<ByteArray> {
+        val action = "audio.offline_cover"
+        validateRequest(address, cleartextConfirmedOrigin, coverId, action)?.let { return it }
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = openAudioConnection(
+                address = address,
+                cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+                pathAndQuery = "/v1/catalog/covers/$coverId",
+                accessToken = accessToken,
+                timeoutMs = chunkReadTimeoutMs,
+            )
+            val status = connection.responseCode
+            val rawRequestId = connection.getHeaderField("X-Request-Id")
+            val requestId = SanitizedLogger.sanitizeRequestIdOrNull(rawRequestId)
+            if (status != 200) return handleErrorResponse(connection, status, rawRequestId, action)
+            val type = connection.getHeaderField("Content-Type")?.substringBefore(';')?.trim()
+            val size = validateFullResponse(connection)
+            if (type !in setOf("image/jpeg", "image/png") || size > MAX_COVER_BYTES) {
+                return ApiCallResult.Failure(ApiError.HttpFailure(502, "invalid_cover", "封面格式或长度无效"))
+            }
+            val bytes = connection.inputStream.use { input ->
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count == -1) break
+                    if (output.size() + count > MAX_COVER_BYTES) throw InvalidAudioRange("封面超出大小上限")
+                    output.write(buffer, 0, count)
+                }
+                output.toByteArray()
+            }
+            if (bytes.isEmpty() || size >= 0L && bytes.size.toLong() != size) throw InvalidAudioRange("封面长度不完整")
+            ApiCallResult.Success(bytes, requestId)
+        } catch (error: Exception) {
+            classifyException(error, action)
+        } finally {
+            connection?.disconnect()
+        }
+    }
 
     override fun probeAudio(
         address: ServerAddress,
@@ -92,13 +269,19 @@ class HttpAudioStreamApiClient(
 
         var connection: HttpURLConnection? = null
         return try {
-            val url = URL("${address.displayUrl}/v1/audio/$trackId?quality=${quality.wireValue}")
-            connection = openAudioConnection(url, accessToken, probeReadTimeoutMs).apply {
+            connection = openAudioConnection(
+                address = address,
+                cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+                pathAndQuery = "/v1/audio/$trackId?quality=${quality.wireValue}",
+                accessToken = accessToken,
+                timeoutMs = probeReadTimeoutMs,
+            ).apply {
                 setRequestProperty("Range", "bytes=0-0")
             }
 
             val status = connection.responseCode
-            val requestId = connection.getHeaderField("X-Request-Id")
+            val rawRequestId = connection.getHeaderField("X-Request-Id")
+            val requestId = SanitizedLogger.sanitizeRequestIdOrNull(rawRequestId)
             if (status == 206 || status == 200) {
                 val actualQuality = AudioQuality.fromWire(connection.getHeaderField("X-Quality")) ?: quality
                 val contentType = connection.getHeaderField("Content-Type").orEmpty().ifBlank { "application/octet-stream" }
@@ -113,7 +296,7 @@ class HttpAudioStreamApiClient(
                 }
                 val acceptsRanges = status == 206 || acceptRangesHeader.equals("bytes", ignoreCase = true)
 
-                logger.info(event = "audio.probe.ok", httpStatus = status, requestId = requestId)
+                logger.info(event = "audio.probe.ok", httpStatus = status, requestId = rawRequestId)
                 ApiCallResult.Success(
                     AudioStreamMeta(
                         actualQuality = actualQuality,
@@ -126,7 +309,7 @@ class HttpAudioStreamApiClient(
                     requestId = requestId,
                 )
             } else {
-                handleErrorResponse(connection, status, requestId, "audio.probe")
+                handleErrorResponse(connection, status, rawRequestId, "audio.probe")
             }
         } catch (error: Exception) {
             classifyException(error, "audio.probe")
@@ -152,8 +335,13 @@ class HttpAudioStreamApiClient(
 
         var connection: HttpURLConnection? = null
         return try {
-            val url = URL("${address.displayUrl}/v1/audio/$trackId?quality=${quality.wireValue}")
-            connection = openAudioConnection(url, accessToken, chunkReadTimeoutMs).apply {
+            connection = openAudioConnection(
+                address = address,
+                cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+                pathAndQuery = "/v1/audio/$trackId?quality=${quality.wireValue}",
+                accessToken = accessToken,
+                timeoutMs = chunkReadTimeoutMs,
+            ).apply {
                 setRequestProperty("Range", "bytes=$startByte-$endByteInclusive")
                 if (isStrongEtag(ifRangeEtag)) {
                     setRequestProperty("If-Range", ifRangeEtag)
@@ -161,7 +349,8 @@ class HttpAudioStreamApiClient(
             }
 
             val status = connection.responseCode
-            val requestId = connection.getHeaderField("X-Request-Id")
+            val rawRequestId = connection.getHeaderField("X-Request-Id")
+            val requestId = SanitizedLogger.sanitizeRequestIdOrNull(rawRequestId)
             if (status == 206 || status == 200) {
                 val actualQuality = AudioQuality.fromWire(connection.getHeaderField("X-Quality"))
                 val etag = connection.getHeaderField("ETag")?.takeIf { it.isNotBlank() }
@@ -196,7 +385,7 @@ class HttpAudioStreamApiClient(
                     requestId = requestId,
                 )
             } else {
-                handleErrorResponse(connection, status, requestId, "audio.range")
+                handleErrorResponse(connection, status, rawRequestId, "audio.range")
             }
         } catch (error: Exception) {
             classifyException(error, "audio.range")
@@ -220,11 +409,17 @@ class HttpAudioStreamApiClient(
         val tmpFile = File(destinationFile.parentFile ?: File("."), "${destinationFile.name}.part")
         return try {
             destinationFile.parentFile?.mkdirs()
-            val url = URL("${address.displayUrl}/v1/audio/$trackId?quality=${quality.wireValue}")
-            connection = openAudioConnection(url, accessToken, probeReadTimeoutMs)
+            connection = openAudioConnection(
+                address = address,
+                cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+                pathAndQuery = "/v1/audio/$trackId?quality=${quality.wireValue}",
+                accessToken = accessToken,
+                timeoutMs = probeReadTimeoutMs,
+            )
 
             val status = connection.responseCode
-            val requestId = connection.getHeaderField("X-Request-Id")
+            val rawRequestId = connection.getHeaderField("X-Request-Id")
+            val requestId = SanitizedLogger.sanitizeRequestIdOrNull(rawRequestId)
             if (status == 200) {
                 val actualQuality = AudioQuality.fromWire(connection.getHeaderField("X-Quality")) ?: quality
                 val contentType = connection.getHeaderField("Content-Type").orEmpty().ifBlank { "application/octet-stream" }
@@ -270,7 +465,7 @@ class HttpAudioStreamApiClient(
                     requestId = requestId,
                 )
             } else {
-                handleErrorResponse(connection, status, requestId, "audio.download")
+                handleErrorResponse(connection, status, rawRequestId, "audio.download")
             }
         } catch (error: Exception) {
             tmpFile.delete()
@@ -287,11 +482,10 @@ class HttpAudioStreamApiClient(
         trackId: String,
         actionName: String,
     ): ApiCallResult.Failure? {
-        if (address.isCleartext && cleartextConfirmedOrigin != address.cleartextOriginKey) {
-            logger.warn(event = "$actionName.cleartext_blocked", errorCode = "cleartext_unconfirmed")
-            return ApiCallResult.Failure(
-                ApiError.TransportBlocked("明文 HTTP 连接尚未针对当前协议、主机与端口确认，已阻止请求音频")
-            )
+        val blocked = CleartextPolicy.checkRequestAllowed(address, cleartextConfirmedOrigin, cleartextEvaluator)
+        if (blocked != null) {
+            logger.warn(event = "$actionName.cleartext_blocked", errorCode = blocked.errorCode)
+            return ApiCallResult.Failure(ApiError.TransportBlocked(blocked.detail))
         }
         if (!SAFE_TRACK_ID.matches(trackId)) {
             return ApiCallResult.Failure(
@@ -301,13 +495,23 @@ class HttpAudioStreamApiClient(
         return null
     }
 
-    private fun openAudioConnection(url: URL, accessToken: String, timeoutMs: Int): HttpURLConnection =
-        (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = connectTimeoutMs
-            readTimeout = timeoutMs
-            instanceFollowRedirects = false
-            useCaches = false
+    private fun openAudioConnection(
+        address: ServerAddress,
+        cleartextConfirmedOrigin: String?,
+        pathAndQuery: String,
+        accessToken: String,
+        timeoutMs: Int,
+    ): HttpURLConnection =
+        HttpConnectionFactory.open(
+            address = address,
+            pathAndQuery = pathAndQuery,
+            cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+            method = "GET",
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = timeoutMs,
+            evaluator = cleartextEvaluator,
+            hostResolver = hostResolver,
+        ).apply {
             setRequestProperty("Accept", "*/*")
             setRequestProperty("Accept-Encoding", "identity")
             setRequestProperty("Authorization", "Bearer $accessToken")
@@ -316,14 +520,16 @@ class HttpAudioStreamApiClient(
     private fun handleErrorResponse(
         connection: HttpURLConnection,
         status: Int,
-        requestId: String?,
+        rawRequestId: String?,
         actionName: String,
     ): ApiCallResult.Failure {
         val body = connection.errorStream?.use { readBoundedUtf8(it) }.orEmpty()
-        val problem = tryParseProblem(body)
-        val effectiveRequestId = problem?.requestId?.takeIf { it.isNotBlank() } ?: requestId
-        val err = mapHttpError(status, problem, effectiveRequestId)
-        logger.warn(event = "$actionName.http_error", httpStatus = status, errorCode = err.code, requestId = effectiveRequestId)
+        val problem = tryParseProblem(body)?.takeIf { it.status == status }
+        val rawEffectiveRequestId = problem?.requestId?.takeIf { it.isNotBlank() } ?: rawRequestId
+        val safeEffectiveRequestId = SanitizedLogger.sanitizeRequestIdOrNull(problem?.requestId)
+            ?: SanitizedLogger.sanitizeRequestIdOrNull(rawRequestId)
+        val err = mapHttpError(status, problem, safeEffectiveRequestId)
+        logger.warn(event = "$actionName.http_error", httpStatus = status, errorCode = err.code, requestId = rawEffectiveRequestId)
         return ApiCallResult.Failure(err)
     }
 
@@ -359,6 +565,10 @@ class HttpAudioStreamApiClient(
     }
 
     private fun classifyException(error: Exception, actionName: String): ApiCallResult.Failure {
+        if (error is CleartextBlockedException) {
+            logger.warn(event = "$actionName.cleartext_blocked", errorCode = error.errorCode)
+            return ApiCallResult.Failure(ApiError.TransportBlocked(error.detail))
+        }
         if (error is InvalidAudioRange) {
             logger.warn(event = "$actionName.invalid_range", errorCode = "invalid_audio_range")
             return ApiCallResult.Failure(ApiError.HttpFailure(502, "invalid_audio_range", error.message.orEmpty()))
@@ -426,6 +636,9 @@ class HttpAudioStreamApiClient(
     private fun isStrongEtag(etag: String?): Boolean =
         etag != null && etag.length >= 2 && etag.first() == '"' && etag.last() == '"'
 
+    private fun isDownloadValidator(etag: String): Boolean =
+        isStrongEtag(etag) && etag.substring(1, etag.lastIndex).all { it == '!' || it in '#'..'~' || it in '\u0080'..'\u00ff' }
+
     private fun tryParseProblem(body: String): Problem? = try {
         if (body.isBlank()) null else readProblem(JSONObject(body))
     } catch (_: Exception) {
@@ -452,6 +665,8 @@ class HttpAudioStreamApiClient(
         val SAFE_TRACK_ID = Regex("^[0-9a-f]{64}$")
         const val MAX_PROBLEM_BYTES = 128 * 1024
         const val MAX_CHUNK_BYTES = 2 * 1024 * 1024
+        const val DOWNLOAD_CHUNK_BYTES = 512 * 1024L
+        const val MAX_COVER_BYTES = 4 * 1024 * 1024
         val CONTENT_RANGE = Regex("bytes ([0-9]+)-([0-9]+)/(\\*|[0-9]+)", RegexOption.IGNORE_CASE)
         const val MAX_FALLBACK_FILE_BYTES = 128L * 1024L * 1024L
     }

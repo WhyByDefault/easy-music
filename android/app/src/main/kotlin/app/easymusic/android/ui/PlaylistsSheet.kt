@@ -1,0 +1,713 @@
+package app.easymusic.android.ui
+
+import AssetTrack
+import PlaylistDetail
+import PlaylistSummary
+import PlaylistUpdate
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.easymusic.android.R
+import app.easymusic.android.library.PersonalLibrary
+import app.easymusic.android.playback.PlaybackTrack
+import app.easymusic.android.session.SavedServerProfile
+import app.easymusic.android.session.ScopedCallResult
+import app.easymusic.android.ui.components.EasyMusicTextField
+import app.easymusic.android.ui.components.EasyMusicTrackRow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun PlaylistsSheet(
+    library: PersonalLibrary,
+    epoch: Long,
+    profile: SavedServerProfile,
+    trackToAdd: PlaybackTrack?,
+    queueTracks: List<PlaybackTrack>,
+    onPlay: (AssetTrack) -> Unit,
+    isOffline: Boolean = false,
+    downloadedTrackIds: Set<String> = emptySet(),
+    onGoToLibrary: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val resolver = LocalContext.current.contentResolver
+    var public by remember { mutableStateOf(false) }
+    var rows by remember { mutableStateOf(emptyList<PlaylistSummary>()) }
+    var cursor by remember { mutableStateOf<String?>(null) }
+    var detail by remember { mutableStateOf<PlaylistDetail?>(null) }
+    var draft by remember { mutableStateOf<PlaylistUpdate?>(null) }
+    var draftTracks by remember { mutableStateOf(emptyList<AssetTrack>()) }
+    var reference by remember { mutableStateOf<PlaylistDetail?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var creating by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var chooseQueueTracks by remember { mutableStateOf(false) }
+    var cover by remember { mutableStateOf<ImageBitmap?>(null) }
+
+    fun submit(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            try { block() } finally { busy = false }
+        }
+    }
+
+    fun <T> read(result: ScopedCallResult<T>): T? = when (result) {
+        is ScopedCallResult.Success -> result.value
+        is ScopedCallResult.Failure -> {
+            error = if (result.error.code == "playlist_version_conflict") {
+                "歌单已有更新，已保留当前编辑。请查看最新版本。"
+            } else if (result.error.code == "playlist_track_unavailable") {
+                "部分曲目已不可添加，请调整待保存曲目后重试。"
+            } else result.error.detail
+            null
+        }
+        ScopedCallResult.StaleDiscarded -> null
+    }
+
+    suspend fun loadPage(next: String? = null) {
+        val page = read(withContext(Dispatchers.IO) { library.playlists(epoch, profile, public, next) }) ?: return
+        rows = if (next == null) page.items else (rows + page.items).distinctBy { it.id }
+        cursor = page.nextCursor
+    }
+
+    fun update(detailToShow: PlaylistDetail, pending: PlaylistUpdate? = null, tracks: List<AssetTrack> = detailToShow.tracks) {
+        detail = detailToShow
+        draft = pending ?: detailToShow.playlist.let {
+            PlaylistUpdate(it.version, it.title, it.description, it.public, detailToShow.tracks.map(AssetTrack::trackId))
+        }
+        draftTracks = tracks
+        reference = null
+    }
+
+    fun editTracks(tracks: List<AssetTrack>) {
+        draftTracks = tracks
+        draft = draft?.copy(trackIds = tracks.map(AssetTrack::trackId))
+    }
+
+    LaunchedEffect(Unit) { submit { loadPage() } }
+    val summary = detail?.playlist
+    LaunchedEffect(summary?.id, summary?.version, summary?.hasCover) {
+        cover = null
+        val item = summary?.takeIf { it.hasCover } ?: return@LaunchedEffect
+        cover = withContext(Dispatchers.IO) {
+            val result = library.cover(epoch, profile, item.id) as? ScopedCallResult.Success ?: return@withContext null
+            val bytes = result.value
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 256) sample *= 2
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+                ?.asImageBitmap()
+        }
+    }
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val item = summary ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        submit {
+            val image = withContext(Dispatchers.IO) {
+                runCatching {
+                    val mime = resolver.getType(uri)?.takeIf { it == "image/png" || it == "image/jpeg" } ?: return@runCatching null
+                    val bytes = resolver.openInputStream(uri)?.use { PersonalLibrary.readBounded(it, PersonalLibrary.MAX_COVER_BYTES) }
+                        ?: return@runCatching null
+                    mime to bytes
+                }.getOrNull()
+            }
+            if (image == null) {
+                error = "请选择不超过 4 MB 的 PNG 或 JPEG 图片"
+            } else {
+                read(withContext(Dispatchers.IO) { library.setCover(epoch, profile, item.id, item.version, image.first, image.second) })
+                    ?.let { update(it, draft?.copy(version = it.playlist.version), draftTracks) }
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.background,
+    ) {
+        val current = detail
+        val edit = draft
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.9f),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (current != null) {
+                        TextButton(
+                            enabled = !busy,
+                            onClick = { detail = null; draft = null; submit { loadPage() } },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("‹ 返回") }
+                        Text(
+                            text = current.playlist.title,
+                            modifier = Modifier.weight(1f),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    } else {
+                        Text(
+                            text = if (trackToAdd == null) "歌单" else "加入歌单",
+                            modifier = Modifier.weight(1f),
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("收起") }
+                }
+                error?.let {
+                    Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                }
+                if (busy) {
+                    Text("正在处理…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            if (current == null || edit == null) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilterChip(
+                            selected = !public,
+                            onClick = { if (public) submit { public = false; rows = emptyList(); loadPage() } },
+                            label = { Text("我的歌单") },
+                        )
+                        if (trackToAdd == null && (profile.playlistSubscriptions || profile.playlistCopy)) {
+                            FilterChip(
+                                selected = public,
+                                onClick = { if (!public) submit { public = true; rows = emptyList(); loadPage() } },
+                                label = { Text("公开歌单") },
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(
+                            enabled = !busy,
+                            onClick = { creating = true },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("+ 新建歌单") }
+                    }
+                }
+                val visible = if (trackToAdd != null) rows.filter { it.owned } else rows
+                if (visible.isEmpty() && !busy) {
+                    item {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Text(
+                                    text = if (public) "暂无公开歌单" else "还没有个人歌单",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = if (public) {
+                                        "其他成员公开分享歌单后会在此展示。"
+                                    } else {
+                                        "可新建歌单整理曲目，之后在歌曲旁点 ＋ 即可快速加入。"
+                                    },
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (!public) {
+                                    Spacer(Modifier.height(8.dp))
+                                    TextButton(
+                                        enabled = !busy,
+                                        onClick = { creating = true },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) { Text("新建歌单") }
+                                }
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(visible, key = { _, item -> item.id }) { _, item ->
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !busy) {
+                                submit {
+                                    val full = read(withContext(Dispatchers.IO) { library.playlist(epoch, profile, item.id) }) ?: return@submit
+                                    update(full)
+                                    if (trackToAdd != null && full.tracks.none { it.trackId == trackToAdd.trackId }) {
+                                        editTracks(full.tracks + AssetTrack(trackToAdd.trackId, trackToAdd.title, trackToAdd.artist, "active"))
+                                    }
+                                }
+                            },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 64.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.playlist_play_round),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val badge = buildList {
+                                    add(if (item.public) "公开" else "私密")
+                                    if (item.subscribed) add("已订阅")
+                                }.joinToString(" · ")
+                                Text(
+                                    text = badge,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 18.sp)
+                        }
+                    }
+                }
+                item {
+                    cursor?.let { next ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                            TextButton(
+                                enabled = !busy,
+                                onClick = { submit { loadPage(next) } },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("加载更多") }
+                        }
+                    }
+                }
+            } else {
+                val item = current.playlist
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            cover?.let {
+                                Image(
+                                    bitmap = it,
+                                    contentDescription = "歌单封面",
+                                    modifier = Modifier
+                                        .size(80.dp)
+                                        .clip(RoundedCornerShape(10.dp)),
+                                    contentScale = ContentScale.Crop,
+                                )
+                            }
+                            if (item.owned) {
+                                EasyMusicTextField(
+                                    value = edit.title,
+                                    onValueChange = { draft = edit.copy(title = it) },
+                                    label = "标题",
+                                    enabled = !busy,
+                                )
+                                EasyMusicTextField(
+                                    value = edit.description,
+                                    onValueChange = { draft = edit.copy(description = it) },
+                                    label = "说明",
+                                    enabled = !busy,
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    FilterChip(
+                                        selected = edit.public,
+                                        enabled = !busy,
+                                        onClick = { draft = edit.copy(public = !edit.public) },
+                                        label = { Text(if (edit.public) "公开" else "私密") },
+                                    )
+                                    TextButton(
+                                        enabled = !busy && edit.title.isNotBlank(),
+                                        onClick = {
+                                            submit { read(withContext(Dispatchers.IO) { library.update(epoch, profile, item.id, edit) })?.let { update(it) } }
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) { Text("保存修改") }
+                                    if (queueTracks.isNotEmpty()) {
+                                        TextButton(
+                                            enabled = !busy,
+                                            onClick = { chooseQueueTracks = true },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) { Text("从播放队列添加") }
+                                    }
+                                    TextButton(
+                                        enabled = !busy,
+                                        onClick = {
+                                            submit { reference = read(withContext(Dispatchers.IO) { library.playlist(epoch, profile, item.id) }) }
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) { Text("查看最新版本") }
+                                    TextButton(
+                                        enabled = !busy,
+                                        onClick = { coverPicker.launch(arrayOf("image/png", "image/jpeg")) },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) { Text("更换封面") }
+                                    if (item.hasCover) {
+                                        TextButton(
+                                            enabled = !busy,
+                                            onClick = {
+                                                submit {
+                                                    read(withContext(Dispatchers.IO) { library.removeCover(epoch, profile, item.id, item.version) })
+                                                        ?.let { update(it, edit.copy(version = it.playlist.version), draftTracks) }
+                                                }
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) { Text("移除封面") }
+                                    }
+                                    TextButton(
+                                        enabled = !busy,
+                                        onClick = { confirmDelete = true },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) { Text("删除歌单", color = MaterialTheme.colorScheme.error) }
+                                }
+                            } else {
+                                Text(
+                                    text = item.title,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                if (item.description.isNotBlank()) {
+                                    Text(
+                                        text = item.description,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (profile.playlistSubscriptions) {
+                                        TextButton(
+                                            enabled = !busy,
+                                            onClick = {
+                                                submit {
+                                                    if (read(withContext(Dispatchers.IO) { library.subscribe(epoch, profile, item.id, !item.subscribed) }) != null) {
+                                                        read(withContext(Dispatchers.IO) { library.playlist(epoch, profile, item.id) })?.let { update(it) }
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) { Text(if (item.subscribed) "取消订阅" else "订阅") }
+                                    }
+                                    if (item.public && profile.playlistCopy) {
+                                        TextButton(
+                                            enabled = !busy,
+                                            onClick = {
+                                                submit { read(withContext(Dispatchers.IO) { library.copy(epoch, profile, item.id) })?.let { update(it) } }
+                                            },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) { Text("复制为私密歌单") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (draftTracks.isEmpty()) {
+                    item {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Text(
+                                    text = "歌单还是空的",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "可在歌曲旁点 ＋ 添加到本歌单。",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (onGoToLibrary != null) {
+                                    Spacer(Modifier.height(8.dp))
+                                    TextButton(
+                                        onClick = {
+                                            onDismiss()
+                                            onGoToLibrary()
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) { Text("去曲库添加歌曲") }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                itemsIndexed(draftTracks) { index, track ->
+                    val isDownloaded = track.trackId in downloadedTrackIds
+                    val unavailable = track.status != "active" || (isOffline && !isDownloaded)
+                    val statusLabel = when (track.status) {
+                        "delisted" -> "已下架"
+                        "missing", "unavailable" -> "暂不可播放"
+                        else -> when {
+                            isOffline && isDownloaded -> "可离线播放"
+                            isOffline -> "离线不可播"
+                            isDownloaded -> "已离线"
+                            else -> ""
+                        }
+                    }
+                    val subtitle = listOf(track.artist, statusLabel)
+                        .filter(String::isNotBlank)
+                        .joinToString(" · ")
+                        .ifBlank { "未知艺人" }
+
+                    EasyMusicTrackRow(
+                        title = track.title,
+                        subtitle = subtitle,
+                        onClick = { if (!unavailable) onPlay(track) },
+                        isUnavailable = unavailable,
+                    ) {
+                        if (!unavailable) {
+                            TextButton(
+                                onClick = { onPlay(track) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("播放", fontSize = 13.sp) }
+                        }
+                        if (item.owned && !busy) {
+                            PlaybackItemMenu("歌单第 ${index + 1} 项，更多操作") { dismiss ->
+                                PlaybackMenuAction("上移", dismiss, {
+                                    editTracks(draftTracks.toMutableList().apply { add(index - 1, removeAt(index)) })
+                                }, enabled = index > 0)
+                                PlaybackMenuAction("下移", dismiss, {
+                                    editTracks(draftTracks.toMutableList().apply { add(index + 1, removeAt(index)) })
+                                }, enabled = index < draftTracks.lastIndex)
+                                PlaybackMenuAction("移除", dismiss, { editTracks(draftTracks.toMutableList().apply { removeAt(index) }) })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (creating) {
+        var title by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { creating = false },
+            title = { Text("新建私密歌单") },
+            text = { EasyMusicTextField(value = title, onValueChange = { title = it }, label = "标题") },
+            confirmButton = {
+                TextButton(
+                    enabled = title.isNotBlank() && !busy,
+                    onClick = {
+                        submit {
+                            val fresh = read(withContext(Dispatchers.IO) { library.create(epoch, profile, title, "") }) ?: return@submit
+                            update(fresh)
+                            creating = false
+                            if (trackToAdd != null) editTracks(listOf(AssetTrack(trackToAdd.trackId, trackToAdd.title, trackToAdd.artist, "active")))
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("创建") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { creating = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("取消") }
+            },
+        )
+    }
+    if (confirmDelete && summary != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除歌单？") },
+            text = { Text("将删除「${summary.title}」及其曲序。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        submit {
+                            if (read(withContext(Dispatchers.IO) { library.delete(epoch, profile, summary.id, summary.version) }) != null) {
+                                detail = null
+                                draft = null
+                                loadPage()
+                            }
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmDelete = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("取消") }
+            },
+        )
+    }
+    if (chooseQueueTracks) {
+        val available = queueTracks.distinctBy { it.trackId }.filter { queued -> draftTracks.none { it.trackId == queued.trackId } }
+        var selected by remember { mutableStateOf(emptySet<String>()) }
+        val additions = available.filter { it.trackId in selected }
+        AlertDialog(
+            onDismissRequest = { chooseQueueTracks = false },
+            title = { Text("从播放队列添加曲目") },
+            text = {
+                LazyColumn(Modifier.fillMaxHeight(.55f)) {
+                    if (available.isEmpty()) item { Text("队列曲目已在歌单中") }
+                    itemsIndexed(available, key = { _, track -> track.trackId }) { _, track ->
+                        FilterChip(
+                            selected = track.trackId in selected,
+                            onClick = {
+                                selected = if (track.trackId in selected) selected - track.trackId
+                                else selected + track.trackId
+                            },
+                            label = { Text(track.title) },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = additions.isNotEmpty() && draftTracks.size + additions.size <= 1000,
+                    onClick = {
+                        val newTracks = additions.map {
+                            AssetTrack(it.trackId, it.title, it.artist, "active")
+                        }
+                        editTracks(draftTracks + newTracks)
+                        chooseQueueTracks = false
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("加入待保存修改") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { chooseQueueTracks = false },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("取消") }
+            },
+        )
+    }
+    reference?.let { latest ->
+        AlertDialog(
+            onDismissRequest = { reference = null },
+            title = { Text("最新歌单 · 版本 ${latest.playlist.version}") },
+            text = {
+                Column {
+                    Text(latest.playlist.title)
+                    Text(latest.playlist.description)
+                    Text(if (latest.playlist.public) "公开" else "私密")
+                    Text(latest.tracks.take(10).joinToString("、") { it.title })
+                    Text("当前编辑仍可返回查看。")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { reference = null },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("返回编辑") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { update(latest) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("放弃编辑并载入") }
+            },
+        )
+    }
+}

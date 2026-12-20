@@ -1,3 +1,6 @@
+import app.easymusic.android.security.CleartextHostKind
+import app.easymusic.android.security.CleartextHostPolicy
+import app.easymusic.android.security.CleartextPolicy
 import app.easymusic.android.server.ServerAddress
 import app.easymusic.android.server.ServerAddressResult
 
@@ -48,11 +51,19 @@ fun main() {
         "http://127.0.0.1:8080",
     )
     expectValid(
-        "http://nas.local",
-        "http://nas.local",
-        "http://nas.local/v1/info",
-        "http://nas.local:80",
+        "https://nas.local",
+        "https://nas.local",
+        "https://nas.local/v1/info",
+        null,
     )
+    // http://nas.local 语法合法，但在明文策略中必须作为非 localhost 域名严格拒绝（Release 与 Debug 均禁止）
+    val nasLocalHttp = (ServerAddress.parse("http://nas.local") as ServerAddressResult.Valid).address
+    check(CleartextPolicy.classifyHost(nasLocalHttp.host) == CleartextHostKind.DISALLOWED_DOMAIN_OR_IP) {
+        "http://nas.local 必须归类为 DISALLOWED_DOMAIN_OR_IP"
+    }
+    check(CleartextPolicy.evaluate(nasLocalHttp) == CleartextHostPolicy.FORBIDDEN) {
+        "http://nas.local 必须禁止明文 HTTP"
+    }
     expectValid(
         "http://[::1]:18080/sub/path/",
         "http://[::1]:18080/sub/path",

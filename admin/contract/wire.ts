@@ -198,6 +198,10 @@ export interface ServiceInfo {
   transcode?: boolean
   relay?: boolean
   instanceId?: string
+  favorites?: boolean
+  playlists?: boolean
+  playlistSubscriptions?: boolean
+  playlistCopy?: boolean
 }
 export function isServiceInfo(value: unknown): value is ServiceInfo {
   if (!isRecord(value)) return false
@@ -207,7 +211,11 @@ export function isServiceInfo(value: unknown): value is ServiceInfo {
     typeof o.audio === "boolean" &&
     (o.transcode === undefined || typeof o.transcode === "boolean") &&
     (o.relay === undefined || typeof o.relay === "boolean") &&
-    (o.instanceId === undefined || (typeof o.instanceId === "string" && o.instanceId.length >= 8 && o.instanceId.length <= 64))
+    (o.instanceId === undefined || (typeof o.instanceId === "string" && o.instanceId.length >= 8 && o.instanceId.length <= 64)) &&
+    (o.favorites === undefined || typeof o.favorites === "boolean") &&
+    (o.playlists === undefined || typeof o.playlists === "boolean") &&
+    (o.playlistSubscriptions === undefined || typeof o.playlistSubscriptions === "boolean") &&
+    (o.playlistCopy === undefined || typeof o.playlistCopy === "boolean")
 }
 export function readServiceInfo(value: unknown): ServiceInfo {
   if (!isServiceInfo(value)) throw Error("契约不匹配")
@@ -1123,5 +1131,132 @@ export function isAdminDiagnostics(value: unknown): value is AdminDiagnostics {
 }
 export function readAdminDiagnostics(value: unknown): AdminDiagnostics {
   if (!isAdminDiagnostics(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface AssetTrack {
+  trackId: string
+  title: string
+  artist: string
+  status: "active" | "unavailable" | "delisted" | "missing"
+}
+export function isAssetTrack(value: unknown): value is AssetTrack {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.trackId === "string" && o.trackId.length >= 64 && o.trackId.length <= 64) &&
+    (typeof o.title === "string" && o.title.length <= 65536) &&
+    (typeof o.artist === "string" && o.artist.length <= 65536) &&
+    (typeof o.status === "string" && (o.status === "active" || o.status === "unavailable" || o.status === "delisted" || o.status === "missing"))
+}
+export function readAssetTrack(value: unknown): AssetTrack {
+  if (!isAssetTrack(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface FavoritePage {
+  items: AssetTrack[]
+  nextCursor?: string
+}
+export function isFavoritePage(value: unknown): value is FavoritePage {
+  if (!isRecord(value)) return false
+  const o = value
+  return (Array.isArray(o.items) && o.items.length <= 100 && o.items.every((v0: unknown) => isAssetTrack(v0))) &&
+    (o.nextCursor === undefined || (typeof o.nextCursor === "string" && o.nextCursor.length <= 128))
+}
+export function readFavoritePage(value: unknown): FavoritePage {
+  if (!isFavoritePage(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface PlaylistSummary {
+  id: string
+  title: string
+  description: string
+  public: boolean
+  version: number
+  owned: boolean
+  subscribed: boolean
+  hasCover: boolean
+}
+export function isPlaylistSummary(value: unknown): value is PlaylistSummary {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.id === "string" && o.id.length >= 1 && o.id.length <= 64) &&
+    (typeof o.title === "string" && o.title.length >= 1 && o.title.length <= 200) &&
+    (typeof o.description === "string" && o.description.length <= 2000) &&
+    typeof o.public === "boolean" &&
+    (typeof o.version === "number" && Number.isSafeInteger(o.version) && o.version >= 1) &&
+    typeof o.owned === "boolean" &&
+    typeof o.subscribed === "boolean" &&
+    typeof o.hasCover === "boolean"
+}
+export function readPlaylistSummary(value: unknown): PlaylistSummary {
+  if (!isPlaylistSummary(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface PlaylistPage {
+  items: PlaylistSummary[]
+  nextCursor?: string
+}
+export function isPlaylistPage(value: unknown): value is PlaylistPage {
+  if (!isRecord(value)) return false
+  const o = value
+  return (Array.isArray(o.items) && o.items.length <= 100 && o.items.every((v0: unknown) => isPlaylistSummary(v0))) &&
+    (o.nextCursor === undefined || (typeof o.nextCursor === "string" && o.nextCursor.length <= 128))
+}
+export function readPlaylistPage(value: unknown): PlaylistPage {
+  if (!isPlaylistPage(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface PlaylistDetail {
+  playlist: PlaylistSummary
+  tracks: AssetTrack[]
+}
+export function isPlaylistDetail(value: unknown): value is PlaylistDetail {
+  if (!isRecord(value)) return false
+  const o = value
+  return isPlaylistSummary(o.playlist) &&
+    (Array.isArray(o.tracks) && o.tracks.length <= 1000 && o.tracks.every((v0: unknown) => isAssetTrack(v0)))
+}
+export function readPlaylistDetail(value: unknown): PlaylistDetail {
+  if (!isPlaylistDetail(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface PlaylistCreate {
+  title: string
+  description: string
+}
+export function isPlaylistCreate(value: unknown): value is PlaylistCreate {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.title === "string" && o.title.length >= 1 && o.title.length <= 200) &&
+    (typeof o.description === "string" && o.description.length <= 2000)
+}
+export function readPlaylistCreate(value: unknown): PlaylistCreate {
+  if (!isPlaylistCreate(value)) throw Error("契约不匹配")
+  return value
+}
+
+export interface PlaylistUpdate {
+  version: number
+  title: string
+  description: string
+  public: boolean
+  trackIds: string[]
+}
+export function isPlaylistUpdate(value: unknown): value is PlaylistUpdate {
+  if (!isRecord(value)) return false
+  const o = value
+  return (typeof o.version === "number" && Number.isSafeInteger(o.version) && o.version >= 1) &&
+    (typeof o.title === "string" && o.title.length >= 1 && o.title.length <= 200) &&
+    (typeof o.description === "string" && o.description.length <= 2000) &&
+    typeof o.public === "boolean" &&
+    (Array.isArray(o.trackIds) && o.trackIds.length <= 1000 && o.trackIds.every((v0: unknown) => (typeof v0 === "string" && v0.length >= 64 && v0.length <= 64)))
+}
+export function readPlaylistUpdate(value: unknown): PlaylistUpdate {
+  if (!isPlaylistUpdate(value)) throw Error("契约不匹配")
   return value
 }
