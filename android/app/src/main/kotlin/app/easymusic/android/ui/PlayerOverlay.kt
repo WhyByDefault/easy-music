@@ -124,10 +124,15 @@ import app.easymusic.android.playback.PlaybackState
 import app.easymusic.android.playback.PlaybackStatus
 import app.easymusic.android.playback.formatAudioMimeLabel
 import app.easymusic.android.playback.formatMediaBytes
+import app.easymusic.android.ui.components.TrackCoverThumbnail
+import app.easymusic.android.ui.components.createBlurredBackdropBitmap
+import app.easymusic.android.ui.components.extractCoverTone
+import app.easymusic.android.ui.components.rememberTrackCover
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-internal val PlayerSurface = Color(0xFF152827)
+internal val PlayerSurface = Color(0xFF202223)
 internal val LyricAccentDark = Color(0xFF78BAFF)
 internal val LyricAccentLight = Color(0xFF0059AC)
 internal val LyricFontSizesSp = listOf(16, 18, 20, 22)
@@ -360,7 +365,13 @@ internal fun FullscreenPlayerOverlay(
 ) {
     val track = playback.track ?: return
     val scope = rememberCoroutineScope()
-    val baseColor = PlayerSurface
+    val extractedTone = remember(coverBitmap) { coverBitmap?.let(::extractCoverTone) }
+    val blurredBackdrop = remember(coverBitmap) { coverBitmap?.let { createBlurredBackdropBitmap(it) } }
+    val baseColor by androidx.compose.animation.animateColorAsState(
+        targetValue = extractedTone ?: PlayerSurface,
+        animationSpec = if (reduceMotion) snap() else tween(360),
+        label = "封面取色",
+    )
     val lyricInk = lyricStyle.ink
 
     fun phase(begin: Float, end: Float): Float = ((fraction - begin) / (end - begin)).coerceIn(0f, 1f)
@@ -474,6 +485,32 @@ internal fun FullscreenPlayerOverlay(
             },
     ) {
         Box(modifier = Modifier.fillMaxSize().background(baseColor)) {
+            if (blurredBackdrop != null) {
+                Image(
+                    bitmap = blurredBackdrop,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.18f
+                            scaleY = 1.18f
+                            alpha = 0.62f + pageSideOffset * 0.08f
+                        },
+                    contentScale = ContentScale.Crop,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = 0.26f),
+                            0.44f to baseColor.copy(alpha = 0.29f),
+                            0.68f to Color.Black.copy(alpha = 0.24f),
+                            1f to baseColor.copy(alpha = 0.54f),
+                        ),
+                    ),
+            )
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
@@ -681,20 +718,12 @@ private fun PlayerDetailsPage(
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color.White.copy(alpha = 0.1f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.album_light),
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp),
-                                tint = Color.White.copy(alpha = 0.7f),
-                            )
-                        }
+                        val itemCover = rememberTrackCover(item.trackId, item.coverId, maxSidePx = 192)
+                        TrackCoverThumbnail(
+                            cover = itemCover,
+                            size = 44.dp,
+                            cornerRadius = 6.dp,
+                        )
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -837,9 +866,9 @@ private fun PlayerCoverPage(
                             drawContent()
                             drawRect(
                                 Brush.verticalGradient(
-                                    colors = listOf(Color.Black.copy(alpha = 0.70f), Color.Transparent),
-                                    startY = topScrimHeight.toPx(),
-                                    endY = topScrimHeight.toPx() + 48.dp.toPx(),
+                                    colors = listOf(Color.Black.copy(alpha = 0.36f), Color.Transparent),
+                                    startY = 0f,
+                                    endY = topScrimHeight.toPx() + 24.dp.toPx(),
                                 ),
                             )
                             drawRect(
@@ -891,7 +920,7 @@ private fun PlayerCoverPage(
                                     .fillMaxSize()
                                     .background(
                                         Brush.radialGradient(
-                                            colors = listOf(Color(0xFF34493D), PlayerSurface),
+                                            colors = listOf(Color(0xFF3A3D42), PlayerSurface),
                                         ),
                                     ),
                                 contentAlignment = Alignment.Center,
@@ -907,18 +936,7 @@ private fun PlayerCoverPage(
                     }
                 }
 
-                if (isFeedMode) {
-                    Text(
-                        text = stringResource(R.string.nav_feed),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .statusBarsPadding()
-                            .padding(top = 42.dp),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color.White.copy(alpha = 0.9f),
-                    )
-                }
+                // 刷歌模式不再在封面顶部叠放遮挡封面文字的常驻「刷歌」标签（对齐 M0-H feed.png）
             }
 
             Spacer(Modifier.height(extraSpace * 0.62f + 4.dp))
@@ -951,7 +969,7 @@ private fun PlayerCoverPage(
                         onClick = onToggleFavorite,
                         reduceMotion = reduceMotion,
                         inactiveTint = Color.White,
-                        favoriteTint = DarkColorScheme.primary,
+                        favoriteTint = Color(0xFF00C878),
                         iconSizeDp = 26,
                     )
                 }
@@ -1018,24 +1036,46 @@ private fun PlayerCoverPage(
                                 onClick = { onOpenSheet(PlayerBottomSheet.AUDIO_EFFECT) },
                                 modifier = Modifier.size(48.dp),
                             ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center,
-                                ) {
-                                    val effectActive = audioEffectState.active
-                                    Icon(
-                                        painter = painterResource(R.drawable.thin_wave),
-                                        contentDescription = "音效，当前${audioEffectState.preset.label}",
-                                        modifier = Modifier.size(24.dp),
-                                        tint = if (effectActive) LyricAccentDark else LocalContentColor.current,
-                                    )
-                                    Text(
-                                        text = if (audioEffectState.preset == AudioEffectPreset.OFF || !audioEffectState.supported) "Off" else "On",
-                                        fontSize = 9.sp,
-                                        lineHeight = 11.sp,
-                                        maxLines = 1,
-                                        color = if (effectActive) LyricAccentDark else Color.White,
-                                    )
+                                val effectActive = audioEffectState.active
+                                val effectText = if (audioEffectState.preset == AudioEffectPreset.OFF || !audioEffectState.supported) "Off" else "On"
+                                if (fontScale >= 1.5f) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center,
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.thin_wave),
+                                            contentDescription = "音效，当前${audioEffectState.preset.label}",
+                                            modifier = Modifier.size(24.dp),
+                                            tint = if (effectActive) LyricAccentDark else LocalContentColor.current,
+                                        )
+                                        Text(
+                                            text = effectText,
+                                            fontSize = 9.sp,
+                                            lineHeight = 11.sp,
+                                            maxLines = 1,
+                                            color = if (effectActive) LyricAccentDark else Color.White,
+                                        )
+                                    }
+                                } else {
+                                    Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.thin_wave),
+                                            contentDescription = "音效，当前${audioEffectState.preset.label}",
+                                            modifier = Modifier.size(25.dp),
+                                            tint = if (effectActive) LyricAccentDark else LocalContentColor.current,
+                                        )
+                                        Text(
+                                            text = effectText,
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .offset(x = 3.dp, y = 1.dp),
+                                            fontSize = 9.sp,
+                                            lineHeight = 10.sp,
+                                            maxLines = 1,
+                                            color = if (effectActive) LyricAccentDark else Color.White,
+                                        )
+                                    }
                                 }
                             }
 
@@ -1380,7 +1420,7 @@ private fun PlayerLyricsPage(
     val lyricInk = lyricStyle.ink
     val accent = lyricStyle.accent
     val fontSizeSp = LyricFontSizesSp[fontStep.coerceIn(LyricFontSizesSp.indices)]
-    val backgroundColor = lyricStyle.background
+    val backgroundColor = if (lyricStyle == LyricStyleOption.FOLLOW_PLAYER) Color.Transparent else lyricStyle.background
     val canSeek = playback.durationMs > 0L && playback.status in setOf(PlaybackStatus.PLAYING, PlaybackStatus.PAUSED)
     val trackKey = "${playback.partitionKey?.shortTag.orEmpty()}:${track.trackId}:${playback.playbackSeq}"
     var following by remember(trackKey) { mutableStateOf(true) }
@@ -1524,8 +1564,7 @@ private fun PlayerLyricsPage(
                     }
                 }
 
-                // 歌词页底部工具栏：「词」工具、歌词样式卡、（手动翻看时显示「恢复跟随」）、右下高对比圆形播放键
-                val hasTimed = (lyricsState as? LyricsLoadState.Loaded)?.lyrics is LyricDocument.Timed
+                // 歌词页底部工具栏：对齐 M0-H lrc.png（「词」工具、歌词样式卡、右下高对比圆形播放键）
                 val isError = playback.status == PlaybackStatus.ERROR
                 val willPlay = when (playback.status) {
                     PlaybackStatus.LOADING -> playback.playWhenReady
@@ -1564,27 +1603,7 @@ private fun PlayerLyricsPage(
                         )
                     }
 
-                    if (hasTimed) {
-                        Spacer(Modifier.width(8.dp))
-                        Box(modifier = Modifier.weight(1f)) {
-                            Surface(
-                                onClick = { following = !following },
-                                shape = RoundedCornerShape(20.dp),
-                                color = lyricInk.copy(alpha = 0.14f),
-                                contentColor = lyricInk,
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(stringResource(if (following) R.string.a11y_pause_follow else R.string.a11y_resume_follow), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                }
-                            }
-                        }
-                    }
-
-                    if (!hasTimed) Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.weight(1f))
 
                     Surface(
                         color = lyricInk,
@@ -1633,10 +1652,13 @@ private fun TimedLyricsScrollArea(
     val isDragged by listState.interactionSource.collectIsDraggedAsState()
     val lyricTime = lyricPosition(positionMs, offsetMs)
 
-    // 手动翻看歌词时立即停止自动跟随，绝不自动抢回滚动位置，直到用户点击某句歌词或点「恢复跟随」。
-    LaunchedEffect(isDragged) {
+    // 手动翻看歌词时立即停止跟随，停止拖动 3.2 秒后自动恢复（对齐 M0-H lrc.png）
+    LaunchedEffect(isDragged, following) {
         if (isDragged) {
             onFollowingChange(false)
+        } else if (!following) {
+            delay(3200L)
+            onFollowingChange(true)
         }
     }
     LaunchedEffect(activeIndex, following, isDragged) {

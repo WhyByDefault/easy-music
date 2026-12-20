@@ -7,8 +7,10 @@ import androidx.compose.ui.semantics.semantics
 import MemberCatalogGroup
 import MemberTrack
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,13 +23,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,8 +55,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,8 +80,8 @@ import app.easymusic.android.session.ActiveSessionSnapshot
 import app.easymusic.android.session.SavedServerProfile
 import app.easymusic.android.session.SessionCoordinator
 import app.easymusic.android.ui.components.EasyMusicPrimaryButton
-import app.easymusic.android.ui.components.EasyMusicTextField
 import app.easymusic.android.ui.components.EasyMusicTrackRow
+import app.easymusic.android.ui.components.rememberTrackCover
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -122,6 +137,8 @@ fun CatalogLibrarySection(
     var searchInput by rememberSaveable(active.instanceId, active.account.userId) { mutableStateOf("") }
     var activeSearchQuery by rememberSaveable(active.instanceId, active.account.userId) { mutableStateOf<String?>(null) }
     var fuzzyEnabled by rememberSaveable(active.instanceId, active.account.userId) { mutableStateOf(false) }
+    var searchFocused by remember { mutableStateOf(false) }
+    var showMoreFilters by remember { mutableStateOf(false) }
 
     var selectedGroup by remember(active.instanceId, active.account.userId) {
         mutableStateOf<SelectedGroupContext?>(null)
@@ -472,48 +489,7 @@ fun CatalogLibrarySection(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        // 顶部始终标明当前服务器与账号，避免误在错误曲库操作
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onSwitchToAccountTab),
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface,
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.nav_library),
-                        modifier = Modifier.semantics { heading() },
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = "${active.account.displayName} (@${active.account.username}) · ${active.address.host}",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    text = "切换后台",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-        }
-
         if (!active.health.allowsProtectedNetwork) {
-            Spacer(Modifier.height(14.dp))
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
@@ -546,179 +522,312 @@ fun CatalogLibrarySection(
             return
         }
 
-        Spacer(Modifier.height(12.dp))
+        val colors = MaterialTheme.colorScheme
+        val muted = colors.onSurfaceVariant
 
-        WorkspaceSearchTopBar(
-            isOffline = isOffline,
-            onSearchClick = { runCatching { searchFocusRequester.requestFocus() } },
-            onOpenDownloads = onOpenDownloads,
-            downloadsAvailable = downloadsAvailable,
-        )
-
-        Spacer(Modifier.height(10.dp))
-
-        // 多词搜索栏 + 模糊匹配开关
+        // M0-H 单条搜索胶囊 + 离线标识 + 下载入口（去除双层搜索框与冗余账号白卡）
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            EasyMusicTextField(
-                value = searchInput,
-                onValueChange = { searchInput = it },
-                label = "搜索曲库（支持多词与拼音）",
-                placeholder = "歌名、艺人、专辑或拼音",
+            Row(
                 modifier = Modifier
                     .weight(1f)
-                    .focusRequester(searchFocusRequester),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { submitSearch(searchInput) }),
-            )
-            Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = { submitSearch(searchInput) },
-                modifier = Modifier.heightIn(min = 48.dp),
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text("搜索")
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val fuzzySupported = CatalogQueryValidator.supportsFuzzy(searchInput)
-            OutlinedButton(
-                onClick = {
-                    val nextFuzzy = !fuzzyEnabled
-                    fuzzyEnabled = nextFuzzy
-                    val q = activeSearchQuery
-                    if (!q.isNullOrBlank()) {
-                        loadSearch(snapshot.epoch, active, q, nextFuzzy, cursor = null, append = false)
-                    }
-                },
-                enabled = fuzzySupported || fuzzyEnabled,
-                modifier = Modifier.heightIn(min = 48.dp),
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(
-                    1.dp,
-                    if (fuzzyEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                ),
-            ) {
-                Text(
-                    text = if (fuzzyEnabled) "近似匹配：开" else "近似匹配：关",
-                    fontSize = 12.sp,
-                    color = if (fuzzyEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (!activeSearchQuery.isNullOrBlank() || searchInput.isNotEmpty()) {
-                TextButton(
-                    onClick = {
-                        searchInput = ""
-                        activeSearchQuery = null
-                        fuzzyEnabled = false
-                        reloadCurrentView()
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("退出搜索")
-                }
-            }
-        }
-
-        // 当前账号专属搜索历史 + 隔离清空
-        if (snapshot.searchHistory.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(colors.onBackground.copy(alpha = 0.055f))
+                    .padding(start = 16.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = "搜索历史（仅当前账号）",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = null,
+                    tint = muted,
+                    modifier = Modifier.size(20.dp),
                 )
-                TextButton(
-                    onClick = { onSnapshotChange(coordinator.clearActiveSearchHistory()) },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text("清空历史")
+                Spacer(Modifier.width(8.dp))
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (searchInput.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.home_search_hint),
+                            fontSize = 15.sp,
+                            color = muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = searchInput,
+                        onValueChange = { searchInput = it },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = colors.onBackground,
+                            fontSize = 15.sp,
+                        ),
+                        cursorBrush = SolidColor(colors.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { submitSearch(searchInput) }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(searchFocusRequester)
+                            .onFocusChanged { searchFocused = it.isFocused },
+                    )
+                }
+                if (searchInput.isNotEmpty() || !activeSearchQuery.isNullOrBlank()) {
+                    IconButton(
+                        onClick = {
+                            searchInput = ""
+                            activeSearchQuery = null
+                            fuzzyEnabled = false
+                            reloadCurrentView()
+                        },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.download_search_clear),
+                            tint = muted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
+            if (isOffline) {
+                Text(
+                    text = stringResource(R.string.home_offline_label),
+                    modifier = Modifier.padding(start = 10.dp),
+                    color = muted,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            if (downloadsAvailable) {
+                IconButton(
+                    onClick = onOpenDownloads,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.download),
+                        contentDescription = stringResource(R.string.home_open_downloads),
+                        modifier = Modifier.size(24.dp),
+                        tint = colors.onBackground,
+                    )
+                }
+            }
+        }
+
+        // 搜索聚焦或激活搜索时才展开近似匹配与搜索历史，保持默认 Browse 界面与 lib.png 一致
+        val showSearchExtras = searchFocused || !activeSearchQuery.isNullOrBlank()
+        if (showSearchExtras) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
+                    .padding(top = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                for (term in snapshot.searchHistory) {
-                    OutlinedButton(
+                val fuzzySupported = CatalogQueryValidator.supportsFuzzy(searchInput)
+                OutlinedButton(
+                    onClick = {
+                        val nextFuzzy = !fuzzyEnabled
+                        fuzzyEnabled = nextFuzzy
+                        val q = activeSearchQuery
+                        if (!q.isNullOrBlank()) {
+                            loadSearch(snapshot.epoch, active, q, nextFuzzy, cursor = null, append = false)
+                        }
+                    },
+                    enabled = fuzzySupported || fuzzyEnabled,
+                    modifier = Modifier.heightIn(min = 40.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (fuzzyEnabled) colors.primary else colors.outlineVariant,
+                    ),
+                ) {
+                    Text(
+                        text = if (fuzzyEnabled) "近似匹配：开" else "近似匹配：关",
+                        fontSize = 12.sp,
+                        color = if (fuzzyEnabled) colors.primary else muted,
+                    )
+                }
+                TextButton(
+                    onClick = { submitSearch(searchInput) },
+                    modifier = Modifier.heightIn(min = 40.dp),
+                ) {
+                    Text("搜索", fontSize = 13.sp)
+                }
+                if (!activeSearchQuery.isNullOrBlank() || searchInput.isNotEmpty()) {
+                    TextButton(
                         onClick = {
-                            searchInput = term
-                            submitSearch(term)
+                            searchInput = ""
+                            activeSearchQuery = null
+                            fuzzyEnabled = false
+                            reloadCurrentView()
                         },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.heightIn(min = 40.dp),
                     ) {
-                        Text(term, fontSize = 13.sp)
+                        Text("退出搜索", fontSize = 13.sp)
+                    }
+                }
+            }
+
+            if (snapshot.searchHistory.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "搜索历史",
+                        fontSize = 12.sp,
+                        color = muted,
+                    )
+                    TextButton(
+                        onClick = { onSnapshotChange(coordinator.clearActiveSearchHistory()) },
+                        modifier = Modifier.heightIn(min = 40.dp),
+                    ) {
+                        Text("清空历史", fontSize = 12.sp)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (term in snapshot.searchHistory) {
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable {
+                                    searchInput = term
+                                    submitSearch(term)
+                                },
+                            shape = RoundedCornerShape(18.dp),
+                            color = colors.surfaceVariant,
+                        ) {
+                            Text(
+                                term,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                fontSize = 13.sp,
+                                color = colors.onSurface,
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // 分类导航栏（非搜索态展示）
+        // 轻量胶囊分类导航栏（对齐 lib.png：歌曲 / 歌手 / 已下载；专辑/流派/文件夹收进「筛选」）
         if (activeSearchQuery.isNullOrBlank()) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                for (tab in CatalogBrowseTab.entries) {
-                    val isCurrentTab = selectedTab == tab
-                    if (isCurrentTab) {
-                        Button(
-                            onClick = {
-                                if (selectedGroup != null) {
+                val primaryTabs = listOf(
+                    Triple(stringResource(R.string.lib_tab_tracks), selectedTab == CatalogBrowseTab.TRACKS && selectedGroup == null) {
+                        selectedTab = CatalogBrowseTab.TRACKS
+                        selectedGroup = null
+                        folderStack = emptyList()
+                        loadTracks(snapshot.epoch, active, TrackFilter(), null, false)
+                    },
+                    Triple(stringResource(R.string.lib_tab_artists), selectedTab == CatalogBrowseTab.ARTISTS) {
+                        selectedTab = CatalogBrowseTab.ARTISTS
+                        selectedGroup = null
+                        folderStack = emptyList()
+                        loadGroups(snapshot.epoch, active, CatalogGroupKind.ARTIST, null, null, false)
+                    },
+                )
+                primaryTabs.forEach { (label, selected, onClick) ->
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .selectable(
+                                selected = selected,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = onClick,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (selected) colors.secondaryContainer else Color.Transparent)
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 15.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selected) colors.onSecondaryContainer else muted,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                if (downloadsAvailable) {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable(role = Role.Button, onClick = onOpenDownloads),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.lib_tab_downloaded),
+                                fontSize = 15.sp,
+                                color = muted,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                val isExtraSelected = selectedTab in listOf(
+                    CatalogBrowseTab.ALBUMS,
+                    CatalogBrowseTab.GENRES,
+                    CatalogBrowseTab.FOLDERS,
+                )
+                Box {
+                    TextButton(
+                        onClick = { showMoreFilters = true },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            text = if (isExtraSelected) selectedTab.label else stringResource(R.string.lib_more_filters),
+                            fontSize = 14.sp,
+                            color = if (isExtraSelected) colors.primary else muted,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMoreFilters,
+                        onDismissRequest = { showMoreFilters = false },
+                    ) {
+                        listOf(
+                            CatalogBrowseTab.ALBUMS to CatalogGroupKind.ALBUM,
+                            CatalogBrowseTab.GENRES to CatalogGroupKind.GENRE,
+                            CatalogBrowseTab.FOLDERS to CatalogGroupKind.FOLDER,
+                        ).forEach { (tab, kind) ->
+                            DropdownMenuItem(
+                                text = { Text(tab.label) },
+                                onClick = {
+                                    showMoreFilters = false
+                                    selectedTab = tab
                                     selectedGroup = null
                                     folderStack = emptyList()
-                                    when (tab) {
-                                        CatalogBrowseTab.TRACKS -> loadTracks(snapshot.epoch, active, TrackFilter(), null, false)
-                                        CatalogBrowseTab.ARTISTS -> loadGroups(snapshot.epoch, active, CatalogGroupKind.ARTIST, null, null, false)
-                                        CatalogBrowseTab.ALBUMS -> loadGroups(snapshot.epoch, active, CatalogGroupKind.ALBUM, null, null, false)
-                                        CatalogBrowseTab.GENRES -> loadGroups(snapshot.epoch, active, CatalogGroupKind.GENRE, null, null, false)
-                                        CatalogBrowseTab.FOLDERS -> loadGroups(snapshot.epoch, active, CatalogGroupKind.FOLDER, null, null, false)
-                                    }
-                                }
-                            },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text(tab.label, fontSize = 13.sp)
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = {
-                                selectedTab = tab
-                                selectedGroup = null
-                                folderStack = emptyList()
-                                when (tab) {
-                                    CatalogBrowseTab.TRACKS -> loadTracks(snapshot.epoch, active, TrackFilter(), null, false)
-                                    CatalogBrowseTab.ARTISTS -> loadGroups(snapshot.epoch, active, CatalogGroupKind.ARTIST, null, null, false)
-                                    CatalogBrowseTab.ALBUMS -> loadGroups(snapshot.epoch, active, CatalogGroupKind.ALBUM, null, null, false)
-                                    CatalogBrowseTab.GENRES -> loadGroups(snapshot.epoch, active, CatalogGroupKind.GENRE, null, null, false)
-                                    CatalogBrowseTab.FOLDERS -> loadGroups(snapshot.epoch, active, CatalogGroupKind.FOLDER, null, null, false)
-                                }
-                            },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text(tab.label, fontSize = 13.sp)
+                                    loadGroups(snapshot.epoch, active, kind, null, null, false)
+                                },
+                            )
                         }
                     }
                 }
@@ -1202,6 +1311,8 @@ private fun CatalogTrackRow(
     val artist = track.metadata.artists?.value?.joinToString(" / ").orEmpty().ifBlank { "未知艺人" }
     val album = track.metadata.album?.value?.takeIf { it.isNotBlank() }
     val unavailable = track.status == "unavailable" || (isOffline && !isDownloaded)
+    val cover = rememberTrackCover(track.id, track.metadata.cover?.value, maxSidePx = 256)
+    var showLongPressMenu by remember { mutableStateOf(false) }
     val metaLine = buildList {
         add(artist)
         if (album != null) add(album)
@@ -1213,40 +1324,48 @@ private fun CatalogTrackRow(
         }
     }.joinToString(" · ")
 
-    EasyMusicTrackRow(
-        title = title,
-        subtitle = metaLine,
-        onClick = onPlay,
-        isCurrentPlaying = isCurrentPlaying,
-        isUnavailable = unavailable,
-    ) {
-        if (!unavailable && onFavorite != null) {
-            FavoriteHeartButton(
-                trackTitle = title,
-                isFavorite = isFavorite,
-                enabled = !favoriteBusy,
-                onClick = onFavorite,
-                reduceMotion = true,
-            )
-        }
-        if (!unavailable && onPlaylist != null) {
-            IconButton(
-                onClick = onPlaylist,
-                modifier = Modifier.size(48.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = stringResource(R.string.a11y_add_playlist, title),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+    Box {
+        EasyMusicTrackRow(
+            title = title,
+            subtitle = metaLine,
+            cover = cover,
+            onClick = onPlay,
+            isCurrentPlaying = isCurrentPlaying,
+            isUnavailable = unavailable,
+            onLongClick = if (!unavailable) ({ showLongPressMenu = true }) else null,
+        ) {
+            if (!unavailable && onFavorite != null) {
+                FavoriteHeartButton(
+                    trackTitle = title,
+                    isFavorite = isFavorite,
+                    enabled = !favoriteBusy,
+                    onClick = onFavorite,
+                    reduceMotion = true,
+                    favoriteTint = Color(0xFF00C878),
                 )
+            }
+            if (!unavailable && onPlaylist != null) {
+                IconButton(
+                    onClick = onPlaylist,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = stringResource(R.string.a11y_add_playlist, title),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
         if (!unavailable) {
-            PlaybackItemMenu(label = stringResource(R.string.a11y_more_track, title)) { dismiss ->
-                PlaybackMenuAction(stringResource(R.string.a11y_next_in_queue), dismiss, onPlayNext)
-                PlaybackMenuAction(stringResource(R.string.a11y_append_queue), dismiss, onAppend)
-                if (onDownload != null) PlaybackMenuAction("下载", dismiss, onDownload)
-                if (onPlaylist != null) PlaybackMenuAction(stringResource(R.string.a11y_add_playlist, title), dismiss, onPlaylist)
+            DropdownMenu(
+                expanded = showLongPressMenu,
+                onDismissRequest = { showLongPressMenu = false },
+            ) {
+                PlaybackMenuAction(stringResource(R.string.a11y_next_in_queue), { showLongPressMenu = false }, onPlayNext)
+                PlaybackMenuAction(stringResource(R.string.a11y_append_queue), { showLongPressMenu = false }, onAppend)
+                if (onDownload != null) PlaybackMenuAction("下载", { showLongPressMenu = false }, onDownload)
+                if (onPlaylist != null) PlaybackMenuAction(stringResource(R.string.a11y_add_playlist, title), { showLongPressMenu = false }, onPlaylist)
             }
         }
     }

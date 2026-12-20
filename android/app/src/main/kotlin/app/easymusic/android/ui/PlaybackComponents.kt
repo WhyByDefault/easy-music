@@ -5,11 +5,18 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import android.provider.Settings
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
@@ -66,10 +74,11 @@ import app.easymusic.android.ui.components.TrackCoverThumbnail
 import java.util.Locale
 
 /**
- * 悬浮迷你播放条（遵循 M0-H 基线）：
- * - 位于底部导航栏上方，支持点按或连续上拖展开全屏播放器，以及左右滑切歌；
- * - 左侧 52 dp 上探圆角封面带环形进度描边（无真实封面时使用专辑矢量占位）；
- * - 右侧提供收藏心形、130 ms 交叉淡入播放/暂停图标按钮与播放队列图标入口，保留错误重试与回退确认状态。
+ * 悬浮迷你播放条（1:1 对齐 M0-H bar.png，参见 ADR 0009）：
+ * - 位于底部导航栏上方，54 dp 单行紧凑排版，支持点按/上拖展开与左右滑切歌；
+ * - 左侧 52 dp 上探圆角封面带亮绿 #00C878 环形进度描边；
+ * - 中间在「标题 · 歌手」与当前歌词之间轮换（加载/错误/离线确认时优先展示状态）；
+ * - 右侧提供收藏心形、播放/暂停图标与播放队列入口。
  */
 @Composable
 fun MiniPlayerBar(
@@ -87,6 +96,7 @@ fun MiniPlayerBar(
     isFavorite: Boolean = false,
     favoriteBusy: Boolean = false,
     onToggleFavorite: () -> Unit = {},
+    currentLyricLine: String? = null,
 ) {
     val track = state.track ?: return
     val context = LocalContext.current
@@ -106,29 +116,29 @@ fun MiniPlayerBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 58.dp)
+            .heightIn(min = 54.dp)
             .background(colors.onSurface.copy(alpha = 0.035f), barShape)
             .then(expandModifier)
             .then(horizontalSwipeModifier)
             .clickable(onClickLabel = stringResource(R.string.a11y_expand), onClick = onExpand)
-            .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            .padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // 52 dp 封面（轻度上探出播放条上缘）+ 绕圆角封面的进度描边
+        // 52 dp 封面（轻度上探出播放条上缘）+ 亮绿 #00C878 绕圆角封面的进度描边
         Box(
             modifier = Modifier
                 .size(52.dp)
-                .offset(y = (-8).dp),
+                .offset(y = (-10).dp),
         ) {
             if (!hideCover) {
                 TrackCoverThumbnail(
                     cover = coverBitmap,
                     size = 52.dp,
-                    cornerRadius = 8.dp,
+                    cornerRadius = 6.dp,
                     isHighlighted = state.status == PlaybackStatus.PLAYING,
                 )
                 if (progress > 0f) {
-                    val progressColor = colors.primary
+                    val progressColor = Color(0xFF00C878)
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val strokeWidth = 2.dp.toPx()
                         val half = strokeWidth / 2f
@@ -139,7 +149,7 @@ fun MiniPlayerBar(
                                     top = half,
                                     right = size.width - half,
                                     bottom = size.height - half,
-                                    cornerRadius = CornerRadius(7.dp.toPx()),
+                                    cornerRadius = CornerRadius(5.dp.toPx()),
                                 ),
                             )
                         }
@@ -152,87 +162,68 @@ fun MiniPlayerBar(
             }
         }
 
-        Column(
+        val urgentStatus = when (state.status) {
+            PlaybackStatus.LOADING -> if (state.playWhenReady) stringResource(R.string.a11y_audio_loading) else stringResource(R.string.a11y_audio_loading_paused)
+            PlaybackStatus.AWAITING_FALLBACK_CONFIRM -> "等待确认超预算音质回退…"
+            PlaybackStatus.ERROR -> state.errorDetail ?: stringResource(R.string.a11y_playback_failed)
+            else -> null
+        }
+        val showLyric = urgentStatus == null &&
+            state.status == PlaybackStatus.PLAYING &&
+            !currentLyricLine.isNullOrBlank() &&
+            ((state.positionMs / 1000L) % 16L) >= 8L
+        val titleArtist = if (track.artist.isNotBlank()) "${track.title}  ·  ${track.artist}" else track.title
+        val caption = when {
+            urgentStatus != null -> urgentStatus
+            showLyric -> currentLyricLine!!
+            else -> titleArtist
+        }
+
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .padding(start = 12.dp, end = 2.dp),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            val headline = buildAnnotatedString {
-                append(track.title)
-                if (track.artist.isNotBlank()) {
-                    val splitStart = length
-                    append("  ·  ")
-                    append(track.artist)
-                    addStyle(
-                        SpanStyle(
-                            color = colors.onSurfaceVariant,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Normal,
-                        ),
-                        start = splitStart,
-                        end = length,
-                    )
-                }
-            }
-            Text(
-                text = headline,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-
-            val qualityBadge = state.actualQualityDisplay()
-            val statusNote = when (state.status) {
-                PlaybackStatus.LOADING -> if (state.playWhenReady) stringResource(R.string.a11y_audio_loading) else stringResource(R.string.a11y_audio_loading_paused)
-                PlaybackStatus.AWAITING_FALLBACK_CONFIRM -> "等待确认超预算音质回退…"
-                PlaybackStatus.ERROR -> state.errorDetail ?: stringResource(R.string.a11y_playback_failed)
-                PlaybackStatus.COMPLETED -> stringResource(R.string.a11y_playback_completed)
-                PlaybackStatus.PLAYING, PlaybackStatus.PAUSED -> {
-                    val posText = formatDurationMs(state.positionMs)
-                    val durText = if (state.durationMs > 0L) formatDurationMs(state.durationMs) else "--:--"
-                    "$posText / $durText"
-                }
-                PlaybackStatus.IDLE -> null
-            }
-            if (!qualityBadge.isNullOrBlank() || !statusNote.isNullOrBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (!qualityBadge.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = colors.secondaryContainer,
-                        ) {
-                            Text(
-                                text = qualityBadge,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = colors.onSecondaryContainer,
-                            )
-                        }
+            AnimatedContent(
+                targetState = caption,
+                transitionSpec = {
+                    if (reduceMotion) {
+                        fadeIn(snap()) togetherWith fadeOut(snap())
+                    } else {
+                        (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { -it } + fadeOut())
                     }
-                    if (!statusNote.isNullOrBlank()) {
-                        Text(
-                            text = statusNote,
-                            modifier = if (state.status == PlaybackStatus.PLAYING || state.status == PlaybackStatus.PAUSED) {
-                                Modifier.clearAndSetSemantics {}
-                            } else Modifier,
-                            fontSize = 11.sp,
-                            color = if (state.status == PlaybackStatus.ERROR) {
-                                colors.error
-                            } else {
-                                colors.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                },
+                label = "迷你条轮换",
+            ) { textValue ->
+                val styled = buildAnnotatedString {
+                    append(textValue)
+                    val split = textValue.indexOf("  ·  ")
+                    if (split > 0 && urgentStatus == null && !showLyric) {
+                        addStyle(
+                            SpanStyle(
+                                color = colors.onSurfaceVariant,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Normal,
+                            ),
+                            start = split,
+                            end = length,
                         )
                     }
                 }
+                Text(
+                    text = styled,
+                    modifier = if (reduceMotion) Modifier else Modifier.basicMarquee(
+                        iterations = Int.MAX_VALUE,
+                        initialDelayMillis = 850,
+                        velocity = 36.dp,
+                    ),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (state.status == PlaybackStatus.ERROR) colors.error else colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 
@@ -244,6 +235,7 @@ fun MiniPlayerBar(
                 onClick = onToggleFavorite,
                 reduceMotion = reduceMotion,
                 inactiveTint = colors.onSurface,
+                favoriteTint = Color(0xFF00C878),
                 iconSizeDp = 23,
             )
         }

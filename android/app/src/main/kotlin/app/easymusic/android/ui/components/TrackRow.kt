@@ -1,10 +1,11 @@
 package app.easymusic.android.ui.components
 
 import android.graphics.BitmapFactory
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -146,8 +146,9 @@ fun TrackCoverThumbnail(
 }
 
 /**
- * M0-H 基线公共歌曲行：52 dp 圆角 8 dp 封面、主副标题层级、当前播放强调色与右侧扩展操作区。
+ * M0-H 基线公共歌曲行：52 dp 圆角 8 dp 封面、无白卡简洁排版、当前播放仅标题强调色与右侧操作区。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun EasyMusicTrackRow(
     title: String,
@@ -157,63 +158,73 @@ fun EasyMusicTrackRow(
     cover: ImageBitmap? = null,
     isCurrentPlaying: Boolean = false,
     isUnavailable: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
     trailingContent: @Composable RowScope.() -> Unit = {},
 ) {
     val currentLabel = stringResource(R.string.a11y_current_track)
-    Surface(
+    val playLabel = stringResource(R.string.a11y_play_track, title)
+    val clickMod = if (onLongClick != null) {
+        Modifier.combinedClickable(
+            enabled = !isUnavailable,
+            role = Role.Button,
+            onClickLabel = playLabel,
+            onClick = onClick,
+            onLongClick = onLongClick,
+        )
+    } else {
+        Modifier.clickable(
+            enabled = !isUnavailable,
+            role = Role.Button,
+            onClickLabel = playLabel,
+            onClick = onClick,
+        )
+    }
+    Row(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 68.dp)
             .semantics { if (isCurrentPlaying) stateDescription = currentLabel }
-            .clickable(enabled = !isUnavailable, role = Role.Button, onClickLabel = stringResource(R.string.a11y_play_track, title), onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = if (isCurrentPlaying) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+            .then(clickMod)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 68.dp)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TrackCoverThumbnail(
-                cover = cover,
-                size = 52.dp,
-                cornerRadius = 8.dp,
-                isHighlighted = isCurrentPlaying,
+        TrackCoverThumbnail(
+            cover = cover,
+            size = 52.dp,
+            cornerRadius = 8.dp,
+            isHighlighted = isCurrentPlaying,
+        )
+
+        Spacer(Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                fontWeight = if (isCurrentPlaying) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (isCurrentPlaying) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onBackground
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-
-            Spacer(Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    fontSize = 15.sp,
-                    fontWeight = if (isCurrentPlaying) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (isCurrentPlaying) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    fontSize = 13.sp,
-                    color = if (isUnavailable) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            Spacer(Modifier.width(6.dp))
-            trailingContent()
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                fontSize = 13.sp,
+                color = if (isUnavailable) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
+
+        Spacer(Modifier.width(4.dp))
+        trailingContent()
     }
 }

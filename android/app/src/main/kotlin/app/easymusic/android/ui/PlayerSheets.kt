@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.stringResource
 import app.easymusic.android.R
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -42,6 +44,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import app.easymusic.android.ui.components.createBlurredBackdropBitmap
+import app.easymusic.android.ui.components.extractCoverTone
+import app.easymusic.android.ui.components.rememberTrackCover
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -100,7 +107,15 @@ internal fun PlayerModalSheets(
         PlayerBottomSheet.LYRIC_OFFSET,
         PlayerBottomSheet.LYRIC_STYLE,
     )
-    val sheetScheme = if (useDarkLyricSheet) DarkColorScheme else MaterialTheme.colorScheme
+    val sheetScheme = if (useDarkLyricSheet) {
+        DarkColorScheme.copy(
+            primary = Color(0xFF38D78D),
+            surface = Color(0xFF1A1B1E),
+            surfaceContainerHigh = Color(0xFF1A1B1E),
+        )
+    } else {
+        MaterialTheme.colorScheme
+    }
 
     MaterialTheme(colorScheme = sheetScheme) {
         ModalBottomSheet(
@@ -236,9 +251,11 @@ internal fun PlayerModalSheets(
 
                     PlayerBottomSheet.LYRIC_STYLE -> {
                         val previewLines = remember(lyricsState) { extractStylePreviewLines(lyricsState) }
+                        val coverPreview = rememberTrackCover(track.trackId, track.coverId, maxSidePx = 256)
                         LyricStyleCardsRow(
                             title = track.title,
                             previewLines = previewLines,
+                            coverBitmap = coverPreview,
                             selected = lyricStyle,
                             onChoose = { chosen ->
                                 onLyricStyleChange(chosen)
@@ -485,9 +502,12 @@ internal fun PlayerModalSheets(
 private fun LyricStyleCardsRow(
     title: String,
     previewLines: List<String>,
+    coverBitmap: ImageBitmap?,
     selected: LyricStyleOption,
     onChoose: (LyricStyleOption) -> Unit,
 ) {
+    val followBlur = remember(coverBitmap) { coverBitmap?.let { createBlurredBackdropBitmap(it) } }
+    val followTone = remember(coverBitmap) { coverBitmap?.let(::extractCoverTone) ?: PlayerSurface }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -509,13 +529,27 @@ private fun LyricStyleCardsRow(
                         .aspectRatio(0.65f)
                         .clearAndSetSemantics {}
                         .clip(shape)
-                        .background(option.background)
+                        .background(if (option == LyricStyleOption.FOLLOW_PLAYER) followTone else option.background)
                         .border(
                             width = 2.dp,
                             color = if (selected == option) MaterialTheme.colorScheme.primary else Color.Transparent,
                             shape = shape,
                         ),
                 ) {
+                    if (option == LyricStyleOption.FOLLOW_PLAYER && followBlur != null) {
+                        Image(
+                            bitmap = followBlur,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                            alpha = 0.68f,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(followTone.copy(alpha = 0.34f)),
+                        )
+                    }
                     Column(modifier = Modifier.padding(9.dp)) {
                         Text(
                             text = title,

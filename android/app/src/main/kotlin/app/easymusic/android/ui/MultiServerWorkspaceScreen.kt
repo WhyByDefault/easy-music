@@ -52,17 +52,20 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -70,6 +73,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -91,6 +95,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -132,8 +137,9 @@ import app.easymusic.android.session.SessionCoordinator
 import app.easymusic.android.session.SessionHealth
 import app.easymusic.android.ui.components.EasyMusicAccountCard
 import app.easymusic.android.ui.components.EasyMusicPrimaryButton
-import app.easymusic.android.ui.components.decodeBoundedCoverBitmap
-import app.easymusic.android.ui.components.rememberLocalCoverBitmap
+import app.easymusic.android.ui.components.LocalCoverLoader
+import app.easymusic.android.ui.components.PartitionCoverLoader
+import app.easymusic.android.ui.components.rememberTrackCover
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -175,7 +181,7 @@ private data class PendingServerDeletion(
  * - 「曲库」承载多词检索、分类分页浏览、过期游标重读、本机搜索历史隔离与点击播放；
  * - 「我的」承载顶部账号卡、多后台切换、本机三类音质偏好、会话管理与精准数据清理。
  */
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun MultiServerWorkspaceScreen(
     prober: ServerProber,
@@ -238,6 +244,7 @@ fun MultiServerWorkspaceScreen(
     var showFavorites by remember(snapshot.epoch) { mutableStateOf(false) }
     var showPlaylists by remember(snapshot.epoch) { mutableStateOf(false) }
     var showPlayHistory by remember(snapshot.epoch) { mutableStateOf(false) }
+    var showSettingsSheet by remember(snapshot.epoch) { mutableStateOf(false) }
     var playlistTrack by remember(snapshot.epoch) { mutableStateOf<PlaybackTrack?>(null) }
     var downloadTrack by remember(snapshot.epoch) { mutableStateOf<PlaybackTrack?>(null) }
     val currentPlayback = playbackState.takeIf {
@@ -1040,38 +1047,36 @@ fun MultiServerWorkspaceScreen(
         },
     )
 
-    // 当前曲目真实封面（优先离线已下载封面，在线未下载时按受保护接口拉取并按 epoch/track 隔离）
-    val currentTrack = currentPlayback?.track
-    val localCoverFile = currentTrack?.trackId?.let { trackId ->
-        completedDownloads.firstOrNull { it.track.trackId == trackId }?.coverFile
+    // 按当前账号分区隔离的有界封面加载器（全站列表、卡片、迷你条与播放器共用）
+    val latestCompletedDownloads by rememberUpdatedState(completedDownloads)
+    val coverLoader = remember(snapshot.epoch, active.partitionKey, canDownload) {
+        PartitionCoverLoader(
+            partitionKey = "${snapshot.epoch}|${active.partitionKey}",
+            canFetchOnline = canDownload,
+            localCoverLookup = { trackId ->
+                latestCompletedDownloads.firstOrNull { it.track.trackId == trackId }?.coverFile
+            },
+            remoteCoverFetch = { coverId ->
+                downloadCoordinator.fetchCover(snapshot.epoch, active, coverId)
+            },
+            isStillCurrent = {
+                coordinator.isCurrent(snapshot.epoch, active.partitionKey)
+            },
+        )
     }
-    val localCoverBitmap = rememberLocalCoverBitmap(localCoverFile, maxSidePx = 720)
-    var onlineCoverBitmap by remember(snapshot.epoch, active.partitionKey, currentTrack?.trackId, currentTrack?.coverId) {
+
+    // 当前曲目真实封面（通过分区 LRU 加载器读取，优先离线封面）
+    val currentTrack = currentPlayback?.track
+    var currentCoverBitmap by remember(coverLoader, currentTrack?.trackId, currentTrack?.coverId) {
         mutableStateOf<ImageBitmap?>(null)
     }
-    LaunchedEffect(
-        snapshot.epoch,
-        active.partitionKey,
-        currentTrack?.trackId,
-        currentTrack?.coverId,
-        localCoverFile?.path,
-        canDownload,
-    ) {
-        val coverId = currentTrack?.coverId
-        if (localCoverFile != null || coverId.isNullOrBlank() || !canDownload) {
-            onlineCoverBitmap = null
-            return@LaunchedEffect
-        }
-        val decoded = withContext(Dispatchers.IO) {
-            downloadCoordinator.fetchCover(snapshot.epoch, active, coverId)?.let { bytes ->
-                decodeBoundedCoverBitmap(bytes, maxSidePx = 720)
-            }
-        }
-        if (coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
-            onlineCoverBitmap = decoded
+    LaunchedEffect(coverLoader, currentTrack?.trackId, currentTrack?.coverId, completedDownloads.size) {
+        currentCoverBitmap = if (currentTrack != null) {
+            coverLoader.load(currentTrack.trackId, currentTrack.coverId, maxSidePx = 720)
+        } else {
+            null
         }
     }
-    val currentCoverBitmap = localCoverBitmap ?: onlineCoverBitmap
 
     // 当前曲目真实详情与歌词（全屏页 0/1/2 共用，严格遵循离线歌词与过期丢弃边界）
     val currentTrackId = currentTrack?.trackId
@@ -1089,7 +1094,7 @@ fun MultiServerWorkspaceScreen(
     val savedLyricsForCurrent = currentTrackId?.let { id ->
         completedDownloads.firstOrNull { it.track.trackId == id }?.lyrics
     }
-    val shouldLoadTrackDetails = currentTrack != null && (playerExpanded || playerFraction > 0f)
+    val shouldLoadTrackDetails = currentTrack != null
     LaunchedEffect(
         shouldLoadTrackDetails,
         snapshot.epoch,
@@ -1166,6 +1171,7 @@ fun MultiServerWorkspaceScreen(
         }
     }
 
+    CompositionLocalProvider(LocalCoverLoader provides coverLoader) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -1257,10 +1263,6 @@ fun MultiServerWorkspaceScreen(
                             currentTab = WorkspaceTab.LIBRARY
                             focusCatalogSearchSignal++
                         },
-                        onResume = {
-                            val state = currentPlayback
-                            if (state != null) submitQueueAction { resume(expectedSeq = state.playbackSeq) }
-                        },
                         onPlayTrack = { trackList, index ->
                             val target = trackList.getOrNull(index) ?: return@HomeScreen
                             submitQueueAction {
@@ -1288,10 +1290,7 @@ fun MultiServerWorkspaceScreen(
                         onOpenDownloads = { showDownloads = true },
                         onOpenLibrary = { currentTab = WorkspaceTab.LIBRARY },
                         downloadsAvailable = localData,
-                        serverName = active.address.displayUrl,
-                        accountLabel = active.account.displayName,
                         reduceMotion = reduceMotion,
-                        canResume = canDownload || currentPlayback?.queue?.currentItem?.trackId in completeIds,
                     )
                     WorkspaceTab.LIBRARY -> catalogStateHolder.SaveableStateProvider("catalog") {
                         CatalogLibrarySection(
@@ -1395,8 +1394,8 @@ fun MultiServerWorkspaceScreen(
                         }
                         EasyMusicAccountCard(
                             displayName = active.account.displayName,
-                            subtitle = "@${active.account.username} · ${active.address.displayUrl}",
-                            statusText = "实例 ${active.instanceId.take(12)} · $healthLabel",
+                            subtitle = active.address.displayUrl,
+                            statusText = if (active.health == SessionHealth.ACTIVE) "" else healthLabel,
                             isSignedIn = active.health == SessionHealth.ACTIVE,
                             onLogoutClick = { showLogoutDialog = true },
                             onSignInClick = { reloginMode = ReloginMode.RELOGIN },
@@ -1624,6 +1623,7 @@ fun MultiServerWorkspaceScreen(
                             ) {
                                 val topRecent = recentHistoryTracks.take(3)
                                 topRecent.forEachIndexed { idx, track ->
+                                    val recentCover = rememberTrackCover(track.trackId, track.coverId, maxSidePx = 384)
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
@@ -1648,12 +1648,21 @@ fun MultiServerWorkspaceScreen(
                                                 .background(mineColors.surfaceVariant),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(
-                                                painter = painterResource(R.drawable.album_light),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(36.dp),
-                                                tint = mineMuted,
-                                            )
+                                            if (recentCover != null) {
+                                                Image(
+                                                    bitmap = recentCover,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentScale = ContentScale.Crop,
+                                                )
+                                            } else {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.album_light),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(36.dp),
+                                                    tint = mineMuted,
+                                                )
+                                            }
                                         }
                                         Text(
                                             text = track.title,
@@ -1671,132 +1680,39 @@ fun MultiServerWorkspaceScreen(
                             }
                         }
 
-                        // 正式设置区（外观主题 / 音质偏好 / 多后台切换 / 会话与安全管理）
-                        Spacer(Modifier.height(18.dp))
-                        Text(
-                            text = "设置",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = mineColors.onBackground,
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        )
-                        ThemePreferenceSection(themePreference, onThemeChange)
-
-                        Spacer(Modifier.height(14.dp))
-
-                        // 后台切换列表 + 添加后台入口
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "已添加后台（${snapshot.servers.size}）",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            TextButton(
-                                onClick = { onAddServer("") },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) {
-                                Text("+ 添加后台")
-                            }
-                        }
-                        Row(
+                        // 「设置」收敛为单入口（对齐 account2.png），外观/多后台/音质/会话管理收进二级弹层
+                        Spacer(Modifier.height(16.dp))
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .clickable { showSettingsSheet = true },
+                            shape = RoundedCornerShape(14.dp),
+                            color = mineColors.surface,
                         ) {
-                            val duplicateHosts = snapshot.servers
-                                .groupingBy { it.address.host }
-                                .eachCount()
-                                .filterValues { it > 1 }
-                                .keys
-                            for (server in snapshot.servers) {
-                                val isSelected = server.instanceId == active.instanceId
-                                val label = if (server.address.host in duplicateHosts) {
-                                    "${server.account.displayName} · ${server.address.host} (${server.instanceId.take(7)})"
-                                } else {
-                                    "${server.account.displayName} · ${server.address.host}"
-                                }
-                                if (isSelected) {
-                                    Button(
-                                        onClick = {},
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                        shape = RoundedCornerShape(12.dp),
-                                    ) {
-                                        Text(label)
-                                    }
-                                } else {
-                                    OutlinedButton(
-                                        onClick = {
-                                            feedbackMessage = null
-                                            pendingAccountRemoval = null
-                                            pendingServerDeletion = null
-                                            val next = coordinator.switchServer(server.instanceId)
-                                            onSnapshotChange(next)
-                                        },
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                        shape = RoundedCornerShape(12.dp),
-                                    ) {
-                                        Text(label)
-                                    }
-                                }
-                            }
+                            ListItem(
+                                headlineContent = {
+                                    Text(
+                                        "设置",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = mineColors.onSurface,
+                                    )
+                                },
+                                supportingContent = {
+                                    Text(
+                                        "外观、多后台（${snapshot.servers.size}）、音质偏好与会话管理",
+                                        fontSize = 12.sp,
+                                        color = mineMuted,
+                                    )
+                                },
+                                trailingContent = { Text("›", fontSize = 18.sp, color = mineMuted) },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            )
                         }
 
                         Spacer(Modifier.height(14.dp))
 
-                        // 本机音质偏好（Wi-Fi / 蜂窝 / 下载独立保存）
-                        QualityPreferencesCard(
-                            preferences = playbackState.preferences,
-                            currentRoute = playbackState.networkRoute,
-                            serverSupportsTranscode = active.transcode,
-                            onUpdatePreferences = { nextPrefs ->
-                                playbackController.updateQualityPreferences(nextPrefs)
-                            },
-                        )
-
-                        Spacer(Modifier.height(14.dp))
-
-                        // 后台与会话管理区
-                        ServerManagementPanel(
-                            active = active,
-                            onUpdateAddress = { showUpdateAddressDialog = true },
-                            onSwitchAccount = { reloginMode = ReloginMode.SWITCH },
-                            onManageSessions = { showSessionsDialog = true },
-                            onChangePassword = { showChangePasswordDialog = true },
-                            onRemoveAccountData = {
-                                val targetProfile = active
-                                val targetEpoch = snapshot.epoch
-                                scope.launch {
-                                    val summary = withContext(Dispatchers.IO) {
-                                        coordinator.inspectAccountStorage(targetProfile.instanceId, targetProfile.account.userId)
-                                    }
-                                    if (coordinator.isCurrent(targetEpoch, targetProfile.partitionKey)) {
-                                        pendingAccountRemoval = PendingAccountRemoval(targetProfile, summary)
-                                    }
-                                }
-                            },
-                            onDeleteServer = {
-                                val targetProfile = active
-                                val targetEpoch = snapshot.epoch
-                                scope.launch {
-                                    val summary = withContext(Dispatchers.IO) {
-                                        coordinator.inspectServerStorage(targetProfile.instanceId)
-                                    }
-                                    if (coordinator.isCurrent(targetEpoch, targetProfile.partitionKey)) {
-                                        pendingServerDeletion = PendingServerDeletion(targetProfile, summary)
-                                    }
-                                }
-                            },
-                        )
-
-                        Spacer(Modifier.height(14.dp))
-
-                        // 锁定态 / 待重登态提示
+                        // 锁定态 / 待重登态提示（安全异常状态始终在主屏显式可见）
                         if (active.health.isLocalDataLocked) {
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1914,6 +1830,13 @@ fun MultiServerWorkspaceScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
                     val activeTrackId = currentPlayback?.track?.trackId
+                    val miniLyricLine = if (activeTrackId != null) {
+                        val doc = (currentLyricsState as? LyricsLoadState.Loaded)?.lyrics
+                        val offsetMs = lyricOffsets[activeTrackId] ?: 0L
+                        val timed = doc as? app.easymusic.android.lyrics.LyricDocument.Timed
+                        val idx = timed?.activeIndex(currentPlayback?.positionMs ?: 0L, offsetMs) ?: -1
+                        if (idx >= 0) timed?.moments?.getOrNull(idx)?.lines?.firstOrNull()?.text else null
+                    } else null
                     if (currentPlayback != null && activeTrackId != null) {
                         MiniPlayerBar(
                             state = currentPlayback,
@@ -1932,6 +1855,7 @@ fun MultiServerWorkspaceScreen(
                             isFavorite = activeTrackId in favoriteTrackIds,
                             favoriteBusy = activeTrackId in favoriteBusyIds,
                             onToggleFavorite = { toggleFavoriteTrack(activeTrackId, currentPlayback.track.title) },
+                            currentLyricLine = miniLyricLine,
                         )
                     } else {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -2159,6 +2083,158 @@ fun MultiServerWorkspaceScreen(
         }
     }
     }
+    }
+
+    if (showSettingsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showSettingsSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+            ) {
+                Text(
+                    text = "设置",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+                ThemePreferenceSection(themePreference, onThemeChange)
+
+                Spacer(Modifier.height(14.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "已添加后台（${snapshot.servers.size}）",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = {
+                            showSettingsSheet = false
+                            onAddServer("")
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("+ 添加后台")
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val duplicateHosts = snapshot.servers
+                        .groupingBy { it.address.host }
+                        .eachCount()
+                        .filterValues { it > 1 }
+                        .keys
+                    for (server in snapshot.servers) {
+                        val isSelected = server.instanceId == active.instanceId
+                        val label = if (server.address.host in duplicateHosts) {
+                            "${server.account.displayName} · ${server.address.host} (${server.instanceId.take(7)})"
+                        } else {
+                            "${server.account.displayName} · ${server.address.host}"
+                        }
+                        if (isSelected) {
+                            Button(
+                                onClick = {},
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(label)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    showSettingsSheet = false
+                                    feedbackMessage = null
+                                    pendingAccountRemoval = null
+                                    pendingServerDeletion = null
+                                    val next = coordinator.switchServer(server.instanceId)
+                                    onSnapshotChange(next)
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(label)
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                QualityPreferencesCard(
+                    preferences = playbackState.preferences,
+                    currentRoute = playbackState.networkRoute,
+                    serverSupportsTranscode = active.transcode,
+                    onUpdatePreferences = { nextPrefs ->
+                        playbackController.updateQualityPreferences(nextPrefs)
+                    },
+                )
+
+                Spacer(Modifier.height(14.dp))
+
+                ServerManagementPanel(
+                    active = active,
+                    onUpdateAddress = {
+                        showSettingsSheet = false
+                        showUpdateAddressDialog = true
+                    },
+                    onSwitchAccount = {
+                        showSettingsSheet = false
+                        reloginMode = ReloginMode.SWITCH
+                    },
+                    onManageSessions = {
+                        showSettingsSheet = false
+                        showSessionsDialog = true
+                    },
+                    onChangePassword = {
+                        showSettingsSheet = false
+                        showChangePasswordDialog = true
+                    },
+                    onRemoveAccountData = {
+                        showSettingsSheet = false
+                        val targetProfile = active
+                        val targetEpoch = snapshot.epoch
+                        scope.launch {
+                            val summary = withContext(Dispatchers.IO) {
+                                coordinator.inspectAccountStorage(targetProfile.instanceId, targetProfile.account.userId)
+                            }
+                            if (coordinator.isCurrent(targetEpoch, targetProfile.partitionKey)) {
+                                pendingAccountRemoval = PendingAccountRemoval(targetProfile, summary)
+                            }
+                        }
+                    },
+                    onDeleteServer = {
+                        showSettingsSheet = false
+                        val targetProfile = active
+                        val targetEpoch = snapshot.epoch
+                        scope.launch {
+                            val summary = withContext(Dispatchers.IO) {
+                                coordinator.inspectServerStorage(targetProfile.instanceId)
+                            }
+                            if (coordinator.isCurrent(targetEpoch, targetProfile.partitionKey)) {
+                                pendingServerDeletion = PendingServerDeletion(targetProfile, summary)
+                            }
+                        }
+                    },
+                )
+            }
+        }
+    }
 
     if (showDownloads && localData) {
         DownloadsSheet(
@@ -2337,6 +2413,7 @@ fun MultiServerWorkspaceScreen(
     if (currentSheet != null && currentPlayback?.track != null && pendingFallback == null) {
         val activeTrack = currentPlayback.track
         val activeTrackId = activeTrack.trackId
+        CompositionLocalProvider(LocalCoverLoader provides coverLoader) {
         PlayerModalSheets(
             sheet = currentSheet,
             playback = currentPlayback,
@@ -2408,6 +2485,7 @@ fun MultiServerWorkspaceScreen(
             onSwitchSheet = { next -> activePlayerSheet = next },
             onDismiss = { activePlayerSheet = null },
         )
+        }
     }
 
     val emptyFeedMessage = feedEmptyPrompt

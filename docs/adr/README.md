@@ -12,5 +12,6 @@
 | 0006 | [由独立 AudioRelay 提供可选外部能力](0006-relay.md) | Q22、Q27、Q28、Q62 |
 | 0007 | [原音按范围读取，转码按需求复用](0007-streaming.md) | Q34、Q39、Q62 |
 | 0008 | [选用纯 Go SQLite 驱动（modernc.org/sqlite）](0008-sqlite-driver.md) | ADR 0002、P0-12 |
+| 0009 | [Android 视觉基线回调至原 M0-H 原型](0009-m0-h-visual-baseline.md) | M0-H、P2-16–P2-18 联调对比 |
 
 驱动正式选型、性能预算建议和实验原型去留见 [P0-12 结项复核](../development/p0-decision.md)。变更已采纳方案时新增决策，说明取代关系、依据和影响，保留原记录。
