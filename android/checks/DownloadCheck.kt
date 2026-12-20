@@ -163,7 +163,7 @@ private fun await(message: String, condition: () -> Boolean) {
 }
 
 private fun newSession(root: File): SessionCoordinator =
-    SessionCoordinator(root, DownloadAuth(), CredentialStore(root, cipher, log), PartitionStorage(root), log)
+    SessionCoordinator(root, DownloadAuth(), CredentialStore(root, cipher, log), PartitionStorage(root), log, backendIdentity = { _, _ -> true })
 
 private fun scope(session: SessionCoordinator): Pair<Long, SavedServerProfile> =
     session.currentSnapshot().let { it.epoch to checkNotNull(it.activeServer) }

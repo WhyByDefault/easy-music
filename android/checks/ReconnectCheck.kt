@@ -127,7 +127,17 @@ private class ReconnectFixture : AutoCloseable {
     val auth = ReconnectAuth()
     val stream = ReconnectStream()
     val storage = PartitionStorage(root)
-    val session = SessionCoordinator(root, auth, CredentialStore(root, cipher, log), storage, log)
+    @Volatile var identityEntered: CountDownLatch? = null
+    @Volatile var identityGate: CountDownLatch? = null
+    var deletionAllowed = true
+    fun coldSnapshot() = SessionCoordinator(root, auth, credentials, storage, log, backendIdentity = { _, _ -> true }).currentSnapshot()
+    val credentials = CredentialStore(root, cipher, log, deleteCredentialFile = { deletionAllowed && it.delete() })
+    val session = SessionCoordinator(root, auth, credentials, storage, log,
+        backendIdentity = { address, instance ->
+            identityEntered?.countDown()
+            identityGate?.let { check(it.await(5, TimeUnit.SECONDS)) }
+            if (address.host == "beta.example") instance == "reconnect-beta" else probedInstanceId == instance
+        })
     val engine = ReconnectAudioEngine()
     val player = PlaybackController(session, stream, QualityPreferenceStore(root, log), engine, log)
     val downloads = DownloadCoordinator(session, HttpAudioStreamApiClient(log),
@@ -185,6 +195,7 @@ private class ReconnectFixture : AutoCloseable {
 
     override fun close() {
         stream.gate?.countDown()
+        identityGate?.countDown()
         reconnect.close()
         downloads.close()
         player.release()
@@ -304,4 +315,111 @@ fun main() {
         }
     }
     println("PASS 自动与手动补报均等待重连身份核对后才发送")
+
+    val failures = mutableListOf<String>()
+    ReconnectFixture().use { fixture ->
+        val active = fixture.login(fixture.serverA, "alice")
+        val profile = checkNotNull(active.activeServer)
+        fixture.probedInstanceId = fixture.serverB.instanceId
+        var sent = false
+        val result = fixture.session.executeProtected(active.epoch, profile) {
+            sent = true
+            ApiCallResult.Success(Unit)
+        }
+        if (sent || result is app.easymusic.android.session.ScopedCallResult.Success) failures.add("H1：替换实例仍能收到普通受保护请求")
+    }
+    val credentialRoot = Files.createTempDirectory("em-credential-delete").toFile()
+    try {
+        val messages = mutableListOf<String>()
+        val logger = SanitizedLogger(sink = object : LogSink {
+            override fun log(level: LogLevel, tag: String, message: String) { messages.add(message) }
+        })
+        val credentials = CredentialStore(credentialRoot, cipher, logger)
+        val key = app.easymusic.android.partition.PartitionKey("instance", "user")
+        val file = credentials.credentialFile(key)
+        check(file.mkdirs())
+        File(file, "occupied").writeText("synthetic")
+        credentials.clear(key)
+        if (file.exists() && messages.any { it.contains("credentials.cleared") }) failures.add("M4：删除失败仍记录清除成功")
+    } finally { credentialRoot.deleteRecursively() }
+    check(failures.isEmpty()) { failures.joinToString("；") }
+    println("PASS 替换实例不收到普通受保护请求，清除失败不记录成功")
+
+    ReconnectFixture().use { fixture ->
+        val active = fixture.login(fixture.serverA, "alice")
+        val profile = checkNotNull(active.activeServer)
+        val entered = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        fixture.identityEntered = entered
+        fixture.identityGate = gate
+        val sent = AtomicBoolean(false)
+        val result = LinkedBlockingQueue<app.easymusic.android.session.ScopedCallResult<Unit>>()
+        val worker = Thread {
+            result.add(fixture.session.executeProtected(active.epoch, profile) {
+                sent.set(true)
+                ApiCallResult.Success(Unit)
+            })
+        }
+        worker.start()
+        check(entered.await(5, TimeUnit.SECONDS))
+        fixture.session.networkChanged()
+        gate.countDown()
+        check(result.poll(5, TimeUnit.SECONDS) is app.easymusic.android.session.ScopedCallResult.Failure)
+        check(!sent.get())
+        worker.join(5000)
+        fixture.identityEntered = null
+        fixture.identityGate = null
+        check(fixture.session.executeProtected(active.epoch, profile) { ApiCallResult.Success(Unit) } is app.easymusic.android.session.ScopedCallResult.Success)
+    }
+    println("PASS 默认网络变化使正在核验的普通请求失效，新网络重新核验后恢复")
+
+    ReconnectFixture().use { fixture ->
+        val active = fixture.login(fixture.serverA, "alice")
+        fixture.seed(active, target)
+        fixture.stream.targetError = ApiError.HttpFailure(410, "track_delisted", "已下架")
+        val entered = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        fixture.stream.entered = entered
+        fixture.stream.gate = gate
+        val result = LinkedBlockingQueue<ReconnectResult>()
+        fixture.reconnect.requestCheck(active.epoch, checkNotNull(active.activeServer), result::add)
+        check(entered.await(5, TimeUnit.SECONDS))
+        fixture.session.networkChanged()
+        gate.countDown()
+        check(!checkNotNull(result.poll(8, TimeUnit.SECONDS)).identityVerified)
+        fixture.assertBytes(active, target, true)
+    }
+    println("PASS 切换网络期间迟到的 410 不清理本地副本")
+
+    ReconnectFixture().use { fixture ->
+        val active = fixture.login(fixture.serverA, "alice")
+        fixture.seed(active, target)
+        val profile = checkNotNull(active.activeServer)
+        fixture.deletionAllowed = false
+        val failed = fixture.session.loginAndSaveServer(fixture.serverA, null, "bob", "synthetic")
+        check(failed is LoginOutcome.Failure)
+        val locked = fixture.session.currentSnapshot()
+        check(locked.epoch > active.epoch && locked.activeServer?.health == SessionHealth.LOCKED)
+        check(locked.activeServer?.partitionKey == profile.partitionKey && locked.queue.items.isEmpty())
+        check(fixture.coldSnapshot().activeServer?.health == SessionHealth.LOCKED)
+        check(fixture.coldSnapshot().activeServer?.credentialCleanupFailed == true)
+        check(fixture.credentials.credentialFile(profile.partitionKey).isFile)
+        check(fixture.session.readActiveDownloadPayload(target.trackId) == null)
+        var sent = false
+        fixture.session.executeProtected(locked.epoch, checkNotNull(locked.activeServer)) {
+            sent = true
+            ApiCallResult.Success(Unit)
+        }
+        check(!sent)
+        fixture.deletionAllowed = true
+        val delivered = LinkedBlockingQueue<ActiveSessionSnapshot>()
+        fixture.session.addLoginListener { delivered.add(fixture.session.currentSnapshot()) }
+        val replacement = fixture.login(fixture.serverA, "bob")
+        check(delivered.poll(5, TimeUnit.SECONDS)?.epoch == replacement.epoch)
+        check(replacement.activeServer?.account?.username == "bob" && replacement.queue.items.isEmpty())
+        check(!fixture.credentials.credentialFile(profile.partitionKey).exists())
+        check(!fixture.session.isCurrent(active.epoch, profile.partitionKey))
+    }
+    println("PASS 换号清除失败锁定旧账号且阻止读取和联网，重试成功后仅展示新分区")
+
 }

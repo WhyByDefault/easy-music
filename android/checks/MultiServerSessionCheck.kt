@@ -278,7 +278,7 @@ fun main() {
         val credStore = CredentialStore(rootDir, cipher, logger)
         val partitionStorage = PartitionStorage(rootDir)
         val api = StubSessionApiClient()
-        val coordinator = SessionCoordinator(rootDir, api, credStore, partitionStorage, logger)
+        val coordinator = SessionCoordinator(rootDir, api, credStore, partitionStorage, logger, backendIdentity = { _, _ -> true })
 
         // 2. 缺失 instanceId 的后台不得建立持久化登录分区
         val noIdOutcome = coordinator.loginAndSaveServer(
@@ -471,7 +471,7 @@ fun main() {
             }
 
             // 8. 进程重启恢复：重新实例化 SessionCoordinator，核对 profiles.json 与加密凭据完整回读
-            val restarted = SessionCoordinator(rootDir, api, credStore, partitionStorage, logger)
+            val restarted = SessionCoordinator(rootDir, api, credStore, partitionStorage, logger, backendIdentity = { _, _ -> true })
             val recoveredSnap = restarted.currentSnapshot()
             check(recoveredSnap.servers.size == 2) { "重启后应恢复 2 个已登录后台" }
             check(recoveredSnap.activeServer?.account?.username == "charlie") { "重启后应恢复上次活跃账号 charlie" }

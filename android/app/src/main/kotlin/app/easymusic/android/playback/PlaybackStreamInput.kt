@@ -189,7 +189,7 @@ class AndroidNetworkRouteMonitor(
         }
     }
 
-    fun start(onAvailabilityChanged: (Boolean) -> Unit = {}) {
+    fun start(onNetworkChanged: () -> Unit = {}, onAvailabilityChanged: (Boolean) -> Unit = {}) {
         onRouteChanged(currentRoute())
         var defaultNetwork = activeNetwork()
         onAvailabilityChanged(defaultNetwork != null)
@@ -202,12 +202,16 @@ class AndroidNetworkRouteMonitor(
             }
 
             override fun onAvailable(network: Network) {
-                defaultNetwork = network
+                if (defaultNetwork != network) {
+                    defaultNetwork = network
+                    onNetworkChanged()
+                }
             }
 
             override fun onLost(network: Network) {
                 if (defaultNetwork != network) return
                 defaultNetwork = null
+                onNetworkChanged()
                 onAvailabilityChanged(false)
             }
         }

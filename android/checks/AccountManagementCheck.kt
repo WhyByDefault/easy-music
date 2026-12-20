@@ -363,6 +363,7 @@ private fun testAddressChangeSameInstanceAndDifferentInstance() {
             partitionStorage = storage,
             logger = logger,
             onSessionStopped = { key, reason -> stopped.add(key to reason) },
+            backendIdentity = { _, _ -> true },
         )
 
         val srv1Old = mgmtServerInfo("https://old.example:8443", "inst_same_1")
@@ -417,7 +418,7 @@ private fun testAddressChangeSameInstanceAndDifferentInstance() {
         assertEq(coord.readActiveDownloadPayload("trk1")?.decodeToString(), "offline-audio", "REAUTH_REQUIRED 期间离线下载仍可读")
 
         // 4b. 冷重启回读：新地址与 REAUTH_REQUIRED 应持久保留
-        val coldAfterAddr = SessionCoordinator(tmp, api, creds, storage, logger)
+        val coldAfterAddr = SessionCoordinator(tmp, api, creds, storage, logger, backendIdentity = { _, _ -> true })
         assertEq(coldAfterAddr.currentSnapshot().activeServer?.address?.displayUrl, "http://192.168.1.50:8080/music", "冷重启后应回读新地址")
         assertEq(coldAfterAddr.currentSnapshot().activeServer?.health, SessionHealth.REAUTH_REQUIRED, "冷重启后应回读 REAUTH_REQUIRED")
 
@@ -475,6 +476,7 @@ private fun testLogoutSwitchAccountAndReloginLocking() {
             partitionStorage = storage,
             logger = logger,
             onSessionStopped = { key, reason -> stopped.add(key to reason) },
+            backendIdentity = { _, _ -> true },
         )
 
         val srv = mgmtServerInfo("https://srv.example", "inst_1")
@@ -498,7 +500,7 @@ private fun testLogoutSwitchAccountAndReloginLocking() {
         assertTrue(stopped.any { it.first == aliceKey && it.second == SessionStopReason.LOGOUT }, "退出应触发停止回调")
         // 磁盘文件仍完整保留且冷重启后维持 SIGNED_OUT 锁定
         assertEq(storage.summarizePartition(aliceKey).downloadFileCount, 1, "退出不删本地分区文件")
-        val coldSignedOut = SessionCoordinator(tmp, api, creds, storage, logger)
+        val coldSignedOut = SessionCoordinator(tmp, api, creds, storage, logger, backendIdentity = { _, _ -> true })
         assertEq(coldSignedOut.currentSnapshot().activeServer?.health, SessionHealth.SIGNED_OUT, "冷重启后退出锁定必须保持")
         assertEq(coldSignedOut.readActiveDownloadPayload("t1"), null, "冷重启后退出锁定态不得读离线下载")
 
@@ -540,6 +542,7 @@ private fun testExpired401VsExplicitRevocationOfflinePolicy() {
             partitionStorage = storage,
             logger = logger,
             onSessionStopped = { key, reason -> stopped.add(key to reason) },
+            backendIdentity = { _, _ -> true },
         )
 
         val srv = mgmtServerInfo("https://srv.example", "inst_401")
@@ -592,6 +595,7 @@ private fun testSessionListingRevocationAndPasswordChange() {
             partitionStorage = storage,
             logger = logger,
             onSessionStopped = { key, reason -> stopped.add(key to reason) },
+            backendIdentity = { _, _ -> true },
         )
 
         val srv = mgmtServerInfo("https://srv.example", "inst_sess")
@@ -659,6 +663,7 @@ private fun testRemoveAccountDataDeleteServerAndAdminBoundary() {
             partitionStorage = storage,
             logger = logger,
             onSessionStopped = { key, reason -> stopped.add(key to reason) },
+            backendIdentity = { _, _ -> true },
         )
 
         val srv1 = mgmtServerInfo("https://srv1.example", "inst_d1")
@@ -718,7 +723,7 @@ private fun testRemoveAccountDataDeleteServerAndAdminBoundary() {
         assertTrue(api.calledPaths.none { it.contains("/v1/admin") }, "Android 客户端绝不得调用 /v1/admin/* 接口: ${api.calledPaths}")
 
         // 4. 冷重启回读：删除 srv1 后重启仅剩 srv2 且数据完好
-        val coldAfterDelete = SessionCoordinator(tmp, api, creds, storage, logger)
+        val coldAfterDelete = SessionCoordinator(tmp, api, creds, storage, logger, backendIdentity = { _, _ -> true })
         assertEq(coldAfterDelete.currentSnapshot().servers.map { it.instanceId }, listOf("inst_d2"), "冷重启后应仅剩 srv2")
         assertEq(coldAfterDelete.readActiveDownloadPayload("t1")?.size, 3500, "冷重启后 srv2 carol 下载仍完好")
     } finally {
@@ -734,7 +739,7 @@ private fun testConcurrentLogoutDuringInFlightRefreshCannotReviveSession() {
         val api = MgmtStubApiClient()
         val creds = CredentialStore(tmp, MgmtXorCipher(), logger)
         val storage = PartitionStorage(tmp)
-        val coord = SessionCoordinator(tmp, api, creds, storage, logger)
+        val coord = SessionCoordinator(tmp, api, creds, storage, logger, backendIdentity = { _, _ -> true })
 
         val srv = mgmtServerInfo("https://race.example", "inst_race")
         assertTrue(coord.loginAndSaveServer(srv, null, "alice", "OldPassword!123") is LoginOutcome.Success, "登录应成功")

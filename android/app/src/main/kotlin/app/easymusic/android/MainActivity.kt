@@ -2,12 +2,20 @@ package app.easymusic.android
 
 import android.content.ComponentName
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
@@ -48,14 +56,44 @@ class MainActivity : ComponentActivity() {
                 var addingServer by rememberSaveable { mutableStateOf(snapshot.activeServer == null) }
                 var pendingAddAddress by rememberSaveable { mutableStateOf("") }
                 var cleanupIncomplete by remember { mutableStateOf(false) }
+                var restoringLogin by remember { mutableStateOf(sessionCoordinator.isLoginInProgress()) }
+                // 所有入口统一读取协调器的最新快照；旧协程不得重新发布旧账号。
+                fun publishSnapshot() {
+                    val current = sessionCoordinator.currentSnapshot()
+                    val changed = current.epoch != snapshot.epoch || current.activeServer?.health != snapshot.activeServer?.health
+                    snapshot = current
+                    if (changed) {
+                        cleanupIncomplete = false
+                        playbackController.restoreQueue(current)
+                        app.syncCurrentPartition(current)
+                    }
+                }
                 DisposableEffect(app) {
                     val listener: (ActiveSessionSnapshot, Boolean) -> Unit = { next, incomplete ->
-                        snapshot = next
-                        cleanupIncomplete = incomplete
+                        publishSnapshot()
+                        if (snapshot.epoch == next.epoch && snapshot.activeServer?.partitionKey == next.activeServer?.partitionKey) {
+                            cleanupIncomplete = incomplete
+                        }
                     }
                     app.onSessionReconciled = listener
-                    snapshot = sessionCoordinator.currentSnapshot()
-                    onDispose { if (app.onSessionReconciled === listener) app.onSessionReconciled = null }
+                    val handler = Handler(Looper.getMainLooper())
+                    var observing = true
+                    val loginListener: () -> Unit = {
+                        handler.post {
+                            if (observing) {
+                                restoringLogin = sessionCoordinator.isLoginInProgress()
+                                publishSnapshot()
+                            }
+                        }
+                    }
+                    sessionCoordinator.addLoginListener(loginListener)
+                    restoringLogin = sessionCoordinator.isLoginInProgress()
+                    publishSnapshot()
+                    onDispose {
+                        observing = false
+                        sessionCoordinator.removeLoginListener(loginListener)
+                        if (app.onSessionReconciled === listener) app.onSessionReconciled = null
+                    }
                 }
                 LaunchedEffect(snapshot.epoch) {
                     val current = snapshot
@@ -64,18 +102,18 @@ class MainActivity : ComponentActivity() {
                         val info = (serverProber.probe(profile.address) as? ServerProbeResult.Compatible)?.server
                         info != null && sessionCoordinator.refreshAssetCapabilities(current.epoch, profile, info)
                     }
-                    if (updated) snapshot = sessionCoordinator.currentSnapshot()
+                    if (updated) publishSnapshot()
                 }
 
-                if (addingServer || snapshot.activeServer == null) {
+                if (restoringLogin) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("正在核验账号") }
+                } else if (addingServer || snapshot.activeServer == null) {
                     ServerOnboardingScreen(
                         prober = serverProber,
                         coordinator = sessionCoordinator,
                         initialAddress = pendingAddAddress,
-                        onLoginSuccess = { nextSnapshot ->
-                            playbackController.restoreQueue(nextSnapshot)
-                            app.syncCurrentPartition(nextSnapshot)
-                            snapshot = nextSnapshot
+                        onLoginSuccess = { _ ->
+                            publishSnapshot()
                             pendingAddAddress = ""
                             addingServer = false
                         },
@@ -89,44 +127,41 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 } else {
-                    MultiServerWorkspaceScreen(
-                        prober = serverProber,
-                        coordinator = sessionCoordinator,
-                        catalogBrowser = app.catalogBrowser,
-                        playbackController = playbackController,
-                        audioEffects = app.playbackEngine.audioEffects,
-                        downloadCoordinator = app.downloadCoordinator,
-                        personalLibrary = app.personalLibrary,
-                        playEvents = app.playEvents,
-                        cleanupIncomplete = cleanupIncomplete,
-                        onRequestHistorySync = { app.syncCurrentPartition(snapshot) },
-                        themePreference = theme,
-                        isDarkTheme = isDarkTheme,
-                        onThemeChange = { selected ->
-                            if (themeStore.save(selected)) {
-                                theme = selected
-                            } else {
-                                Toast.makeText(this, R.string.theme_save_failed, Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        snapshot = snapshot,
-                        onSnapshotChange = { next ->
-                            playbackController.restoreQueue(next)
-                            if (next.epoch != snapshot.epoch || next.activeServer?.health != snapshot.activeServer?.health) {
-                                cleanupIncomplete = false
-                                app.syncCurrentPartition(next)
-                            }
-                            snapshot = next
-                            if (next.activeServer == null) {
-                                pendingAddAddress = ""
+                    key(snapshot.epoch, snapshot.activeServer?.partitionKey) {
+                        MultiServerWorkspaceScreen(
+                            prober = serverProber,
+                            coordinator = sessionCoordinator,
+                            catalogBrowser = app.catalogBrowser,
+                            playbackController = playbackController,
+                            audioEffects = app.playbackEngine.audioEffects,
+                            downloadCoordinator = app.downloadCoordinator,
+                            personalLibrary = app.personalLibrary,
+                            playEvents = app.playEvents,
+                            cleanupIncomplete = cleanupIncomplete,
+                            onRequestHistorySync = { app.syncCurrentPartition(snapshot) },
+                            themePreference = theme,
+                            isDarkTheme = isDarkTheme,
+                            onThemeChange = { selected ->
+                                if (themeStore.save(selected)) {
+                                    theme = selected
+                                } else {
+                                    Toast.makeText(this, R.string.theme_save_failed, Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            snapshot = snapshot,
+                            onSnapshotChange = {
+                                publishSnapshot()
+                                if (snapshot.activeServer == null) {
+                                    pendingAddAddress = ""
+                                    addingServer = true
+                                }
+                            },
+                            onAddServer = { prefill ->
+                                pendingAddAddress = prefill
                                 addingServer = true
-                            }
-                        },
-                        onAddServer = { prefill ->
-                            pendingAddAddress = prefill
-                            addingServer = true
-                        },
-                    )
+                            },
+                        )
+                    }
                 }
             }
         }

@@ -63,7 +63,8 @@ class ReconnectCoordinator(
     }
 
     private fun reconcile(epoch: Long, profile: SavedServerProfile): ReconnectResult {
-        if (!identity.verify(epoch, profile)) return ReconnectResult(identityVerified = false)
+        val generation = sessionCoordinator.currentNetworkGeneration()
+        if (!identity.verify(epoch, profile) || generation != sessionCoordinator.currentNetworkGeneration()) return ReconnectResult(identityVerified = false)
         val partition = profile.partitionKey
         val candidates = sessionCoordinator.withActiveDownloadAccess(epoch, profile, requireOnline = true) {
             val persistedQueue = sessionCoordinator.partitionStorage.readQueue(partition)
@@ -76,13 +77,13 @@ class ReconnectCoordinator(
         val removed = linkedSetOf<String>()
         var incomplete = false
         for (trackId in candidates) {
-            if (Thread.currentThread().isInterrupted || !identity.isCurrentOnline(epoch, profile)) break
+            if (Thread.currentThread().isInterrupted || generation != sessionCoordinator.currentNetworkGeneration() || !identity.isCurrentOnline(epoch, profile)) break
             val result = sessionCoordinator.executeProtected(epoch, profile) { token ->
                 streamApiClient.probeAudio(
                     profile.address, profile.cleartextConfirmedOrigin, token, trackId, AudioQuality.ORIGINAL,
                 )
             }
-            if (result is ScopedCallResult.StaleDiscarded) break
+            if (result is ScopedCallResult.StaleDiscarded || generation != sessionCoordinator.currentNetworkGeneration()) break
             val failure = (result as? ScopedCallResult.Failure)?.error ?: continue
             if (failure is ApiError.Unauthorized || failure is ApiError.Unreachable ||
                 failure is ApiError.TransportBlocked || failure is ApiError.HttpFailure && failure.status == 429
@@ -97,7 +98,7 @@ class ReconnectCoordinator(
                 logger.warn(event = "reconnect.cleanup_incomplete", partitionTag = partition.shortTag)
             }
         }
-        return ReconnectResult(identityVerified = identity.isCurrentOnline(epoch, profile), removed, incomplete)
+        return ReconnectResult(identityVerified = generation == sessionCoordinator.currentNetworkGeneration() && identity.isCurrentOnline(epoch, profile), removed, incomplete)
     }
 
     override fun close() {

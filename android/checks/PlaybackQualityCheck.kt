@@ -277,6 +277,7 @@ fun main() {
             credentialStore = CredentialStore(rootDir, PlaybackTestCipher(), logger),
             partitionStorage = PartitionStorage(rootDir),
             logger = logger,
+            backendIdentity = { _, _ -> true },
         )
         val streamApi = FakeAudioStreamClient()
         val engine = FakePlayerEngine()
@@ -540,6 +541,7 @@ fun main() {
             val recreatedCoordinator = SessionCoordinator(
                 rootDir, PlaybackAuthClient(), CredentialStore(rootDir, PlaybackTestCipher(), logger),
                 PartitionStorage(rootDir), logger,
+                backendIdentity = { _, _ -> true },
             )
             val freshEngine = FakePlayerEngine()
             val restored = PlaybackController(recreatedCoordinator, streamApi, prefStore, freshEngine, logger)
@@ -920,6 +922,7 @@ fun checkPlatformPlaybackFailures(rootDir: File, logger: SanitizedLogger) {
     val coordinator = SessionCoordinator(
         rootDir, PlaybackAuthClient(), CredentialStore(rootDir, PlaybackTestCipher(), logger),
         PartitionStorage(rootDir), logger,
+        backendIdentity = { _, _ -> true },
     )
     val login = coordinator.loginAndSaveServer(
         server = pbServer("https://alpha.example", "inst_pb_alpha", transcode = true),

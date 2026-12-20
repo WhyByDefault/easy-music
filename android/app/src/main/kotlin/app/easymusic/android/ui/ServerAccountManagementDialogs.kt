@@ -104,6 +104,7 @@ fun ReloginOrSwitchAccountDialog(
     subtitle: String,
     onDismiss: () -> Unit,
     onSuccess: (ActiveSessionSnapshot, String) -> Unit,
+    onSessionChanged: () -> Unit,
 ) {
     var username by remember(profile.instanceId, prefillUsername) { mutableStateOf(prefillUsername) }
     // 密码仅存于内存态，严禁使用 rememberSaveable 持久化到 Bundle。
@@ -125,6 +126,7 @@ fun ReloginOrSwitchAccountDialog(
         isSubmitting = true
         errorDetail = null
         errorRequestId = null
+        val previousEpoch = coordinator.currentEpoch()
         scope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 coordinator.reloginServer(
@@ -147,6 +149,7 @@ fun ReloginOrSwitchAccountDialog(
                     onSuccess(outcome.snapshot, notice)
                 }
                 is LoginOutcome.Failure -> {
+                    if (coordinator.currentEpoch() != previousEpoch) onSessionChanged()
                     errorDetail = outcome.detail
                     errorRequestId = outcome.requestId
                 }

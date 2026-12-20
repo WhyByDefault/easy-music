@@ -12,18 +12,21 @@ class BackendIdentityVerifier(
     private val serverProber: ServerProber,
 ) {
     fun verify(epoch: Long, profile: SavedServerProfile): Boolean {
+        val generation = sessionCoordinator.currentNetworkGeneration()
         if (!isCurrentOnline(epoch, profile)) return false
         // 先匿名确认实例，地址被复用时绝不向另一后台发出旧账号凭据。
         val info = (serverProber.probe(profile.address) as? ServerProbeResult.Compatible)?.server
             ?: return false
         if (info.instanceId != profile.instanceId || info.address != profile.address ||
-            !isCurrentOnline(epoch, profile)) return false
+            generation != sessionCoordinator.currentNetworkGeneration() || !isCurrentOnline(epoch, profile)) return false
 
         val current = sessionCoordinator.verifyCurrentSession(epoch, profile)
         val identity = (current as? ScopedCallResult.Success)?.value ?: return false
         return identity.user.id == profile.account.userId &&
             identity.user.status == "active" &&
             identity.session.transport == "bearer" &&
+            identity.session.id == sessionCoordinator.currentSessionIdFor(profile) &&
+            generation == sessionCoordinator.currentNetworkGeneration() &&
             isCurrentOnline(epoch, profile)
     }
 

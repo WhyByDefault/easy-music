@@ -424,6 +424,35 @@ fun MultiServerWorkspaceScreen(
     var pendingServerDeletion by remember { mutableStateOf<PendingServerDeletion?>(null) }
     var isDeletingServer by remember { mutableStateOf(false) }
 
+    // 重新登录 / 换号登录弹窗
+    val mode = reloginMode
+    if (mode != null) {
+        val isSwitch = mode == ReloginMode.SWITCH
+        Surface(modifier = modifier.fillMaxSize()) {
+            Box(contentAlignment = Alignment.Center) { Text("正在核验账号") }
+        }
+        ReloginOrSwitchAccountDialog(
+            profile = active,
+            prober = prober,
+            coordinator = coordinator,
+            prefillUsername = if (isSwitch) "" else active.account.username,
+            title = if (isSwitch) "换号登录" else "登录服务器",
+            subtitle = if (isSwitch) {
+                "使用同一后台的其他个人账号登录。原账号（@${active.account.username}）凭据将清除并锁定隔离，不删除原账号数据。"
+            } else {
+                "重新登录原账号（@${active.account.username}）可恢复原分区本机数据；输入其他账号则按换号隔离。"
+            },
+            onDismiss = { reloginMode = null },
+            onSuccess = { nextSnapshot, notice ->
+                onSnapshotChange(nextSnapshot)
+                reloginMode = null
+                feedbackMessage = notice
+            },
+            onSessionChanged = { onSnapshotChange(coordinator.currentSnapshot()) },
+        )
+        return
+    }
+
     // 全屏播放器 3 页覆盖层与刷歌跟手状态（严格按 epoch / partitionKey 作用域管理，不缓存旧账号数据）
     val playerPagerState = rememberPagerState(initialPage = 1) { 3 }
     val expandMotion = remember(snapshot.epoch) { Animatable(0f) }
@@ -1599,11 +1628,16 @@ fun MultiServerWorkspaceScreen(
                                     )
                                     Spacer(Modifier.height(6.dp))
                                     Text(
-                                        text = "已停止播放、下载与同步并清除本机凭据。重新登录原账号（@${active.account.username}）即可解锁恢复本机数据，或换号登录其他个人账号。",
+                                        text = if (active.credentialCleanupFailed) {
+                                            "本机数据已锁定，凭据文件尚未清除。请重试清除凭据。"
+                                        } else {
+                                            "已停止播放、下载与同步并清除本机凭据。重新登录原账号（@${active.account.username}）即可解锁恢复本机数据，或换号登录其他个人账号。"
+                                        },
                                         fontSize = 13.sp,
                                         color = MaterialTheme.colorScheme.onErrorContainer,
                                     )
                                     Spacer(Modifier.height(12.dp))
+                                    if (active.credentialCleanupFailed) TextButton(onClick = { showLogoutDialog = true }) { Text("重试清除凭据") }
                                     EasyMusicPrimaryButton(
                                         text = "登录服务器",
                                         onClick = { reloginMode = ReloginMode.RELOGIN },
@@ -2189,30 +2223,6 @@ fun MultiServerWorkspaceScreen(
         )
     }
 
-    // 重新登录 / 换号登录弹窗
-    val mode = reloginMode
-    if (mode != null) {
-        val isSwitch = mode == ReloginMode.SWITCH
-        ReloginOrSwitchAccountDialog(
-            profile = active,
-            prober = prober,
-            coordinator = coordinator,
-            prefillUsername = if (isSwitch) "" else active.account.username,
-            title = if (isSwitch) "换号登录" else "登录服务器",
-            subtitle = if (isSwitch) {
-                "使用同一后台的其他个人账号登录。原账号（@${active.account.username}）凭据将清除并锁定隔离，不删除原账号数据。"
-            } else {
-                "重新登录原账号（@${active.account.username}）可恢复原分区本机数据；输入其他账号则按换号隔离。"
-            },
-            onDismiss = { reloginMode = null },
-            onSuccess = { nextSnapshot, notice ->
-                reloginMode = null
-                feedbackMessage = notice
-                onSnapshotChange(nextSnapshot)
-            },
-        )
-    }
-
     // 改址核验弹窗
     if (showUpdateAddressDialog) {
         UpdateServerAddressDialog(
@@ -2312,7 +2322,7 @@ fun MultiServerWorkspaceScreen(
                     feedbackMessage = if (outcome.deleted) {
                         "已从本设备删除该后台及其本机数据，服务器资产保持原状"
                     } else {
-                        "后台记录已移除，但部分本地数据目录清理未完全成功"
+                        "本地后台清理未完全成功，请检查状态并重试"
                     }
                     onSnapshotChange(outcome.snapshot)
                 }

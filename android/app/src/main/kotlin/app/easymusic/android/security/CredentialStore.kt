@@ -29,6 +29,7 @@ class CredentialStore(
     private val rootDir: File,
     private val cipher: ByteCipher,
     private val logger: SanitizedLogger = SanitizedLogger(),
+    private val deleteCredentialFile: (File) -> Boolean = { it.delete() },
 ) {
     private val lock = Any()
 
@@ -66,14 +67,14 @@ class CredentialStore(
                         event = "credentials.partition_mismatch",
                         partitionTag = partition.shortTag,
                     )
-                    file.delete()
+                    clear(partition)
                     return null
                 }
                 val accessToken = (obj["accessToken"] as? String).orEmpty()
                 val refreshToken = (obj["refreshToken"] as? String).orEmpty()
                 val sessionId = (obj["sessionId"] as? String).orEmpty()
                 if (accessToken.isBlank() || refreshToken.isBlank() || sessionId.isBlank()) {
-                    file.delete()
+                    clear(partition)
                     return null
                 }
                 StoredCredentials(
@@ -86,17 +87,17 @@ class CredentialStore(
                 )
             } catch (_: AEADBadTagException) {
                 logger.warn(
-                    event = "credentials.corrupted_cleared",
+                    event = "credentials.corrupted",
                     partitionTag = partition.shortTag,
                 )
-                file.delete()
+                clear(partition)
                 null
             } catch (_: IllegalArgumentException) {
                 logger.warn(
-                    event = "credentials.malformed_cleared",
+                    event = "credentials.malformed",
                     partitionTag = partition.shortTag,
                 )
-                file.delete()
+                clear(partition)
                 null
             } catch (_: IOException) {
                 logger.warn(
@@ -114,27 +115,25 @@ class CredentialStore(
         }
     }
 
-    fun clear(partition: PartitionKey) {
-        synchronized(lock) {
-            val file = credentialFile(partition)
-            if (file.exists()) {
-                file.delete()
-            }
-            logger.info(event = "credentials.cleared", partitionTag = partition.shortTag)
-        }
+    fun clear(partition: PartitionKey): Boolean = synchronized(lock) {
+        val file = credentialFile(partition)
+        val removed = try { !file.exists() || deleteCredentialFile(file) || !file.exists() } catch (_: Exception) { false }
+        if (removed) logger.info(event = "credentials.cleared", partitionTag = partition.shortTag)
+        else logger.warn(event = "credentials.clear_failed", partitionTag = partition.shortTag)
+        removed
     }
 
-    /**
-     * 清除单个服务器实例下所有历史账号的加密凭据文件，严格校验规范路径边界。
-     */
-    fun clearServer(instanceId: String) {
-        if (instanceId.isBlank()) return
+    /** 清除单个实例的加密凭据，失败由会话协调器保留锁定状态并报告。 */
+    fun clearServer(instanceId: String): Boolean {
+        if (instanceId.isBlank()) return false
         val instanceHash = PartitionKey.sha256Hex(instanceId)
-        synchronized(lock) {
+        return synchronized(lock) {
             val credsRoot = File(rootDir, "credentials")
             val target = File(credsRoot, instanceHash)
-            deleteScopedDirectory(baseDir = credsRoot, target = target)
-            logger.info(event = "credentials.server_cleared", partitionTag = instanceHash.take(8))
+            val removed = deleteScopedDirectory(baseDir = credsRoot, target = target)
+            if (removed) logger.info(event = "credentials.server_cleared", partitionTag = instanceHash.take(8))
+            else logger.warn(event = "credentials.server_clear_failed", partitionTag = instanceHash.take(8))
+            removed
         }
     }
 

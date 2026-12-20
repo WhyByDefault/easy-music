@@ -25,7 +25,6 @@ import app.easymusic.android.session.ActiveSessionSnapshot
 import app.easymusic.android.session.HttpSessionApiClient
 import app.easymusic.android.session.SessionCoordinator
 import java.io.File
-import java.util.concurrent.atomic.AtomicLong
 
 /** 播放与会话共享进程生命周期，Activity 重建或熄屏不会重建引擎。 */
 @OptIn(UnstableApi::class)
@@ -49,14 +48,13 @@ class EasyMusicApplication : Application() {
     private val serverProber = HttpServerProber()
     @Volatile
     private var verifiedScope: ReconciliationScope? = null
-    private val networkGeneration = AtomicLong()
     // 仅主线程维护请求状态。旧网络的核对完成后，重新核对当前网络。
     private val pendingReconciliations = mutableMapOf<Pair<Long, PartitionKey>, Long>()
     private data class ReconciliationScope(val session: Pair<Long, PartitionKey>, val generation: Long)
     val playEvents by lazy {
         PlayEventCoordinator(sessionCoordinator, serverProber, logger = logger,
             syncAllowed = { epoch, profile ->
-                verifiedScope == ReconciliationScope(epoch to profile.partitionKey, networkGeneration.get())
+                verifiedScope == ReconciliationScope(epoch to profile.partitionKey, sessionCoordinator.currentNetworkGeneration())
             },
         )
     }
@@ -83,10 +81,12 @@ class EasyMusicApplication : Application() {
                 }
             }
             controller.restoreQueue(sessionCoordinator.currentSnapshot())
-            AndroidNetworkRouteMonitor(this, controller::setNetworkRoute).start { available ->
+            AndroidNetworkRouteMonitor(this, controller::setNetworkRoute).start(onNetworkChanged = {
+                sessionCoordinator.networkChanged()
+                verifiedScope = null
+            }) { available ->
                 controller.setNetworkAvailable(available)
                 if (!available) {
-                    networkGeneration.incrementAndGet()
                     verifiedScope = null
                 } else {
                     mainExecutorCompat.post { syncCurrentPartition(sessionCoordinator.currentSnapshot()) }
@@ -106,7 +106,7 @@ class EasyMusicApplication : Application() {
         if (!profile.health.allowsProtectedNetwork || !playbackController.currentState().networkAvailable) return
         val target = snapshot.epoch to profile.partitionKey
         if (!sessionCoordinator.isCurrent(snapshot.epoch, profile.partitionKey)) return
-        val generation = networkGeneration.get()
+        val generation = sessionCoordinator.currentNetworkGeneration()
         if (pendingReconciliations.containsKey(target)) return
         pendingReconciliations[target] = generation
         verifiedScope = null
@@ -117,7 +117,7 @@ class EasyMusicApplication : Application() {
                 if (current.epoch == snapshot.epoch && current.activeServer?.partitionKey == profile.partitionKey &&
                     playbackController.currentState().networkAvailable
                 ) {
-                    if (generation != networkGeneration.get()) {
+                    if (generation != sessionCoordinator.currentNetworkGeneration()) {
                         syncCurrentPartition(current)
                         return@post
                     }
