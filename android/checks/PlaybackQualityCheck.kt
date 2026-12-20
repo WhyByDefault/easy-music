@@ -207,6 +207,7 @@ private class FakePlayerEngine : AudioPlayerEngine {
     var seekedToMs = -1L
     var complete: () -> Unit = {}
     var fail: (PlaybackFailure) -> Unit = {}
+    var progress: (Long, Long) -> Unit = { _, _ -> }
 
     override fun prepareAndPlay(
         source: PlayableAudioSource,
@@ -219,6 +220,7 @@ private class FakePlayerEngine : AudioPlayerEngine {
         paused = !source.playWhenReady
         complete = onCompleted
         fail = onError
+        progress = onProgress
         onPrepared(210_000L)
     }
 

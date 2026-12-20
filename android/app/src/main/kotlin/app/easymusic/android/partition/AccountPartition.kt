@@ -51,6 +51,13 @@ data class QueueItem(
 
 enum class QueueRepeatMode { OFF, ALL, ONE }
 
+/** 当前队列项的一轮收听状态，换曲或重播时重新累计。 */
+data class EffectivePlayProgress(
+    val itemId: String,
+    val listenedMs: Long = 0L,
+    val eventGenerated: Boolean = false,
+)
+
 data class QueueSnapshot(
     val items: List<QueueItem> = emptyList(),
     val currentIndex: Int = -1,
@@ -59,6 +66,8 @@ data class QueueSnapshot(
     val shuffle: Boolean = false,
     val repeatMode: QueueRepeatMode = QueueRepeatMode.OFF,
     val shuffleOrder: List<String> = emptyList(),
+    val effectivePlay: EffectivePlayProgress? = null,
+    val pendingEffectivePlays: List<PendingPlayEvent> = emptyList(),
 ) {
     val currentItem: QueueItem? get() = items.getOrNull(currentIndex)
 }
@@ -155,6 +164,26 @@ class PartitionStorage(
         val duration = if (restoredIndex >= 0) (obj["durationMs"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L else 0L
         val order = (obj["shuffleOrder"] as? List<*>)?.filterIsInstance<String>().orEmpty()
         val shuffle = obj["shuffle"] == true
+        val currentItem = items.getOrNull(restoredIndex)?.second
+        val effectivePlay = (obj["effectivePlay"] as? Map<*, *>)?.let { raw ->
+            val itemId = raw["itemId"] as? String
+            if (itemId != null && itemId == currentItem?.itemId) {
+                EffectivePlayProgress(
+                    itemId = itemId,
+                    listenedMs = (raw["listenedMs"] as? Number)?.toLong()?.coerceIn(0L, 30_000L) ?: 0L,
+                    eventGenerated = raw["eventGenerated"] == true,
+                )
+            } else null
+        }
+        val pendingEffectivePlays = (obj["pendingEffectivePlays"] as? List<*>).orEmpty().mapNotNull { entry ->
+            val event = entry as? Map<*, *> ?: return@mapNotNull null
+            PendingPlayEvent(
+                eventId = (event["eventId"] as? String)?.takeIf(String::isNotBlank) ?: return@mapNotNull null,
+                trackId = (event["trackId"] as? String)?.takeIf(String::isNotBlank) ?: return@mapNotNull null,
+                playedAtUtc = (event["playedAtUtc"] as? String)?.takeIf(String::isNotBlank) ?: return@mapNotNull null,
+                durationMs = (event["durationMs"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: return@mapNotNull null,
+            )
+        }.distinctBy(PendingPlayEvent::eventId)
         return QueueSnapshot(
             items = items.map { (_, item) -> item },
             currentIndex = if (items.isEmpty()) -1 else restoredIndex.coerceAtLeast(0),
@@ -167,6 +196,8 @@ class PartitionStorage(
             } else {
                 emptyList()
             },
+            effectivePlay = effectivePlay,
+            pendingEffectivePlays = pendingEffectivePlays,
         )
     }
 
@@ -189,6 +220,23 @@ class PartitionStorage(
             put("shuffle", snapshot.shuffle)
             put("repeatMode", snapshot.repeatMode.name)
             put("shuffleOrder", snapshot.shuffleOrder)
+            snapshot.effectivePlay?.let { progress ->
+                put("effectivePlay", linkedMapOf(
+                    "itemId" to progress.itemId,
+                    "listenedMs" to progress.listenedMs,
+                    "eventGenerated" to progress.eventGenerated,
+                ))
+            }
+            if (snapshot.pendingEffectivePlays.isNotEmpty()) {
+                put("pendingEffectivePlays", snapshot.pendingEffectivePlays.map { event ->
+                    linkedMapOf(
+                        "eventId" to event.eventId,
+                        "trackId" to event.trackId,
+                        "playedAtUtc" to event.playedAtUtc,
+                        "durationMs" to event.durationMs,
+                    )
+                })
+            }
             put("items", arr)
         }
         writeAtomicBytes(queueFile(key), SimpleJson.encode(envelope).toByteArray(Charsets.UTF_8))

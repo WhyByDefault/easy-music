@@ -2,6 +2,7 @@ package app.easymusic.android.playback
 
 import MemberTrack
 import app.easymusic.android.partition.PartitionKey
+import app.easymusic.android.partition.PendingPlayEvent
 import app.easymusic.android.partition.QueueRepeatMode
 import app.easymusic.android.partition.QueueSnapshot
 import app.easymusic.android.security.SanitizedLogger
@@ -161,6 +162,8 @@ class PlaybackController(
     private val preferenceStore: QualityPreferenceStore,
     private val engine: AudioPlayerEngine,
     private val logger: SanitizedLogger = SanitizedLogger(),
+    private val onEffectivePlay: (Long, SavedServerProfile, PendingPlayEvent) -> Boolean = { _, _, _ -> false },
+    eventClockNanos: () -> Long = System::nanoTime,
     private val findLocalAudio: (Long, SavedServerProfile, String) -> LocalAudio? = { _, _, _ -> null },
 ) {
     private data class Scope(val epoch: Long, val profile: SavedServerProfile) {
@@ -178,6 +181,9 @@ class PlaybackController(
     private var lastCheckpointNanos = System.nanoTime()
     private var lastMove: QueueMove? = null
     private var sleepTask: ScheduledFuture<*>? = null
+    private val eventSampler = PlaybackEventSampler(eventClockNanos)
+    private var effectivePlayRetryTask: ScheduledFuture<*>? = null
+    private var effectivePlayRetrySeq = 0L
     private val requests = Executors.newFixedThreadPool(3) { runnable ->
         Thread(runnable, "easymusic-queue-probe").apply { isDaemon = true }
     }
@@ -245,6 +251,7 @@ class PlaybackController(
                 if (!coordinator.isCurrent(scope.epoch, scope.partition) ||
                     activeScopeLocked(scope.epoch)?.partition == scope.partition) return
                 showPausedQueueLocked(scope, snapshot.queue)
+                flushEffectivePlaysLocked(scope)
             }
         }
         notifyListeners()
@@ -268,7 +275,9 @@ class PlaybackController(
         val probe = synchronized(stateLock) {
             if (released || !coordinator.isCurrent(epoch, scope.partition)) return
             val previous = queueForLocked(scope) ?: return
-            val queue = previous.copy(items = items, currentIndex = currentIndex, positionMs = 0L, durationMs = 0L)
+            val queue = previous.copy(
+                items = items, currentIndex = currentIndex, positionMs = 0L, durationMs = 0L, effectivePlay = null,
+            )
                 .setShuffle(previous.shuffle)
             if (!persistQueueLocked(scope, queue)) return
             val sameScope = playbackScope?.epoch == scope.epoch && playbackScope?.partition == scope.partition
@@ -433,6 +442,10 @@ class PlaybackController(
     ): Probe {
         val keepTimer = keepSleepTimer && (state.sleepTimer?.minutes != null ||
             queue.currentItem?.itemId == state.queue.currentItem?.itemId)
+        eventSampler.discontinuity()
+        if (playbackScope?.epoch != scope.epoch || playbackScope?.partition != scope.partition) {
+            cancelEffectivePlayRetryLocked()
+        }
         engineStarted = false
         enginePrepared = false
         if (resetAttempts) attemptsRemaining = 1
@@ -455,6 +468,7 @@ class PlaybackController(
             networkAvailable = state.networkAvailable,
         )
         engine.stop()
+        if (queue.pendingEffectivePlays.isNotEmpty()) scheduleEffectivePlayRetryLocked(scope)
         return Probe(scope, state)
     }
 
@@ -707,12 +721,14 @@ class PlaybackController(
 
     private fun pauseLocked(scope: Scope): Boolean {
         if (!state.playWhenReady) return false
+        eventSampler.discontinuity()
         state = state.copy(
             status = if (state.status == PlaybackStatus.PLAYING) PlaybackStatus.PAUSED else state.status,
             playWhenReady = false,
         )
         if (engineStarted) engine.pause()
         persistQueueLocked(scope, state.queue)
+        flushEffectivePlaysLocked(scope)
         return true
     }
 
@@ -764,6 +780,7 @@ class PlaybackController(
             if (!matchesSequenceLocked(expectedSeq)) return
             val scope = activeScopeLocked() ?: return
             if (state.track == null || state.status == PlaybackStatus.ERROR) return
+            eventSampler.discontinuity()
             val target = positionMs.coerceIn(0L, state.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
             state = state.copy(positionMs = target, queue = state.queue.copy(positionMs = target))
             if (engineStarted) engine.seekTo(target)
@@ -815,7 +832,10 @@ class PlaybackController(
         synchronized(stateLock) {
             if (released || !matchesSequenceLocked(expectedSeq)) return
             val scope = activeScopeLocked()
-            if (scope != null) persistQueueLocked(scope, state.queue)
+            if (scope != null) {
+                persistQueueLocked(scope, state.queue)
+                flushEffectivePlaysLocked(scope)
+            }
             resetPlaybackLocked(scope = scope, queue = if (scope == null) QueueSnapshot() else state.queue)
         }
         notifyListeners()
@@ -828,6 +848,8 @@ class PlaybackController(
         notice: String? = null,
         reauthRequired: Boolean = false,
     ) {
+        eventSampler.discontinuity()
+        cancelEffectivePlayRetryLocked()
         playbackScope = scope
         engineStarted = false
         enginePrepared = false
@@ -845,12 +867,16 @@ class PlaybackController(
             reauthRequired = reauthRequired,
         )
         engine.stop()
+        if (scope != null && queue.pendingEffectivePlays.isNotEmpty()) scheduleEffectivePlayRetryLocked(scope)
     }
 
     fun release() {
         synchronized(stateLock) {
             if (released) return
-            activeScopeLocked()?.let { persistQueueLocked(it, state.queue) }
+            activeScopeLocked()?.let {
+                persistQueueLocked(it, state.queue)
+                flushEffectivePlaysLocked(it)
+            }
             released = true
             resetPlaybackLocked()
             engine.release()
@@ -867,6 +893,51 @@ class PlaybackController(
     } catch (_: IOException) {
         logger.warn(event = "playback.queue_write_failed", partitionTag = scope.partition.shortTag)
         false
+    }
+
+    /** 先在队列快照固化原始事件，再移交给当前账号的持久待报记录。 */
+    private fun flushEffectivePlaysLocked(scope: Scope) {
+        val queue = state.queue
+        if (queue.pendingEffectivePlays.isEmpty()) {
+            cancelEffectivePlayRetryLocked()
+            return
+        }
+        if (!persistQueueLocked(scope, queue)) {
+            scheduleEffectivePlayRetryLocked(scope)
+            return
+        }
+        val remaining = queue.pendingEffectivePlays.filterNot { event ->
+            try {
+                onEffectivePlay(scope.epoch, scope.profile, event)
+            } catch (_: IOException) {
+                logger.warn(event = "playback.effective_play_write_failed", partitionTag = scope.partition.shortTag)
+                false
+            }
+        }
+        if (remaining != queue.pendingEffectivePlays) {
+            val next = queue.copy(pendingEffectivePlays = remaining)
+            state = state.copy(queue = next)
+            persistQueueLocked(scope, next)
+        }
+        if (remaining.isEmpty()) cancelEffectivePlayRetryLocked() else scheduleEffectivePlayRetryLocked(scope)
+    }
+
+    private fun scheduleEffectivePlayRetryLocked(scope: Scope) {
+        if (released || effectivePlayRetryTask != null) return
+        val seq = ++effectivePlayRetrySeq
+        effectivePlayRetryTask = timers.schedule({
+            synchronized(stateLock) {
+                if (seq != effectivePlayRetrySeq) return@synchronized
+                effectivePlayRetryTask = null
+                if (activeScopeLocked(scope.epoch)?.partition == scope.partition) flushEffectivePlaysLocked(scope)
+            }
+        }, 2L, TimeUnit.SECONDS)
+    }
+
+    private fun cancelEffectivePlayRetryLocked() {
+        effectivePlayRetrySeq++
+        effectivePlayRetryTask?.cancel(false)
+        effectivePlayRetryTask = null
     }
 
     private fun startEngine(
@@ -949,8 +1020,14 @@ class PlaybackController(
             if (!isPlaybackCurrent(seq, scope.epoch, scope.partition) || state.status != PlaybackStatus.PLAYING) return
             val duration = durationMs.takeIf { it > 0L } ?: state.durationMs
             val position = positionMs.coerceIn(0, duration.takeIf { it > 0L } ?: Long.MAX_VALUE)
-            val queue = state.queue.copy(positionMs = position, durationMs = duration)
+            val previousQueue = state.queue
+            val queue = eventSampler.observe(
+                previousQueue.copy(positionMs = position, durationMs = duration), position, duration,
+            )
             state = state.copy(positionMs = position, durationMs = duration, queue = queue)
+            if (queue.pendingEffectivePlays.size > previousQueue.pendingEffectivePlays.size) {
+                flushEffectivePlaysLocked(scope)
+            }
             val now = System.nanoTime()
             if (now - lastCheckpointNanos >= TimeUnit.SECONDS.toNanos(2)) {
                 lastCheckpointNanos = now
@@ -971,6 +1048,12 @@ class PlaybackController(
         val probe = synchronized(stateLock) {
             if (!isPlaybackCurrent(seq, scope.epoch, scope.partition) || !engineStarted ||
                 state.status !in setOf(PlaybackStatus.PLAYING, PlaybackStatus.PAUSED)) return
+            val duration = state.durationMs
+            if (state.status == PlaybackStatus.PLAYING && state.playWhenReady && duration > 0L) {
+                state = state.copy(queue = eventSampler.observe(state.queue, duration, duration))
+            }
+            flushEffectivePlaysLocked(scope)
+            eventSampler.discontinuity()
             engineStarted = false
             enginePrepared = false
             val stopAfterCurrent = state.sleepTimer?.let { it.minutes == null } == true
@@ -1005,6 +1088,7 @@ class PlaybackController(
         synchronized(stateLock) {
             if (!isPlaybackCurrent(seq, scope.epoch, scope.partition) || state.status == PlaybackStatus.ERROR ||
                 (fromEngine && !engineStarted)) return
+            eventSampler.discontinuity()
             engineStarted = false
             enginePrepared = false
             persistQueueLocked(scope, state.queue)

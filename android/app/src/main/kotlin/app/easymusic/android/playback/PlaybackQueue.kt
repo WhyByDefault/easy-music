@@ -13,7 +13,7 @@ internal fun QueueItem.toPlaybackTrack() = PlaybackTrack(trackId, title, artist,
 internal fun QueueSnapshot.selectItem(itemId: String): QueueSnapshot {
     val index = items.indexOfFirst { it.itemId == itemId }
     if (index < 0) return this
-    return copy(currentIndex = index, positionMs = 0L, durationMs = 0L)
+    return copy(currentIndex = index, positionMs = 0L, durationMs = 0L, effectivePlay = null)
 }
 
 internal fun QueueSnapshot.setShuffle(enabled: Boolean): QueueSnapshot {
@@ -40,7 +40,7 @@ internal fun QueueSnapshot.insert(item: QueueItem, next: Boolean): QueueSnapshot
 }
 
 internal fun QueueSnapshot.clearItems(): QueueSnapshot =
-    copy(items = emptyList(), currentIndex = -1, positionMs = 0L, durationMs = 0L, shuffleOrder = emptyList())
+    copy(items = emptyList(), currentIndex = -1, positionMs = 0L, durationMs = 0L, shuffleOrder = emptyList(), effectivePlay = null)
 
 internal fun QueueSnapshot.removeItem(itemId: String): QueueSnapshot {
     val remaining = items.filterNot { it.itemId == itemId }

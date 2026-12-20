@@ -44,6 +44,7 @@ cp android/contract/Wire.kt \
     android/app/src/main/kotlin/app/easymusic/android/playback/AudioQuality.kt \
     android/app/src/main/kotlin/app/easymusic/android/playback/AudioStreamApiClient.kt \
     android/app/src/main/kotlin/app/easymusic/android/playback/PlaybackController.kt \
+    android/app/src/main/kotlin/app/easymusic/android/playback/PlaybackEventSampler.kt \
     android/app/src/main/kotlin/app/easymusic/android/playback/PlaybackQueue.kt \
     android/app/src/main/kotlin/app/easymusic/android/playback/PlaybackStreamInput.kt \
     android/checks/AndroidMediaPlayerEngine.kt \
@@ -54,6 +55,7 @@ cp android/contract/Wire.kt \
     android/checks/CatalogBrowseCheck.kt \
     android/checks/LyricsCheck.kt \
     android/checks/PlaybackQualityCheck.kt \
+    android/checks/PlaybackEventSamplerCheck.kt \
     android/app/src/main/kotlin/app/easymusic/android/downloads/DownloadCoordinator.kt \
     android/app/src/main/kotlin/app/easymusic/android/downloads/DownloadStorage.kt \
     android/checks/DownloadCheck.kt \
@@ -66,4 +68,5 @@ java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" CatalogBrowseCheckKt
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" LyricsCheckKt
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" PlaybackQualityCheckKt
+java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" PlaybackEventSamplerCheckKt
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" DownloadCheckKt
