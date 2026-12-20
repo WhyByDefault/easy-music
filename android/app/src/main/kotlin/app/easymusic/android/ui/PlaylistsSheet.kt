@@ -195,6 +195,9 @@ internal fun PlaylistsSheet(
     ) {
         val current = detail
         val edit = draft
+        notice?.let {
+            Text(it, modifier = Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 13.sp)
+        }
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
@@ -241,9 +244,6 @@ internal fun PlaylistsSheet(
                 error?.let {
                     Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
                 }
-                notice?.let {
-                    Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 13.sp)
-                }
                 if (busy) {
                     Text(stringResource(R.string.a11y_processing), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -259,13 +259,13 @@ internal fun PlaylistsSheet(
                         FilterChip(
                             selected = !public,
                             onClick = { if (public) submit { public = false; rows = emptyList(); loadPage() } },
-                            label = { Text("我的歌单") },
+                            label = { Text(stringResource(R.string.a11y_my_playlists)) },
                         )
                         if (trackToAdd == null && (profile.playlistSubscriptions || profile.playlistCopy)) {
                             FilterChip(
                                 selected = public,
                                 onClick = { if (!public) submit { public = true; rows = emptyList(); loadPage() } },
-                                label = { Text("公开歌单") },
+                                label = { Text(stringResource(R.string.a11y_public_playlists)) },
                             )
                         }
                         Spacer(Modifier.weight(1f))
@@ -273,7 +273,7 @@ internal fun PlaylistsSheet(
                             enabled = !busy,
                             onClick = { creating = true },
                             modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("+ 新建歌单") }
+                        ) { Text(stringResource(R.string.a11y_playlist_create)) }
                     }
                 }
                 val visible = if (trackToAdd != null) rows.filter { it.owned } else rows
@@ -385,7 +385,7 @@ internal fun PlaylistsSheet(
                                 enabled = !busy,
                                 onClick = { submit { loadPage(next) } },
                                 modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("加载更多") }
+                            ) { Text(stringResource(R.string.a11y_load_more)) }
                         }
                     }
                 }

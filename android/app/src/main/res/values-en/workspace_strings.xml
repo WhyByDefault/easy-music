@@ -114,7 +114,6 @@
     <string name="a11y_playlist_description">Description</string>
     <string name="a11y_private">Private</string>
     <string name="a11y_public">Public</string>
-    <string name="a11y_queue_changed">Queue order updated</string>
     <string name="a11y_queue_count_changed">Queue updated, %1$d tracks</string>
     <string name="a11y_remove_favorite">Remove favorite: %1$s</string>
     <string name="a11y_remove_failed">Could not remove favorite: %1$s</string>
@@ -163,4 +162,18 @@
     <string name="a11y_mode_shuffle_description">Shuffle tracks and keep playing</string>
     <string name="a11y_mode_single">Repeat track</string>
     <string name="a11y_mode_single_description">Repeat the current track</string>
+    <string name="a11y_favorites_load_failed">Could not load favorites. Try again.</string>
+    <string name="a11y_retry">Retry</string>
+    <string name="a11y_queue_position_changed">Queue updated. Item %1$d is %2$s</string>
+    <string name="a11y_remove_favorite_short">Remove favorite</string>
+    <string name="a11y_my_playlists">My playlists</string>
+    <string name="a11y_public_playlists">Public playlists</string>
+    <string name="a11y_load_more">Load more</string>
+    <string name="a11y_playlist_create">New playlist</string>
+    <string name="a11y_playback_retry">Retry</string>
+    <string name="a11y_replay">Replay</string>
+    <string name="a11y_playback_completed">Playback completed</string>
+    <string name="a11y_audio_loading">Loading audio…</string>
+    <string name="a11y_audio_loading_paused">Loading · paused</string>
+    <string name="a11y_playback_failed">Playback failed</string>
 </resources>

@@ -185,10 +185,10 @@ fun MiniPlayerBar(
 
             val qualityBadge = state.actualQualityDisplay()
             val statusNote = when (state.status) {
-                PlaybackStatus.LOADING -> if (state.playWhenReady) "正在加载音频…" else "正在加载 · 已暂停"
+                PlaybackStatus.LOADING -> if (state.playWhenReady) stringResource(R.string.a11y_audio_loading) else stringResource(R.string.a11y_audio_loading_paused)
                 PlaybackStatus.AWAITING_FALLBACK_CONFIRM -> "等待确认超预算音质回退…"
-                PlaybackStatus.ERROR -> state.errorDetail ?: "播放失败"
-                PlaybackStatus.COMPLETED -> "已播完"
+                PlaybackStatus.ERROR -> state.errorDetail ?: stringResource(R.string.a11y_playback_failed)
+                PlaybackStatus.COMPLETED -> stringResource(R.string.a11y_playback_completed)
                 PlaybackStatus.PLAYING, PlaybackStatus.PAUSED -> {
                     val posText = formatDurationMs(state.positionMs)
                     val durText = if (state.durationMs > 0L) formatDurationMs(state.durationMs) else "--:--"
@@ -255,7 +255,7 @@ fun MiniPlayerBar(
                     modifier = Modifier.heightIn(min = 48.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text(if (state.status == PlaybackStatus.COMPLETED) "重播" else "重试", fontSize = 12.sp)
+                    Text(if (state.status == PlaybackStatus.COMPLETED) stringResource(R.string.a11y_replay) else stringResource(R.string.a11y_retry), fontSize = 12.sp)
                 }
             }
             PlaybackStatus.AWAITING_FALLBACK_CONFIRM -> {

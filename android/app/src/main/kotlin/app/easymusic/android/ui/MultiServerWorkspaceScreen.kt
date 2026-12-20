@@ -272,9 +272,12 @@ fun MultiServerWorkspaceScreen(
     // 当前活跃账号的真实收藏集合，仅按 (epoch, partitionKey) 隔离并在切账号后自动清空。
     var favoriteTrackIds by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(emptySet<String>()) }
     var favoritesLoaded by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(false) }
+    var favoritesLoadFailed by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(false) }
+    var favoritesReload by remember(snapshot.epoch, active.partitionKey) { mutableIntStateOf(0) }
     var favoriteBusyIds by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(emptySet<String>()) }
-    LaunchedEffect(snapshot.epoch, active.partitionKey, canDownload, active.favorites) {
+    LaunchedEffect(snapshot.epoch, active.partitionKey, canDownload, active.favorites, favoritesReload) {
         favoritesLoaded = false
+        favoritesLoadFailed = false
         if (!canDownload || !active.favorites) {
             favoriteTrackIds = emptySet()
             return@LaunchedEffect
@@ -295,9 +298,14 @@ fun MultiServerWorkspaceScreen(
             }
             null
         }
-        if (coordinator.isCurrent(snapshot.epoch, active.partitionKey) && loaded != null) {
-            favoriteTrackIds = loaded
-            favoritesLoaded = true
+        if (coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+            if (loaded != null) {
+                favoriteTrackIds = loaded
+                favoritesLoaded = true
+            } else {
+                favoritesLoadFailed = true
+                playerToast = context.getString(R.string.a11y_favorites_load_failed)
+            }
         }
     }
 
@@ -1146,6 +1154,14 @@ fun MultiServerWorkspaceScreen(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
             ) {
                 val notice = feedbackMessage
+                if (favoritesLoadFailed) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.a11y_favorites_load_failed), modifier = Modifier.weight(1f))
+                        TextButton(onClick = { favoritesReload++ }) {
+                            Text(stringResource(R.string.a11y_retry))
+                        }
+                    }
+                }
                 if (cleanupIncomplete) {
                     Text("部分已下架曲目的本机文件暂未清理，下次重连会重试。", color = MaterialTheme.colorScheme.error)
                 }

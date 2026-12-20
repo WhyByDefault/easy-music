@@ -94,6 +94,9 @@ internal fun FavoritesSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.background,
     ) {
+        resultNotice?.let { notice ->
+            Text(notice, modifier = Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite })
+        }
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
@@ -122,9 +125,6 @@ internal fun FavoritesSheet(
                 }
             }
 
-            resultNotice?.let { notice ->
-                item { Text(notice, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
-            }
             if (tracks.isEmpty() && nextCursor == null && !loading && !loadFailed) {
                 item {
                     Surface(
@@ -213,7 +213,7 @@ internal fun FavoritesSheet(
                                 }
                             }
                         },
-                    ) { Text(removeLabel, fontSize = 13.sp) }
+                    ) { Text(stringResource(R.string.a11y_remove_favorite_short), fontSize = 13.sp) }
                 }
             }
 
@@ -248,7 +248,7 @@ internal fun FavoritesSheet(
                                 loading = true
                                 scope.launch { loadPage(nextCursor) }
                             },
-                        ) { Text(if (loadFailed) "重试" else "加载更多") }
+                        ) { Text(if (loadFailed) "重试" else stringResource(R.string.a11y_load_more)) }
                     }
                 }
             }

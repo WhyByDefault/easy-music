@@ -114,7 +114,6 @@
     <string name="a11y_playlist_description">说明</string>
     <string name="a11y_private">私密</string>
     <string name="a11y_public">公开</string>
-    <string name="a11y_queue_changed">队列顺序已更新</string>
     <string name="a11y_queue_count_changed">队列已更新，共 %1$d 首</string>
     <string name="a11y_remove_favorite">取消收藏：%1$s</string>
     <string name="a11y_remove_failed">取消收藏失败：%1$s</string>
@@ -163,4 +162,18 @@
     <string name="a11y_mode_shuffle_description">开启随机打乱并持续循环播放</string>
     <string name="a11y_mode_single">单曲循环</string>
     <string name="a11y_mode_single_description">单曲反复循环播放</string>
+    <string name="a11y_favorites_load_failed">未能加载收藏状态，请重试</string>
+    <string name="a11y_retry">重试</string>
+    <string name="a11y_queue_position_changed">队列顺序已更新，第 %1$d 项为 %2$s</string>
+    <string name="a11y_remove_favorite_short">取消收藏</string>
+    <string name="a11y_my_playlists">我的歌单</string>
+    <string name="a11y_public_playlists">公开歌单</string>
+    <string name="a11y_load_more">加载更多</string>
+    <string name="a11y_playlist_create">新建歌单</string>
+    <string name="a11y_playback_retry">重试</string>
+    <string name="a11y_replay">重播</string>
+    <string name="a11y_playback_completed">已播完</string>
+    <string name="a11y_audio_loading">正在加载音频…</string>
+    <string name="a11y_audio_loading_paused">正在加载 · 已暂停</string>
+    <string name="a11y_playback_failed">播放失败</string>
 </resources>

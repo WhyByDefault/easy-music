@@ -820,7 +820,7 @@ private fun PlayerCoverPage(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClickLabel = "查看完整歌词",
+                        onClickLabel = stringResource(R.string.a11y_open_lyrics),
                         onClick = onJumpToLyrics,
                     ),
             ) {
@@ -1566,18 +1566,20 @@ private fun PlayerLyricsPage(
 
                     if (hasTimed) {
                         Spacer(Modifier.width(8.dp))
-                        Surface(
-                            onClick = { following = !following },
-                            shape = RoundedCornerShape(20.dp),
-                            color = lyricInk.copy(alpha = 0.14f),
-                            contentColor = lyricInk,
-                            modifier = Modifier.weight(1f, fill = false).heightIn(min = 48.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                contentAlignment = Alignment.Center,
+                        Box(modifier = Modifier.weight(1f)) {
+                            Surface(
+                                onClick = { following = !following },
+                                shape = RoundedCornerShape(20.dp),
+                                color = lyricInk.copy(alpha = 0.14f),
+                                contentColor = lyricInk,
+                                modifier = Modifier.heightIn(min = 48.dp),
                             ) {
-                                Text(stringResource(if (following) R.string.a11y_pause_follow else R.string.a11y_resume_follow), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(stringResource(if (following) R.string.a11y_pause_follow else R.string.a11y_resume_follow), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                }
                             }
                         }
                     }

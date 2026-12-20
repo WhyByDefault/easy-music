@@ -75,7 +75,8 @@ fun PlaybackQueueSheet(
     LaunchedEffect(itemIds) {
         if (itemIds != previousIds) {
             queueNotice = if (itemIds.size == previousIds.size) {
-                context.getString(R.string.a11y_queue_changed)
+                val changedIndex = itemIds.indices.first { itemIds[it] != previousIds[it] }
+                context.getString(R.string.a11y_queue_position_changed, changedIndex + 1, queue.items[changedIndex].title)
             } else {
                 context.getString(R.string.a11y_queue_count_changed, itemIds.size)
             }
@@ -87,6 +88,9 @@ fun PlaybackQueueSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
+        queueNotice?.let {
+            Text(it, modifier = Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite })
+        }
         LazyColumn(
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.86f),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
@@ -99,9 +103,6 @@ fun PlaybackQueueSheet(
                         style = MaterialTheme.typography.titleLarge,
                     )
                     TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.a11y_close)) }
-                }
-                queueNotice?.let {
-                    Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 }
                 if (current != null) {
                     val currentTitle = stringResource(R.string.a11y_queue_now, current.title)
