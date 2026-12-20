@@ -20,8 +20,10 @@ import app.easymusic.android.partition.PartitionKey
 class PlaybackService : MediaSessionService() {
     private lateinit var session: MediaSession
     private lateinit var controller: PlaybackController
+    private lateinit var currentEpoch: () -> Long
     private val mainHandler = Handler(Looper.getMainLooper())
     private var foregroundPartition: PartitionKey? = null
+    private var foregroundEpoch: Long? = null
     private var preservingForeground = false
     private val stateListener: (PlaybackState) -> Unit = {
         mainHandler.post {
@@ -38,7 +40,8 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         val app = application as EasyMusicApplication
         controller = app.playbackController
-        val player = SessionPlayer(app.playbackEngine.player, controller)
+        currentEpoch = app.sessionCoordinator::currentEpoch
+        val player = SessionPlayer(app.playbackEngine.player, controller, ::preparingSequence)
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -77,13 +80,21 @@ class PlaybackService : MediaSessionService() {
         }
         preservingForeground = false
         foregroundPartition = if (startInForegroundRequired) controller.currentState().partitionKey else null
+        foregroundEpoch = if (startInForegroundRequired) currentEpoch() else null
         super.onUpdateNotification(session, startInForegroundRequired)
+    }
+
+    private fun preparingSequence(): Long? {
+        val current = controller.currentState()
+        return current.playbackSeq.takeIf {
+            foregroundPartition != null && foregroundPartition == current.partitionKey &&
+                foregroundEpoch == currentEpoch() && current.status == PlaybackStatus.LOADING
+        }
     }
 
     private fun isPreparingInForegroundPartition(): Boolean {
         val current = controller.currentState()
-        return foregroundPartition != null && foregroundPartition == current.partitionKey &&
-            current.status == PlaybackStatus.LOADING && current.playWhenReady
+        return preparingSequence() == current.playbackSeq && current.playWhenReady
     }
 
     override fun onDestroy() {
@@ -115,6 +126,7 @@ class PlaybackService : MediaSessionService() {
 private class SessionPlayer(
     private val enginePlayer: Player,
     private val controller: PlaybackController,
+    private val preparingSequence: () -> Long?,
 ) : ForwardingPlayer(enginePlayer) {
     override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon()
         .addAll(
@@ -126,7 +138,8 @@ private class SessionPlayer(
 
     override fun isCommandAvailable(command: Int): Boolean = command in availableCommands
 
-    private fun currentSequence(): Long? = enginePlayer.currentMediaItem?.mediaId?.toLongOrNull()
+    private fun currentSequence(): Long? = preparingSequence()
+        ?: enginePlayer.currentMediaItem?.mediaId?.toLongOrNull()
 
     override fun play() {
         currentSequence()?.let { controller.resume(expectedSeq = it) }
