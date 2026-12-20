@@ -147,7 +147,8 @@ private class ReconnectFixture : AutoCloseable {
     val serverB = server("beta.example", "reconnect-beta")
     @Volatile var probedInstanceId: String? = serverA.instanceId
     val prober = object : ServerProber {
-        override fun probe(address: ServerAddress) = ServerProbeResult.Compatible(serverA.copy(address = address, instanceId = probedInstanceId))
+        override fun probe(address: ServerAddress, cleartextConfirmedOrigin: String?) =
+            ServerProbeResult.Compatible(serverA.copy(address = address, instanceId = probedInstanceId))
     }
     val reconnect = ReconnectCoordinator(session, prober, stream, downloads, player, log)
 

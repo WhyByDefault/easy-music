@@ -11,10 +11,14 @@ import app.easymusic.android.partition.PartitionUsageSummary
 import app.easymusic.android.partition.PendingPlayEvent
 import app.easymusic.android.partition.QueueSnapshot
 import app.easymusic.android.partition.ServerStorageSummary
+import app.easymusic.android.security.CleartextHostEvaluator
+import app.easymusic.android.security.CleartextHostPolicy
+import app.easymusic.android.security.CleartextPolicy
 import app.easymusic.android.security.CredentialStore
 import app.easymusic.android.security.SanitizedLogger
 import app.easymusic.android.security.SimpleJson
 import app.easymusic.android.security.StoredCredentials
+import app.easymusic.android.security.VariantCleartextPolicy
 import app.easymusic.android.security.writeAtomicBytes
 import app.easymusic.android.server.DetectedServer
 import app.easymusic.android.server.HttpServerProber
@@ -159,10 +163,8 @@ class SessionCoordinator(
     private val logger: SanitizedLogger = SanitizedLogger(),
     private val onBeforeSwitch: ((PartitionKey) -> Unit)? = null,
     private val onSessionStopped: ((PartitionKey, SessionStopReason) -> Unit)? = null,
-    private val backendIdentity: (ServerAddress, String) -> Boolean = { address, instance ->
-        val detected = (HttpServerProber().probe(address) as? ServerProbeResult.Compatible)?.server
-        detected != null && detected.instanceId == instance && detected.address == address
-    },
+    private val backendIdentity: ((ServerAddress, String) -> Boolean)? = null,
+    private val cleartextEvaluator: CleartextHostEvaluator = VariantCleartextPolicy::evaluateHost,
 ) {
     private val stateLock = Any()
     private val epochCounter = AtomicLong(1L)
@@ -206,11 +208,28 @@ class SessionCoordinator(
     fun currentNetworkGeneration(): Long = networkGeneration.get()
 
     // 每次发送凭据前匿名核对当前地址，不复用上一次网络或实例的核验结果。
-    private fun verifyBackend(address: ServerAddress, instanceId: String, generation: Long): Boolean =
-        generation == networkGeneration.get() && backendIdentity(address, instanceId) && generation == networkGeneration.get()
+    private fun verifyBackend(
+        address: ServerAddress,
+        instanceId: String,
+        cleartextConfirmedOrigin: String?,
+        generation: Long,
+    ): Boolean {
+        if (CleartextPolicy.checkRequestAllowed(address, cleartextConfirmedOrigin, cleartextEvaluator) != null) {
+            return false
+        }
+        if (generation != networkGeneration.get()) return false
+        val verified = backendIdentity?.invoke(address, instanceId) ?: run {
+            val detected = (
+                HttpServerProber(cleartextEvaluator = cleartextEvaluator)
+                    .probe(address, cleartextConfirmedOrigin) as? ServerProbeResult.Compatible
+                )?.server
+            detected != null && detected.instanceId == instanceId && detected.address == address
+        }
+        return verified && generation == networkGeneration.get()
+    }
 
     private fun verifyBackend(profile: SavedServerProfile, generation: Long): Boolean =
-        verifyBackend(profile.address, profile.instanceId, generation)
+        verifyBackend(profile.address, profile.instanceId, profile.cleartextConfirmedOrigin, generation)
 
     private fun backendUnavailable() = ApiError.Unreachable("后台实例或网络尚未核验，已阻止发送凭据，请重试")
 
@@ -264,8 +283,15 @@ class SessionCoordinator(
             return LoginOutcome.Failure("请填写账号和密码")
         }
 
+        val cleartextBlocked = CleartextPolicy.checkRequestAllowed(server.address, cleartextConfirmedOrigin, cleartextEvaluator)
+        if (cleartextBlocked != null) {
+            return LoginOutcome.Failure(cleartextBlocked.detail)
+        }
+
         val generation = currentNetworkGeneration()
-        if (!verifyBackend(server.address, instanceId, generation)) return LoginOutcome.Failure(backendUnavailable().detail)
+        if (!verifyBackend(server.address, instanceId, cleartextConfirmedOrigin, generation)) {
+            return LoginOutcome.Failure(backendUnavailable().detail)
+        }
         val result = apiClient.login(
             address = server.address,
             cleartextConfirmedOrigin = cleartextConfirmedOrigin,
@@ -364,11 +390,16 @@ class SessionCoordinator(
     ): LoginOutcome {
         val existing = synchronized(stateLock) { profiles[instanceId] }
             ?: return LoginOutcome.Failure("目标后台不存在")
-        if (existing.address.isCleartext && existing.cleartextConfirmedOrigin != existing.address.cleartextOriginKey) {
-            return LoginOutcome.Failure("明文 HTTP 连接尚未针对当前地址确认，已阻止发送凭据")
+        val cleartextBlocked = CleartextPolicy.checkRequestAllowed(
+            existing.address,
+            existing.cleartextConfirmedOrigin,
+            cleartextEvaluator,
+        )
+        if (cleartextBlocked != null) {
+            return LoginOutcome.Failure(cleartextBlocked.detail)
         }
         val detected = if (prober != null) {
-            when (val probeRes = prober.probe(existing.address)) {
+            when (val probeRes = prober.probe(existing.address, existing.cleartextConfirmedOrigin)) {
                 is ServerProbeResult.Failure -> {
                     return LoginOutcome.Failure(
                         detail = "${probeRes.error.title}：${probeRes.error.detail}",
@@ -446,12 +477,24 @@ class SessionCoordinator(
                     expectedInstanceId = existing.instanceId,
                 )
             }
-            if (detected.address.isCleartext && cleartextConfirmedOrigin != detected.address.cleartextOriginKey) {
-                logger.warn(
-                    event = "server.address_update_cleartext_unconfirmed",
-                    partitionTag = existing.partitionKey.shortTag,
-                )
-                return@synchronized UpdateAddressOutcome.CleartextConfirmationRequired(detected.address)
+            if (detected.address.isCleartext) {
+                val hostKind = CleartextPolicy.classifyHost(detected.address.host)
+                if (cleartextEvaluator(hostKind) == CleartextHostPolicy.FORBIDDEN) {
+                    logger.warn(
+                        event = "server.address_update_cleartext_forbidden",
+                        partitionTag = existing.partitionKey.shortTag,
+                        errorCode = CleartextPolicy.CODE_PUBLIC_BLOCKED,
+                    )
+                    return@synchronized UpdateAddressOutcome.Rejected(CleartextPolicy.forbiddenMessage(hostKind))
+                }
+                if (cleartextConfirmedOrigin != detected.address.cleartextOriginKey) {
+                    logger.warn(
+                        event = "server.address_update_cleartext_unconfirmed",
+                        partitionTag = existing.partitionKey.shortTag,
+                        errorCode = CleartextPolicy.CODE_UNCONFIRMED,
+                    )
+                    return@synchronized UpdateAddressOutcome.CleartextConfirmationRequired(detected.address)
+                }
             }
 
             // 同实例改址：绝不把旧令牌直接发往新地址；若原先已锁定则严禁降级解锁为 REAUTH_REQUIRED。
@@ -1441,7 +1484,16 @@ class SessionCoordinator(
                 } catch (_: Exception) {
                     SessionHealth.ACTIVE
                 }
-                val confirmedOrigin = (obj["cleartextConfirmedOrigin"] as? String)?.takeIf { it.isNotBlank() }
+                val rawConfirmedOrigin = (obj["cleartextConfirmedOrigin"] as? String)?.takeIf { it.isNotBlank() }
+                // 历史持久化若含当前变体已禁止的明文地址，保留本机离线数据不删除，但撤销确认状态以阻断联网发包。
+                val confirmedOrigin = if (
+                    parsedAddr.address.isCleartext &&
+                    cleartextEvaluator(CleartextPolicy.classifyHost(parsedAddr.address.host)) == CleartextHostPolicy.FORBIDDEN
+                ) {
+                    null
+                } else {
+                    rawConfirmedOrigin
+                }
                 val savedSessionId = (obj["currentSessionId"] as? String)?.takeIf { it.isNotBlank() }
                 profiles[instanceId] = SavedServerProfile(
                     instanceId = instanceId,

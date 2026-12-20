@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Debug 变体：配合应用层策略支持私有局域网 IP 及显式强风险确认后的有效公网 IP 明文过渡；
+         非 localhost 域名（含 *.local 与公网域名）仍由应用层禁止明文。HTTPS 仅信任系统根证书。 -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

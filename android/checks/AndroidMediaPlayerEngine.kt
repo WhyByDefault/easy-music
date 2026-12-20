@@ -183,7 +183,7 @@ class AndroidMediaPlayerEngine(
                     if (!isCancelled()) onCompleted()
                 }
                 current.setOnErrorListener { _, what, extra ->
-                    logger.warn(event = "audio.mediaplayer.error", errorCode = "mp_${what}_${extra}")
+                    logger.warn(event = "audio.mediaplayer.error", errorCode = "media3_playback_error")
                     fail(dataSource?.failure ?: PlaybackFailure("音频解码或播放中断（错误码 $what/$extra），请重试"))
                     true
                 }

@@ -1,35 +1,44 @@
 package app.easymusic.android.server
 
+import app.easymusic.android.security.CleartextBlockedException
+import app.easymusic.android.security.CleartextHostEvaluator
+import app.easymusic.android.security.HttpConnectionFactory
+import app.easymusic.android.security.VariantCleartextPolicy
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.URL
+import java.net.InetAddress
 
 interface ServerProber {
-    fun probe(address: ServerAddress): ServerProbeResult
+    fun probe(address: ServerAddress, cleartextConfirmedOrigin: String? = null): ServerProbeResult
 }
 
 /**
  * 匿名检测兼容后台的 HTTP/HTTPS 探测器：
  * - 不携带任何凭据或 Cookie；
- * - 禁止自动跟随重定向，避免协议降级或跨主机转发；
+ * - 所有连接经 HttpConnectionFactory 单点门禁（明文策略校验、localhost 回环核验、明文 Proxy.NO_PROXY、禁止重定向）；
  * - 使用系统默认 TLS 校验，绝不跳过证书验证。
  */
 class HttpServerProber(
     private val connectTimeoutMs: Int = 8_000,
     private val readTimeoutMs: Int = 8_000,
+    private val cleartextEvaluator: CleartextHostEvaluator = VariantCleartextPolicy::evaluateHost,
+    private val hostResolver: (String) -> Array<InetAddress> = InetAddress::getAllByName,
 ) : ServerProber {
 
-    override fun probe(address: ServerAddress): ServerProbeResult {
+    override fun probe(address: ServerAddress, cleartextConfirmedOrigin: String?): ServerProbeResult {
         var connection: HttpURLConnection? = null
         return try {
-            val url = URL(address.infoEndpoint())
-            connection = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = connectTimeoutMs
-                readTimeout = readTimeoutMs
-                instanceFollowRedirects = false
-                useCaches = false
+            connection = HttpConnectionFactory.open(
+                address = address,
+                pathAndQuery = "/v1/info",
+                cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+                method = "GET",
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs,
+                evaluator = cleartextEvaluator,
+                hostResolver = hostResolver,
+            ).apply {
                 setRequestProperty("Accept", "application/json")
             }
 
@@ -44,6 +53,8 @@ class HttpServerProber(
                 body = body,
                 requestIdHeader = requestId,
             )
+        } catch (blocked: CleartextBlockedException) {
+            ServerProbeResult.Failure(ServerProbeError.InvalidAddress(blocked.detail))
         } catch (error: Exception) {
             ServerProbeResult.Failure(classifyProbeException(error))
         } finally {

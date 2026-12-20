@@ -261,16 +261,23 @@ private class MgmtStubApiClient : SessionApiClient {
 }
 
 private fun testSanitizedLoggerPasswordAndQueryRedaction() {
+    val raw = "currentPassword=\"OldSecret#1234\" newPassword=\"New\\\"Escaped#9876\" current_password=OldRaw99 new_password=NewRaw88 sessionId=sess_secret_77 url=https://h.test/v1/auth/me?access_token=tok_q_123&refresh_token=ref_q_456&k=v jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.signature123"
+    val redacted = SanitizedLogger.redactSensitive(raw)
+    for (secret in listOf("OldSecret#1234", "Escaped#9876", "OldRaw99", "NewRaw88", "sess_secret_77", "tok_q_123", "ref_q_456", "eyJhbGciOiJIUzI1NiJ9")) {
+        assertTrue(!redacted.contains(secret), "脱敏函数不得泄露 $secret: $redacted")
+    }
+    // 验证 SanitizedLogger 禁止未知错误码与非法 requestId 直记
     val sink = MgmtLogSink()
     val logger = SanitizedLogger(sink = sink)
     logger.warn(
         event = "auth.password_change",
-        note = "currentPassword=\"OldSecret#1234\" newPassword=\"New\\\"Escaped#9876\" current_password=OldRaw99 new_password=NewRaw88 url=https://h.test/v1/auth/me?access_token=tok_q_123&refresh_token=ref_q_456&k=v",
+        errorCode = "password=OldSecret#1234",
+        requestId = "req=tok_q_123 status=200",
     )
     val joined = sink.lines.joinToString("\n")
-    for (secret in listOf("OldSecret#1234", "Escaped#9876", "OldRaw99", "NewRaw88", "tok_q_123", "ref_q_456")) {
-        assertTrue(!joined.contains(secret), "脱敏日志不得泄露 $secret: $joined")
-    }
+    assertTrue(joined.contains("code=unknown_error_code"), "未知错误码必须降级: $joined")
+    assertTrue(joined.contains("requestId=invalid_request_id"), "非法 requestId 必须降级: $joined")
+    assertTrue(!joined.contains("OldSecret#1234") && !joined.contains("tok_q_123"), "日志不得泄露敏感原文: $joined")
 }
 
 private fun testPartitionUsageSummaryAndScopedDeletion() {
@@ -424,7 +431,7 @@ private fun testAddressChangeSameInstanceAndDifferentInstance() {
 
         // 5. 重登前核验实例防地址复用：若原地址被异实例占用，必须拒绝发凭据
         val hijackedProber = object : ServerProber {
-            override fun probe(address: ServerAddress) =
+            override fun probe(address: ServerAddress, cleartextConfirmedOrigin: String?) =
                 ServerProbeResult.Compatible(mgmtServerInfo(address.displayUrl, "inst_hijacked_other"))
         }
         val loginCallsBefore = api.calledPaths.count { it.contains("/v1/auth/login") }
@@ -434,7 +441,7 @@ private fun testAddressChangeSameInstanceAndDifferentInstance() {
 
         // 使用新地址重新登录原账号（同实例探测通过），恢复 ACTIVE 与原分区数据
         val matchingProber = object : ServerProber {
-            override fun probe(address: ServerAddress) =
+            override fun probe(address: ServerAddress, cleartextConfirmedOrigin: String?) =
                 ServerProbeResult.Compatible(mgmtServerInfo(address.displayUrl, "inst_same_1"))
         }
         val relogin = coord.reloginServer("inst_same_1", "alice", "OldPassword!123", prober = matchingProber)

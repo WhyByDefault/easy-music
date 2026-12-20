@@ -45,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.easymusic.android.partition.PartitionUsageSummary
 import app.easymusic.android.partition.ServerStorageSummary
+import app.easymusic.android.security.CleartextHostPolicy
+import app.easymusic.android.security.CleartextPolicy
 import app.easymusic.android.server.ServerAddress
 import app.easymusic.android.server.ServerAddressResult
 import app.easymusic.android.server.ServerOnboardingState
@@ -174,7 +176,7 @@ fun ReloginOrSwitchAccountDialog(
         val u = username.trim()
         val p = password
         scope.launch {
-            val result = withContext(Dispatchers.IO) { prober.probe(address) }
+            val result = withContext(Dispatchers.IO) { prober.probe(address, confirmedCleartextOrigin) }
             if (probeGeneration == generation) {
                 val nextState = onboardingState.onProbeResult(result)
                 onboardingState = nextState
@@ -389,6 +391,7 @@ fun ReloginOrSwitchAccountDialog(
     if (pendingCleartext != null) {
         CleartextConfirmationDialog(
             originKey = pendingCleartext.cleartextOriginKey,
+            policy = onboardingState.pendingCleartextPolicy ?: CleartextHostPolicy.REQUIRE_LOCAL_CONFIRMATION,
             onDismiss = { onboardingState = onboardingState.dismissCleartextConfirmation() },
             onConfirm = {
                 val decision = onboardingState.confirmCleartextAndSubmit()
@@ -413,6 +416,7 @@ fun UpdateServerAddressDialog(
     var inputUrl by remember(profile.instanceId) { mutableStateOf(profile.address.displayUrl) }
     var confirmedOrigin by remember(profile.instanceId) { mutableStateOf(profile.cleartextConfirmedOrigin) }
     var pendingCleartext by remember { mutableStateOf<ServerAddress?>(null) }
+    var pendingCleartextPolicy by remember { mutableStateOf<CleartextHostPolicy?>(null) }
     var isProbing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var differentInstanceUrl by remember { mutableStateOf<String?>(null) }
@@ -426,7 +430,7 @@ fun UpdateServerAddressDialog(
         errorMessage = null
         differentInstanceUrl = null
         scope.launch {
-            val probeResult = withContext(Dispatchers.IO) { prober.probe(address) }
+            val probeResult = withContext(Dispatchers.IO) { prober.probe(address, originConfirmation) }
             if (probeGen != gen) return@launch
             when (probeResult) {
                 is ServerProbeResult.Failure -> {
@@ -472,10 +476,19 @@ fun UpdateServerAddressDialog(
             }
             is ServerAddressResult.Valid -> {
                 val addr = parsed.address
-                if (addr.isCleartext && confirmedOrigin != addr.cleartextOriginKey) {
-                    pendingCleartext = addr
+                if (addr.isCleartext) {
+                    val hostKind = CleartextPolicy.classifyHost(addr.host)
+                    val policy = CleartextPolicy.evaluate(addr)
+                    if (policy == CleartextHostPolicy.FORBIDDEN) {
+                        errorMessage = CleartextPolicy.forbiddenMessage(hostKind)
+                    } else if (confirmedOrigin != addr.cleartextOriginKey) {
+                        pendingCleartext = addr
+                        pendingCleartextPolicy = policy
+                    } else {
+                        runProbeAndVerify(addr, confirmedOrigin)
+                    }
                 } else {
-                    runProbeAndVerify(addr, if (addr.isCleartext) confirmedOrigin else null)
+                    runProbeAndVerify(addr, null)
                 }
             }
         }
@@ -553,18 +566,29 @@ fun UpdateServerAddressDialog(
 
     val cleartextAddr = pendingCleartext
     if (cleartextAddr != null) {
+        val isPublicIpDebug = pendingCleartextPolicy == CleartextHostPolicy.REQUIRE_PUBLIC_IP_DEBUG_CONFIRMATION
         AlertDialog(
-            onDismissRequest = { pendingCleartext = null },
-            title = { Text("确认明文 HTTP 新地址") },
+            onDismissRequest = {
+                pendingCleartext = null
+                pendingCleartextPolicy = null
+            },
+            title = { Text(if (isPublicIpDebug) "高风险：确认调试公网明文新地址" else "确认明文 HTTP 新地址") },
             text = {
                 Text(
-                    text = "新地址使用未加密的 HTTP（${cleartextAddr.cleartextOriginKey}），协议、主机或端口已变更，网络内容可能被监听。仅在受信任网络下继续。",
+                    text = if (isPublicIpDebug) {
+                        "【仅限调试过渡】新地址是公网 IP 明文 HTTP（${cleartextAddr.cleartextOriginKey}），密码与会话令牌将在公网明文传输，存在严重窃听与劫持风险。正式版已禁用此项，请尽快改用 HTTPS。"
+                    } else {
+                        "新地址使用未加密的 HTTP（${cleartextAddr.cleartextOriginKey}），协议、主机或端口已变更，网络内容可能被监听。仅在受信任局域网下继续。"
+                    },
                     fontSize = 13.sp,
                 )
             },
             dismissButton = {
                 TextButton(
-                    onClick = { pendingCleartext = null },
+                    onClick = {
+                        pendingCleartext = null
+                        pendingCleartextPolicy = null
+                    },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text("取消")
@@ -576,11 +600,12 @@ fun UpdateServerAddressDialog(
                         val origin = cleartextAddr.cleartextOriginKey
                         confirmedOrigin = origin
                         pendingCleartext = null
+                        pendingCleartextPolicy = null
                         runProbeAndVerify(cleartextAddr, origin)
                     },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text("了解风险，继续核验")
+                    Text(if (isPublicIpDebug) "已知晓公网明文风险，继续调试" else "了解风险，继续核验")
                 }
             },
         )

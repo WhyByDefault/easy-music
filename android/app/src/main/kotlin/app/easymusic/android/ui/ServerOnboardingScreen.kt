@@ -43,6 +43,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.easymusic.android.security.CleartextHostPolicy
 import app.easymusic.android.server.DetectedServer
 import app.easymusic.android.server.ServerAddress
 import app.easymusic.android.server.ServerAddressResult
@@ -216,7 +217,7 @@ fun ServerOnboardingScreen(
         val generation = probeGeneration + 1L
         probeGeneration = generation
         scope.launch {
-            val result = withContext(Dispatchers.IO) { prober.probe(address) }
+            val result = withContext(Dispatchers.IO) { prober.probe(address, confirmedCleartextOrigin) }
             if (probeGeneration == generation) {
                 val nextState = state.onProbeResult(result)
                 state = nextState
@@ -458,6 +459,7 @@ fun ServerOnboardingScreen(
     if (pendingCleartext != null) {
         CleartextConfirmationDialog(
             originKey = pendingCleartext.cleartextOriginKey,
+            policy = state.pendingCleartextPolicy ?: CleartextHostPolicy.REQUIRE_LOCAL_CONFIRMATION,
             onDismiss = { state = state.dismissCleartextConfirmation() },
             onConfirm = {
                 val decision = state.confirmCleartextAndSubmit()
@@ -473,17 +475,25 @@ fun ServerOnboardingScreen(
 @Composable
 internal fun CleartextConfirmationDialog(
     originKey: String?,
+    policy: CleartextHostPolicy = CleartextHostPolicy.REQUIRE_LOCAL_CONFIRMATION,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    val isPublicIpDebug = policy == CleartextHostPolicy.REQUIRE_PUBLIC_IP_DEBUG_CONFIRMATION
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("确认明文 HTTP 连接") },
+        title = { Text(if (isPublicIpDebug) "高风险：确认调试公网明文 HTTP" else "确认明文 HTTP 连接") },
         text = {
             Text(
-                text = "当前地址使用未加密的 HTTP（${originKey.orEmpty()}），" +
-                    "网络传输内容可能被监听。推荐改用 HTTPS；若确认仅在受信任网络使用，可继续检测。" +
-                    "修改协议、主机或端口后将重新确认。",
+                text = if (isPublicIpDebug) {
+                    "【仅限调试过渡】当前地址是公网 IP 明文 HTTP（${originKey.orEmpty()}），" +
+                        "账号密码、会话令牌与请求内容将在公网明文传输，存在严重窃听与中间人劫持风险。" +
+                        "正式版已彻底禁止此项，请尽快改用 HTTPS。仅在确认仅用于受控调试时继续；修改协议、主机或端口后将重新确认。"
+                } else {
+                    "当前地址使用未加密的 HTTP（${originKey.orEmpty()}），" +
+                        "网络传输内容可能被监听。推荐改用 HTTPS；若确认仅在受信任局域网使用（且不经不可信网络或公网 VPN 路由），可继续检测。" +
+                        "修改协议、主机或端口后将重新确认。"
+                },
                 fontSize = 13.sp,
             )
         },
@@ -500,7 +510,7 @@ internal fun CleartextConfirmationDialog(
                 onClick = onConfirm,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("了解风险，继续检测")
+                Text(if (isPublicIpDebug) "已知晓公网明文风险，继续调试" else "了解风险，继续检测")
             }
         },
     )

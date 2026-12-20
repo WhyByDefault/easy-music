@@ -4,7 +4,12 @@ import FavoritePage
 import PlaylistDetail
 import PlaylistPage
 import PlaylistUpdate
+import app.easymusic.android.security.CleartextBlockedException
+import app.easymusic.android.security.CleartextHostEvaluator
+import app.easymusic.android.security.HttpConnectionFactory
+import app.easymusic.android.security.SanitizedLogger
 import app.easymusic.android.security.SimpleJson
+import app.easymusic.android.security.VariantCleartextPolicy
 import app.easymusic.android.session.ApiCallResult
 import app.easymusic.android.session.ApiError
 import app.easymusic.android.session.SavedServerProfile
@@ -16,11 +21,15 @@ import readPlaylistPage
 import readProblem
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
-import java.net.URL
+import java.net.InetAddress
 import java.net.URLEncoder
 
 /** 个人资产使用当前活跃账号的受保护请求和正式契约。 */
-class PersonalLibrary(private val coordinator: SessionCoordinator) {
+class PersonalLibrary(
+    private val coordinator: SessionCoordinator,
+    private val cleartextEvaluator: CleartextHostEvaluator = VariantCleartextPolicy::evaluateHost,
+    private val hostResolver: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+) {
     fun favorites(epoch: Long, profile: SavedServerProfile, cursor: String?) =
         json<FavoritePage>(epoch, profile, "GET", "/favorites" + pageQuery(cursor), decode = ::readFavoritePage)
 
@@ -92,17 +101,18 @@ class PersonalLibrary(private val coordinator: SessionCoordinator) {
         decode: (ByteArray) -> T,
     ) = coordinator.executeProtected(epoch, profile) { token ->
         val address = profile.address
-        if (address.isCleartext && profile.cleartextConfirmedOrigin != address.cleartextOriginKey) {
-            return@executeProtected ApiCallResult.Failure(ApiError.TransportBlocked("请先确认当前地址的明文连接"))
-        }
         var connection: HttpURLConnection? = null
         try {
-            connection = (URL("${address.displayUrl}/v1/library$path").openConnection() as HttpURLConnection).apply {
-                requestMethod = method
-                instanceFollowRedirects = false
-                connectTimeout = 8_000
-                readTimeout = 15_000
-                useCaches = false
+            connection = HttpConnectionFactory.open(
+                address = address,
+                pathAndQuery = "/v1/library$path",
+                cleartextConfirmedOrigin = profile.cleartextConfirmedOrigin,
+                method = method,
+                connectTimeoutMs = 8_000,
+                readTimeoutMs = 15_000,
+                evaluator = cleartextEvaluator,
+                hostResolver = hostResolver,
+            ).apply {
                 setRequestProperty("Authorization", "Bearer $token")
                 if (method != "GET") setRequestProperty("Content-Type", mime)
                 if (body != null) {
@@ -112,7 +122,7 @@ class PersonalLibrary(private val coordinator: SessionCoordinator) {
             }
             if (body != null) connection.outputStream.use { it.write(body) }
             val status = connection.responseCode
-            val requestId = connection.getHeaderField("X-Request-Id")
+            val requestId = SanitizedLogger.sanitizeRequestIdOrNull(connection.getHeaderField("X-Request-Id"))
             if (status == expected) {
                 val bytes = if (limit == 0) byteArrayOf() else connection.inputStream.use { readBounded(it, limit) }
                 ApiCallResult.Success(decode(bytes), requestId)
@@ -122,9 +132,12 @@ class PersonalLibrary(private val coordinator: SessionCoordinator) {
                 }.getOrNull()?.takeIf { it.status == status }
                 val code = problem?.code ?: "asset_request_failed"
                 val detail = "个人资产操作未完成（$status）"
-                ApiCallResult.Failure(if (status == 401) ApiError.Unauthorized(code, detail, requestId)
-                    else ApiError.HttpFailure(status, code, detail, requestId))
+                val safeProblemReqId = SanitizedLogger.sanitizeRequestIdOrNull(problem?.requestId) ?: requestId
+                ApiCallResult.Failure(if (status == 401) ApiError.Unauthorized(code, detail, safeProblemReqId)
+                    else ApiError.HttpFailure(status, code, detail, safeProblemReqId))
             }
+        } catch (blocked: CleartextBlockedException) {
+            ApiCallResult.Failure(ApiError.TransportBlocked(blocked.detail))
         } catch (_: Exception) {
             ApiCallResult.Failure(ApiError.Unreachable("暂时无法读取个人资产，请重试"))
         } finally {

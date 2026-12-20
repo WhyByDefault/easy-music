@@ -94,7 +94,7 @@ fun main(args: Array<String>) {
     try {
         // 1. 探测并登录双真实后台（A 开启转码、B 关闭转码）
         val addrA = (ServerAddress.parse(urlA) as ServerAddressResult.Valid).address
-        val probeA = prober.probe(addrA)
+        val probeA = prober.probe(addrA, addrA.cleartextOriginKey)
         check(probeA is ServerProbeResult.Compatible && probeA.server.transcode) {
             "后台 A 应兼容且开启转码: $probeA"
         }
@@ -109,7 +109,7 @@ fun main(args: Array<String>) {
         val profA = snapA.activeServer!!
 
         val addrB = (ServerAddress.parse(urlB) as ServerAddressResult.Valid).address
-        val probeB = prober.probe(addrB)
+        val probeB = prober.probe(addrB, addrB.cleartextOriginKey)
         check(probeB is ServerProbeResult.Compatible && !probeB.server.transcode) {
             "后台 B 应兼容且关闭转码: $probeB"
         }

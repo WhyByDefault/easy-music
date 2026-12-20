@@ -120,6 +120,10 @@ fun main() {
     state = state.onProbeResult(ServerProbeResult.Compatible(detected))
     check(!state.isProbing && state.error == null && state.detectedServer == detected)
 
+    // 修改后台地址输入时必须清除旧 detectedServer，避免复用已探测的旧后台地址
+    val changedAfterDetect = state.onInputChange("http://192.168.1.20:8080")
+    check(changedAfterDetect.detectedServer == null) { "修改后台地址后必须清除旧 detectedServer" }
+
     state = state.editServer()
     check(state.detectedServer == null && state.input == "https://music.example:8443/proxy")
 

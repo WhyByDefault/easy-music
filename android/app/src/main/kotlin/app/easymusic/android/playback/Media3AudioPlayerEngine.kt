@@ -204,7 +204,7 @@ class Media3AudioPlayerEngine(
         override fun onPlayerError(error: PlaybackException) {
             if (!isCurrentItem()) return
             handler.removeCallbacks(pollProgress)
-            logger.warn(event = "audio.media3.error", errorCode = error.errorCodeName)
+            logger.warn(event = "audio.media3.error", errorCode = mapMedia3ErrorCode(error.errorCode))
             val failure = input.failure ?: PlaybackFailure("音频解码或播放中断，请重试")
             input.close()
             onError(failure)
@@ -221,6 +221,15 @@ class Media3AudioPlayerEngine(
     private companion object {
         val PLAYBACK_URI: Uri = Uri.parse("easymusic://playback/audio")
         const val PROGRESS_INTERVAL_MS = 250L
+
+        fun mapMedia3ErrorCode(errorCode: Int): String = when (errorCode) {
+            PlaybackException.ERROR_CODE_REMOTE_ERROR -> "media3_remote_error"
+            in 2000..2999 -> "media3_io_error"
+            in 3000..3999 -> "media3_parsing_error"
+            in 4000..4999 -> "media3_decoding_error"
+            in 5000..5999 -> "media3_audio_track_error"
+            else -> "media3_playback_error"
+        }
     }
 }
 

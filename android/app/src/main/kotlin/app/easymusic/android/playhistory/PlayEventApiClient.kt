@@ -4,7 +4,11 @@ import PlayEventBatchResult
 import PlayEventInput
 import PlayEventPage
 import PlayEventRecord
+import app.easymusic.android.security.CleartextBlockedException
+import app.easymusic.android.security.CleartextHostEvaluator
+import app.easymusic.android.security.HttpConnectionFactory
 import app.easymusic.android.security.SimpleJson
+import app.easymusic.android.security.VariantCleartextPolicy
 import app.easymusic.android.server.ServerAddress
 import app.easymusic.android.server.ServerProbeError
 import app.easymusic.android.server.classifyProbeException
@@ -13,7 +17,7 @@ import app.easymusic.android.session.ApiError
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.URL
+import java.net.InetAddress
 import java.net.URLEncoder
 import java.time.Instant
 
@@ -32,6 +36,8 @@ interface PlayEventApiClient {
 class HttpPlayEventApiClient(
     private val connectTimeoutMs: Int = 8_000,
     private val readTimeoutMs: Int = 10_000,
+    private val cleartextEvaluator: CleartextHostEvaluator = VariantCleartextPolicy::evaluateHost,
+    private val hostResolver: (String) -> Array<InetAddress> = InetAddress::getAllByName,
 ) : PlayEventApiClient {
     override fun submit(address: ServerAddress, confirmedOrigin: String?, token: String, events: List<PlayEventInput>): ApiCallResult<PlayEventSubmission> {
         if (events.size !in 1..100) return badResponse()
@@ -84,18 +90,19 @@ class HttpPlayEventApiClient(
         payload: String?,
         decode: (Int, Map<String, Any?>) -> ApiCallResult<T>,
     ): ApiCallResult<T> {
-        if (address.isCleartext && confirmedOrigin != address.cleartextOriginKey) {
-            return ApiCallResult.Failure(ApiError.TransportBlocked("明文 HTTP 连接尚未确认，已阻止播放事件请求"))
-        }
         var connection: HttpURLConnection? = null
         return try {
             val bytes = payload?.toByteArray(Charsets.UTF_8)
-            connection = (URL("${address.displayUrl}$path").openConnection() as HttpURLConnection).apply {
-                requestMethod = if (bytes == null) "GET" else "POST"
-                connectTimeout = connectTimeoutMs
-                readTimeout = readTimeoutMs
-                instanceFollowRedirects = false
-                useCaches = false
+            connection = HttpConnectionFactory.open(
+                address = address,
+                pathAndQuery = path,
+                cleartextConfirmedOrigin = confirmedOrigin,
+                method = if (bytes == null) "GET" else "POST",
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs,
+                evaluator = cleartextEvaluator,
+                hostResolver = hostResolver,
+            ).apply {
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("Authorization", "Bearer $token")
                 if (bytes != null) {
@@ -111,6 +118,8 @@ class HttpPlayEventApiClient(
             if (status == 200 && value == null) return badResponse()
             if (status != 200 && value == null) return httpError(status, emptyMap())
             decode(status, checkNotNull(value))
+        } catch (blocked: CleartextBlockedException) {
+            ApiCallResult.Failure(ApiError.TransportBlocked(blocked.detail))
         } catch (error: Exception) {
             if (error is IllegalArgumentException || error is IllegalStateException || error is ClassCastException) return badResponse()
             val result = classifyProbeException(error)

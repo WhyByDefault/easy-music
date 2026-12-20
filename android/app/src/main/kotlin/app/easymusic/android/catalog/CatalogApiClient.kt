@@ -5,7 +5,11 @@ import MemberSearchPage
 import MemberTrack
 import MemberTrackPage
 import Problem
+import app.easymusic.android.security.CleartextBlockedException
+import app.easymusic.android.security.CleartextHostEvaluator
+import app.easymusic.android.security.HttpConnectionFactory
 import app.easymusic.android.security.SanitizedLogger
+import app.easymusic.android.security.VariantCleartextPolicy
 import app.easymusic.android.server.ServerAddress
 import app.easymusic.android.server.ServerProbeError
 import app.easymusic.android.server.classifyProbeException
@@ -21,7 +25,7 @@ import readProblem
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.net.URL
+import java.net.InetAddress
 import java.net.URLEncoder
 
 interface CatalogApiClient {
@@ -72,6 +76,8 @@ class HttpCatalogApiClient(
     private val logger: SanitizedLogger = SanitizedLogger(),
     private val connectTimeoutMs: Int = 8_000,
     private val readTimeoutMs: Int = 10_000,
+    private val cleartextEvaluator: CleartextHostEvaluator = VariantCleartextPolicy::evaluateHost,
+    private val hostResolver: (String) -> Array<InetAddress> = InetAddress::getAllByName,
 ) : CatalogApiClient {
 
     override fun listTracks(
@@ -201,28 +207,25 @@ class HttpCatalogApiClient(
         actionName: String,
         parser: (JSONObject) -> T,
     ): ApiCallResult<T> {
-        if (address.isCleartext && cleartextConfirmedOrigin != address.cleartextOriginKey) {
-            logger.warn(event = "$actionName.cleartext_blocked", errorCode = "cleartext_unconfirmed")
-            return ApiCallResult.Failure(
-                ApiError.TransportBlocked("明文 HTTP 连接尚未针对当前协议、主机与端口确认，已阻止发送请求")
-            )
-        }
-
         var connection: HttpURLConnection? = null
         return try {
-            val url = URL("${address.displayUrl}$pathAndQuery")
-            connection = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = connectTimeoutMs
-                readTimeout = readTimeoutMs
-                instanceFollowRedirects = false
-                useCaches = false
+            connection = HttpConnectionFactory.open(
+                address = address,
+                pathAndQuery = pathAndQuery,
+                cleartextConfirmedOrigin = cleartextConfirmedOrigin,
+                method = "GET",
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs,
+                evaluator = cleartextEvaluator,
+                hostResolver = hostResolver,
+            ).apply {
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("Authorization", "Bearer $accessToken")
             }
 
             val status = connection.responseCode
-            val requestId = connection.getHeaderField("X-Request-Id")
+            val rawHeaderRequestId = connection.getHeaderField("X-Request-Id")
+            val safeHeaderRequestId = SanitizedLogger.sanitizeRequestIdOrNull(rawHeaderRequestId)
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val body = if (stream != null) readBoundedUtf8(stream) else ""
 
@@ -230,30 +233,34 @@ class HttpCatalogApiClient(
                 val parsed = try {
                     parser(JSONObject(body))
                 } catch (_: JSONException) {
-                    logger.warn(event = "$actionName.invalid_json", httpStatus = status, errorCode = "invalid_response_schema", requestId = requestId)
+                    logger.warn(event = "$actionName.invalid_json", httpStatus = status, errorCode = "invalid_response_schema", requestId = rawHeaderRequestId)
                     return ApiCallResult.Failure(
-                        ApiError.HttpFailure(status, "invalid_response_schema", "后台返回内容不是有效的 EasyMusic JSON 数据", requestId)
+                        ApiError.HttpFailure(status, "invalid_response_schema", "后台返回内容不是有效的 EasyMusic JSON 数据", safeHeaderRequestId)
                     )
                 } catch (_: ClassCastException) {
-                    logger.warn(event = "$actionName.schema_mismatch", httpStatus = status, errorCode = "invalid_response_schema", requestId = requestId)
+                    logger.warn(event = "$actionName.schema_mismatch", httpStatus = status, errorCode = "invalid_response_schema", requestId = rawHeaderRequestId)
                     return ApiCallResult.Failure(
-                        ApiError.HttpFailure(status, "invalid_response_schema", "后台返回字段类型不符合 EasyMusic v1 契约", requestId)
+                        ApiError.HttpFailure(status, "invalid_response_schema", "后台返回字段类型不符合 EasyMusic v1 契约", safeHeaderRequestId)
                     )
                 } catch (_: IllegalArgumentException) {
-                    logger.warn(event = "$actionName.schema_mismatch", httpStatus = status, errorCode = "invalid_response_schema", requestId = requestId)
+                    logger.warn(event = "$actionName.schema_mismatch", httpStatus = status, errorCode = "invalid_response_schema", requestId = rawHeaderRequestId)
                     return ApiCallResult.Failure(
-                        ApiError.HttpFailure(status, "invalid_response_schema", "后台返回字段内容不符合 EasyMusic v1 契约", requestId)
+                        ApiError.HttpFailure(status, "invalid_response_schema", "后台返回字段内容不符合 EasyMusic v1 契约", safeHeaderRequestId)
                     )
                 }
-                logger.info(event = "$actionName.ok", httpStatus = status, requestId = requestId)
-                return ApiCallResult.Success(parsed, requestId)
+                logger.info(event = "$actionName.ok", httpStatus = status, requestId = rawHeaderRequestId)
+                return ApiCallResult.Success(parsed, safeHeaderRequestId)
             }
 
             val problem = tryParseProblem(body)
-            val effectiveRequestId = problem?.requestId?.takeIf { it.isNotBlank() } ?: requestId
-            val err = mapHttpError(status, problem, effectiveRequestId)
-            logger.warn(event = "$actionName.http_error", httpStatus = status, errorCode = err.code, requestId = effectiveRequestId)
+            val rawEffectiveRequestId = problem?.requestId?.takeIf { it.isNotBlank() } ?: rawHeaderRequestId
+            val safeEffectiveRequestId = SanitizedLogger.sanitizeRequestIdOrNull(problem?.requestId) ?: safeHeaderRequestId
+            val err = mapHttpError(status, problem, safeEffectiveRequestId)
+            logger.warn(event = "$actionName.http_error", httpStatus = status, errorCode = err.code, requestId = rawEffectiveRequestId)
             ApiCallResult.Failure(err)
+        } catch (blocked: CleartextBlockedException) {
+            logger.warn(event = "$actionName.cleartext_blocked", errorCode = blocked.errorCode)
+            ApiCallResult.Failure(ApiError.TransportBlocked(blocked.detail))
         } catch (error: Exception) {
             val classified = classifyProbeException(error)
             val (apiErr, errCode) = when (classified) {

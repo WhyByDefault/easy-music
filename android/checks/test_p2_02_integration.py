@@ -94,6 +94,10 @@ def build_dex(tmp_dir: str) -> str:
         os.path.join(ROOT, "android/app/src/main/kotlin/app/easymusic/android/server/ServerAddress.kt"),
         os.path.join(ROOT, "android/app/src/main/kotlin/app/easymusic/android/server/ServerCompatibility.kt"),
         os.path.join(ROOT, "android/app/src/main/kotlin/app/easymusic/android/server/ServerProber.kt"),
+        os.path.join(ROOT, "android/app/src/main/kotlin/app/easymusic/android/security/CleartextPolicy.kt"),
+        os.path.join(ROOT, "android/app/src/main/kotlin/app/easymusic/android/security/HttpConnectionFactory.kt"),
+        os.path.join(ROOT, "android/app/src/main/kotlin/app/easymusic/android/security/SanitizedLogger.kt"),
+        os.path.join(ROOT, "android/app/src/release/kotlin/app/easymusic/android/security/VariantCleartextPolicy.kt"),
         os.path.join(ROOT, "android/checks/ServerProbeCheck.kt"),
     ]
     subprocess.run(

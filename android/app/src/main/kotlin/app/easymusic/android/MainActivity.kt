@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
                     val current = snapshot
                     val profile = current.activeServer ?: return@LaunchedEffect
                     val updated = withContext(Dispatchers.IO) {
-                        val info = (serverProber.probe(profile.address) as? ServerProbeResult.Compatible)?.server
+                        val info = (serverProber.probe(profile.address, profile.cleartextConfirmedOrigin) as? ServerProbeResult.Compatible)?.server
                         info != null && sessionCoordinator.refreshAssetCapabilities(current.epoch, profile, info)
                     }
                     if (updated) publishSnapshot()

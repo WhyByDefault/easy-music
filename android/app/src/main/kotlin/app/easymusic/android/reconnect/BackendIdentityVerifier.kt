@@ -15,7 +15,7 @@ class BackendIdentityVerifier(
         val generation = sessionCoordinator.currentNetworkGeneration()
         if (!isCurrentOnline(epoch, profile)) return false
         // 先匿名确认实例，地址被复用时绝不向另一后台发出旧账号凭据。
-        val info = (serverProber.probe(profile.address) as? ServerProbeResult.Compatible)?.server
+        val info = (serverProber.probe(profile.address, profile.cleartextConfirmedOrigin) as? ServerProbeResult.Compatible)?.server
             ?: return false
         if (info.instanceId != profile.instanceId || info.address != profile.address ||
             generation != sessionCoordinator.currentNetworkGeneration() || !isCurrentOnline(epoch, profile)) return false
