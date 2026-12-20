@@ -1,0 +1,58 @@
+package app.easymusic.android
+
+import android.app.Application
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import app.easymusic.android.catalog.CatalogBrowser
+import app.easymusic.android.catalog.HttpCatalogApiClient
+import app.easymusic.android.partition.PartitionStorage
+import app.easymusic.android.playback.AndroidNetworkRouteMonitor
+import app.easymusic.android.playback.HttpAudioStreamApiClient
+import app.easymusic.android.playback.Media3AudioPlayerEngine
+import app.easymusic.android.playback.PlaybackController
+import app.easymusic.android.playback.QualityPreferenceStore
+import app.easymusic.android.security.AndroidKeyStoreCipher
+import app.easymusic.android.security.CredentialStore
+import app.easymusic.android.security.SanitizedLogger
+import app.easymusic.android.session.HttpSessionApiClient
+import app.easymusic.android.session.SessionCoordinator
+import java.io.File
+
+/** 播放与会话共享进程生命周期，Activity 重建或熄屏不会重建引擎。 */
+@OptIn(UnstableApi::class)
+class EasyMusicApplication : Application() {
+    private val logger = SanitizedLogger()
+    private val storageRoot by lazy { File(filesDir, "easymusic_v1") }
+
+    val sessionCoordinator by lazy {
+        SessionCoordinator(
+            rootDir = storageRoot,
+            apiClient = HttpSessionApiClient(logger = logger),
+            credentialStore = CredentialStore(storageRoot, AndroidKeyStoreCipher(), logger),
+            partitionStorage = PartitionStorage(storageRoot),
+            logger = logger,
+        )
+    }
+    val catalogBrowser by lazy {
+        CatalogBrowser(sessionCoordinator, HttpCatalogApiClient(logger = logger), logger)
+    }
+    private val streamClient = HttpAudioStreamApiClient(logger = logger)
+    val playbackEngine by lazy { Media3AudioPlayerEngine(this, sessionCoordinator, streamClient, logger) }
+    val playbackController by lazy {
+        PlaybackController(
+            coordinator = sessionCoordinator,
+            streamApiClient = streamClient,
+            preferenceStore = QualityPreferenceStore(rootDir = storageRoot, logger = logger),
+            engine = playbackEngine,
+            logger = logger,
+        ).also { controller ->
+            playbackEngine.onExternalPause = {
+                playbackEngine.player.currentMediaItem?.mediaId?.toLongOrNull()?.let { sequence ->
+                    controller.pause(expectedSeq = sequence)
+                }
+            }
+            controller.restoreQueue(sessionCoordinator.currentSnapshot())
+            AndroidNetworkRouteMonitor(this, controller::setNetworkRoute).start()
+        }
+    }
+}

@@ -40,10 +40,10 @@
 | P2-01 界面 | activity-compose 1.9.3，Compose BOM 2024.12.01 统一管理 runtime、ui、foundation 1.7.6 和 Material 3 1.3.1 | 按[设计方向](../../android/DESIGN.md)实现原生界面。BOM 减少逐件对齐成本。首次连接单页用本地状态，不引入导航、依赖注入或图片库 |
 | P2-02 网络与存储 | 先用平台 HttpURLConnection、org.json、SQLiteOpenHelper 和应用私有目录 | 沿用现有解析器，无额外运行库。需自行验证取消、超时、事务与恢复。若复杂度增加再比较 OkHttp、Room。凭据保护和网络策略按 P2-02 单独深审 |
 | 首个领域测试 | 候选 JUnit 4.13.2，EPL-1.0，仅用于本地测试 | 复用已缓存测试框架，避免手写测试运行器。设备测试框架按首个自动化设备用例另评估 |
-| P2-04 播放 | Media3 exoplayer 与 session 同用 1.5.1 | 现有缓存中的两个 AAR 均要求 compileSdk 至少 35。沿用平台会话和播放引擎，避免自建控制协议。接入时复核版本和真机行为，暂缓下载扩展与界面组件 |
+| P2-06 播放 | AndroidX Media3 ExoPlayer 与 Session 同用 1.5.1 | 使用项目的 compileSdk 35 构建。ExoPlayer 负责播放与音频焦点，MediaSessionService 将系统媒体操作交给应用队列。下载扩展与界面组件未列入本次依赖批准 |
 
 ## 维护者取舍与样板验收
 
-维护者已确认使用不含个人信息的应用 ID、最低 API 26，并批准表中样板构建插件与 Compose 依赖。后续测试和播放依赖另行评估。
+维护者已确认使用不含个人信息的应用 ID、最低 API 26，并批准表中样板构建插件与 Compose 依赖。P2-06 实施时另行批准表中两项 Media3 依赖。
 
 获准并建立工程后，在 android 目录运行 `./gradlew --offline :app:assembleDebug :app:lintDebug`。先检查合并清单与成品包身份，再按设备表操作。首次连接页允许填写后台地址并匿名检测。已有个人账号登录随会话切片验收。保留构建版本、设备条件与脱敏截图。A13 此时仅记录样板覆盖项，完整视觉与交互由 P2-10 补齐。
