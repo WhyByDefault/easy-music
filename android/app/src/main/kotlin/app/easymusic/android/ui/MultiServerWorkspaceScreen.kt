@@ -674,6 +674,8 @@ fun MultiServerWorkspaceScreen(
             epoch = snapshot.epoch,
             profile = active,
             catalogBrowser = catalogBrowser,
+            useSavedLyrics = currentPlayback.isLocal || !canDownload,
+            savedLyrics = observedDownloads.firstOrNull { it.track.trackId == trackId && it.status == DownloadStatus.COMPLETED }?.lyrics,
             offsetMs = lyricOffsets[trackId] ?: 0L,
             isCurrent = {
                 val latest = playbackController.currentState()

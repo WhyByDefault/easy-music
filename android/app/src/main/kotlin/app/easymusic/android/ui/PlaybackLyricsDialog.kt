@@ -1,5 +1,6 @@
 package app.easymusic.android.ui
 
+import CatalogLyrics
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -73,6 +74,8 @@ internal fun PlaybackLyricsDialog(
     epoch: Long,
     profile: SavedServerProfile,
     catalogBrowser: CatalogBrowser,
+    useSavedLyrics: Boolean = false,
+    savedLyrics: CatalogLyrics? = null,
     offsetMs: Long,
     isCurrent: () -> Boolean,
     onSessionChanged: () -> Unit,
@@ -92,8 +95,10 @@ internal fun PlaybackLyricsDialog(
     var showWordTiming by remember { mutableStateOf(true) }
     var following by remember(epoch, track.trackId) { mutableStateOf(true) }
 
-    LaunchedEffect(epoch, profile.partitionKey, track.trackId, playback.playbackSeq, attempt) {
-        val result = withContext(Dispatchers.IO) {
+    LaunchedEffect(epoch, profile.partitionKey, track.trackId, playback.playbackSeq, attempt, useSavedLyrics, savedLyrics) {
+        val result = if (useSavedLyrics) {
+            LyricsPanelState.Loaded(savedLyrics.playbackLyrics())
+        } else withContext(Dispatchers.IO) {
             when (val detail = catalogBrowser.loadTrackDetail(epoch, profile, track.trackId)) {
                 is ScopedCallResult.Success -> if (detail.value.id == track.trackId) {
                     LyricsPanelState.Loaded(detail.value.metadata.lyrics.playbackLyrics())

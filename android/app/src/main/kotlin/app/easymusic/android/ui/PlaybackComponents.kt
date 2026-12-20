@@ -374,40 +374,42 @@ fun NowPlayingDialog(
 
                 Spacer(Modifier.height(14.dp))
 
-                // 本次播放切换音质
-                Text(
-                    text = if (serverSupportsTranscode) {
-                        "切换本次播放音质"
-                    } else {
-                        "切换本次播放音质（该后台未开启在线转码，低码率将提示确认回退）"
-                    },
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    for (quality in AudioQuality.DISPLAY_ORDER) {
-                        val selected = state.selectedQuality == quality
-                        if (selected) {
-                            Button(
-                                onClick = { onSelectQuality(quality) },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                                shape = RoundedCornerShape(10.dp),
-                            ) {
-                                Text(quality.shortLabel, fontSize = 12.sp)
-                            }
+                if (!state.isLocal) {
+                    // 本次播放切换音质
+                    Text(
+                        text = if (serverSupportsTranscode) {
+                            "切换本次播放音质"
                         } else {
-                            OutlinedButton(
-                                onClick = { onSelectQuality(quality) },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                                shape = RoundedCornerShape(10.dp),
-                            ) {
-                                Text(quality.shortLabel, fontSize = 12.sp)
+                            "切换本次播放音质（该后台未开启在线转码，低码率将提示确认回退）"
+                        },
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (quality in AudioQuality.DISPLAY_ORDER) {
+                            val selected = state.selectedQuality == quality
+                            if (selected) {
+                                Button(
+                                    onClick = { onSelectQuality(quality) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text(quality.shortLabel, fontSize = 12.sp)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onSelectQuality(quality) },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text(quality.shortLabel, fontSize = 12.sp)
+                                }
                             }
                         }
                     }
