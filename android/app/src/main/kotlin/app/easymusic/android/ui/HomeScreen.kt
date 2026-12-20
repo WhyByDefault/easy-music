@@ -161,7 +161,7 @@ internal fun HomeScreen(
     onSearchClick: () -> Unit,
     onResume: () -> Unit,
     onPlayTrack: (tracks: List<PlaybackTrack>, index: Int) -> Unit,
-    onToggleFavorite: (String) -> Unit,
+    onToggleFavorite: (String, String) -> Unit,
     onAddToPlaylist: (PlaybackTrack) -> Unit,
     onOpenPlaylists: () -> Unit,
     onOpenFeed: () -> Unit,
@@ -410,7 +410,7 @@ internal fun HomeScreen(
                     val heroLabels = listOf(
                         listOf("为你推荐", "每日精选", "随心听"),
                         listOf("新鲜上架", "曲库新声", "近期入库"),
-                        listOf("我的歌单", "收藏灵感", "公开订阅"),
+                        listOf("我的歌单", stringResource(R.string.a11y_home_favorite_ideas), "公开订阅"),
                         listOf("随心漫游", "最近常听", "曲库电台"),
                     )[section]
                     val heroGradients = listOf(
@@ -524,7 +524,7 @@ internal fun HomeScreen(
                     // 2. 「今天听点不一样的」+ 换一组 + 最多 3 首歌曲行
                     if (sectionTracks.isNotEmpty()) {
                         Spacer(Modifier.height(16.dp))
-                        val listHeadings = listOf("今天听点不一样的", "新歌速听", "歌单里的曲目", "随心遇见")
+                        val listHeadings = listOf(stringResource(R.string.a11y_home_recommendations), stringResource(R.string.a11y_home_new_tracks), stringResource(R.string.a11y_home_playlist_tracks), stringResource(R.string.a11y_home_discover))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -544,7 +544,7 @@ internal fun HomeScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Refresh,
-                                    contentDescription = "换一组",
+                                    contentDescription = stringResource(R.string.a11y_refresh),
                                     tint = colors.onBackground,
                                 )
                             }
@@ -573,9 +573,10 @@ internal fun HomeScreen(
                                 ) {
                                     if (canFavorite) {
                                         FavoriteHeartButton(
+                                            trackTitle = track.title,
                                             isFavorite = track.trackId in favoriteTrackIds,
                                             enabled = track.trackId !in favoriteBusyIds,
-                                            onClick = { onToggleFavorite(track.trackId) },
+                                            onClick = { onToggleFavorite(track.trackId, track.title) },
                                             reduceMotion = reduceMotion,
                                             inactiveTint = muted,
                                             iconSizeDp = 22,
@@ -588,7 +589,7 @@ internal fun HomeScreen(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Add,
-                                                contentDescription = "添加到歌单",
+                                                contentDescription = stringResource(R.string.a11y_add_playlist, track.title),
                                                 tint = muted,
                                             )
                                         }
@@ -599,7 +600,7 @@ internal fun HomeScreen(
 
                         // 3. 「换个地方听音乐」横向 122dp 方形卡
                         Spacer(Modifier.height(16.dp))
-                        val shelfHeadings = listOf("换个地方听音乐", "更多新曲", "收藏灵感", "电台精选")
+                        val shelfHeadings = listOf(stringResource(R.string.a11y_home_more), stringResource(R.string.a11y_home_more_new), stringResource(R.string.a11y_home_favorite_ideas), stringResource(R.string.a11y_home_radio))
                         Text(
                             text = shelfHeadings[section],
                             modifier = Modifier

@@ -1,5 +1,9 @@
 package app.easymusic.android.ui
 
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import android.provider.Settings
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
@@ -106,7 +110,7 @@ fun MiniPlayerBar(
             .background(colors.onSurface.copy(alpha = 0.035f), barShape)
             .then(expandModifier)
             .then(horizontalSwipeModifier)
-            .clickable(onClickLabel = "展开播放器", onClick = onExpand)
+            .clickable(onClickLabel = stringResource(R.string.a11y_expand), onClick = onExpand)
             .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -215,6 +219,9 @@ fun MiniPlayerBar(
                     if (!statusNote.isNullOrBlank()) {
                         Text(
                             text = statusNote,
+                            modifier = if (state.status == PlaybackStatus.PLAYING || state.status == PlaybackStatus.PAUSED) {
+                                Modifier.clearAndSetSemantics {}
+                            } else Modifier,
                             fontSize = 11.sp,
                             color = if (state.status == PlaybackStatus.ERROR) {
                                 colors.error
@@ -231,6 +238,7 @@ fun MiniPlayerBar(
 
         if (showFavorite) {
             FavoriteHeartButton(
+                trackTitle = track.title,
                 isFavorite = isFavorite,
                 enabled = !favoriteBusy,
                 onClick = onToggleFavorite,
@@ -267,10 +275,10 @@ fun MiniPlayerBar(
                     else -> false
                 }
                 val iconRes = if (willPlay) R.drawable.pause_round else R.drawable.play_arrow_round
-                val label = if (willPlay) "暂停" else "播放"
+                val label = stringResource(if (willPlay) R.string.a11y_pause else R.string.a11y_play)
                 IconButton(
                     onClick = onTogglePlayPause,
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.size(48.dp).semantics { contentDescription = label },
                 ) {
                     Crossfade(
                         targetState = iconRes,
@@ -279,7 +287,7 @@ fun MiniPlayerBar(
                     ) { resId ->
                         Icon(
                             painter = painterResource(resId),
-                            contentDescription = label,
+                            contentDescription = null,
                             modifier = Modifier.size(30.dp),
                             tint = colors.onSurface,
                         )
@@ -294,7 +302,7 @@ fun MiniPlayerBar(
         ) {
             Icon(
                 painter = painterResource(R.drawable.thin_queue),
-                contentDescription = "播放队列",
+                contentDescription = stringResource(R.string.a11y_queue),
                 modifier = Modifier.size(24.dp),
                 tint = colors.onSurface,
             )

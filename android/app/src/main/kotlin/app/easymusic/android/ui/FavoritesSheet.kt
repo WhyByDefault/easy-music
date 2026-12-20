@@ -33,6 +33,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
+import app.easymusic.android.R
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -54,6 +60,8 @@ internal fun FavoritesSheet(
     onGoToLibrary: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var resultNotice by remember { mutableStateOf<String?>(null) }
     var tracks by remember { mutableStateOf(emptyList<AssetTrack>()) }
     var nextCursor by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -101,8 +109,8 @@ internal fun FavoritesSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "我的收藏",
-                        modifier = Modifier.weight(1f),
+                        text = stringResource(R.string.a11y_my_favorites),
+                        modifier = Modifier.weight(1f).semantics { heading() },
                         fontSize = 22.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onBackground,
@@ -110,10 +118,13 @@ internal fun FavoritesSheet(
                     TextButton(
                         onClick = onDismiss,
                         modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("收起") }
+                    ) { Text(stringResource(R.string.a11y_close)) }
                 }
             }
 
+            resultNotice?.let { notice ->
+                item { Text(notice, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+            }
             if (tracks.isEmpty() && nextCursor == null && !loading && !loadFailed) {
                 item {
                     Surface(
@@ -123,14 +134,14 @@ internal fun FavoritesSheet(
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                text = "还没有收藏歌曲",
+                                text = stringResource(R.string.a11y_favorites_empty),
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "可在曲库或播放器中点喜欢，将常听曲目加入收藏。",
+                                text = stringResource(R.string.a11y_favorites_empty_help),
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -142,7 +153,7 @@ internal fun FavoritesSheet(
                                         onGoToLibrary()
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text("去曲库看看") }
+                                ) { Text(stringResource(R.string.a11y_visit_library)) }
                             }
                         }
                     }
@@ -169,6 +180,7 @@ internal fun FavoritesSheet(
                     if (removeFailed == track.trackId) add("取消收藏失败，请重试")
                 }.joinToString(" · ")
 
+                val removeLabel = stringResource(R.string.a11y_remove_favorite, track.title)
                 EasyMusicTrackRow(
                     title = track.title,
                     subtitle = subtitle.ifBlank { "未知艺人" },
@@ -178,7 +190,7 @@ internal fun FavoritesSheet(
                     TextButton(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
-                            .semantics { contentDescription = "取消收藏 ${track.title}" },
+                            .semantics { contentDescription = removeLabel },
                         enabled = !loading && track.trackId !in removing,
                         onClick = {
                             removing = removing + track.trackId
@@ -186,8 +198,14 @@ internal fun FavoritesSheet(
                             scope.launch {
                                 try {
                                     when (remove(track.trackId)) {
-                                        is ScopedCallResult.Success -> tracks = tracks.filterNot { it.trackId == track.trackId }
-                                        is ScopedCallResult.Failure -> removeFailed = track.trackId
+                                        is ScopedCallResult.Success -> {
+                                            tracks = tracks.filterNot { it.trackId == track.trackId }
+                                            resultNotice = context.getString(R.string.a11y_favorite_removed, track.title)
+                                        }
+                                        is ScopedCallResult.Failure -> {
+                                            removeFailed = track.trackId
+                                            resultNotice = context.getString(R.string.a11y_remove_failed, track.title)
+                                        }
                                         ScopedCallResult.StaleDiscarded -> Unit
                                     }
                                 } finally {
@@ -195,7 +213,7 @@ internal fun FavoritesSheet(
                                 }
                             }
                         },
-                    ) { Text("取消收藏", fontSize = 13.sp) }
+                    ) { Text(removeLabel, fontSize = 13.sp) }
                 }
             }
 

@@ -1,5 +1,9 @@
 package app.easymusic.android.ui
 
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.LiveRegionMode
 import AssetTrack
 import MemberTrack
 import PlaylistSummary
@@ -267,41 +271,42 @@ fun MultiServerWorkspaceScreen(
 
     // 当前活跃账号的真实收藏集合，仅按 (epoch, partitionKey) 隔离并在切账号后自动清空。
     var favoriteTrackIds by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(emptySet<String>()) }
+    var favoritesLoaded by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(false) }
     var favoriteBusyIds by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(emptySet<String>()) }
     LaunchedEffect(snapshot.epoch, active.partitionKey, canDownload, active.favorites) {
+        favoritesLoaded = false
         if (!canDownload || !active.favorites) {
             favoriteTrackIds = emptySet()
             return@LaunchedEffect
         }
         val loaded = withContext(Dispatchers.IO) {
             val collected = LinkedHashSet<String>()
+            val seenCursors = mutableSetOf<String?>()
             var cursor: String? = null
-            var pages = 0
-            while (pages < 20) {
+            while (seenCursors.add(cursor)) {
                 when (val result = personalLibrary.favorites(snapshot.epoch, active, cursor)) {
                     is ScopedCallResult.Success -> {
                         result.value.items.forEach { collected.add(it.trackId) }
-                        val next = result.value.nextCursor?.takeIf { it != cursor }
-                        if (next == null) break
-                        cursor = next
-                        pages++
+                        cursor = result.value.nextCursor
+                        if (cursor == null) return@withContext collected
                     }
-                    else -> break
+                    else -> return@withContext null
                 }
             }
-            collected
+            null
         }
-        if (coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+        if (coordinator.isCurrent(snapshot.epoch, active.partitionKey) && loaded != null) {
             favoriteTrackIds = loaded
+            favoritesLoaded = true
         }
     }
 
-    val toggleFavoriteTrack: (String) -> Unit = { trackId ->
+    val toggleFavoriteTrack: (String, String) -> Unit = { trackId, title ->
         if (!canDownload) {
             playerToast = "请联网后管理收藏"
         } else if (!active.favorites) {
             playerToast = "当前后台未开启收藏功能"
-        } else if (trackId !in favoriteBusyIds) {
+        } else if (favoritesLoaded && trackId !in favoriteBusyIds) {
             val targetFavorite = trackId !in favoriteTrackIds
             favoriteBusyIds = favoriteBusyIds + trackId
             scope.launch {
@@ -317,7 +322,7 @@ fun MultiServerWorkspaceScreen(
                             } else {
                                 favoriteTrackIds - trackId
                             }
-                            playerToast = if (targetFavorite) "已加入收藏" else "已取消收藏"
+                            playerToast = context.getString(if (targetFavorite) R.string.a11y_favorite_added else R.string.a11y_favorite_removed, title)
                         }
                         is ScopedCallResult.Failure -> {
                             playerToast = result.error.detail
@@ -1120,7 +1125,10 @@ fun MultiServerWorkspaceScreen(
             },
     ) {
     Surface(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().then(
+            if (playerFraction > 0.5f && currentPlayback?.track != null) Modifier.clearAndSetSemantics {}
+            else Modifier
+        ),
         color = MaterialTheme.colorScheme.background,
     ) {
         Column(
@@ -1156,7 +1164,7 @@ fun MultiServerWorkspaceScreen(
                         ) {
                             Text(
                                 text = notice,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                             )
@@ -1184,7 +1192,7 @@ fun MultiServerWorkspaceScreen(
                         completeIds = completeIds,
                         isLoading = homeCatalogLoading,
                         isOffline = !canDownload,
-                        canFavorite = canDownload && active.favorites,
+                        canFavorite = canDownload && active.favorites && favoritesLoaded,
                         favoriteBusyIds = favoriteBusyIds,
                         canAddToPlaylist = canDownload && active.playlists,
                         onSearchClick = {
@@ -1282,23 +1290,10 @@ fun MultiServerWorkspaceScreen(
                             onDownloadTrack = if (canDownload) {
                                 { track -> downloadTrack = PlaybackTrack.fromMemberTrack(track) }
                             } else null,
-                            onFavoriteTrack = if (canDownload && active.favorites) {
-                                { track ->
-                                    scope.launch {
-                                        val result = withContext(Dispatchers.IO) {
-                                            personalLibrary.setFavorite(snapshot.epoch, active, track.id, true)
-                                        }
-                                        if (!coordinator.isCurrent(snapshot.epoch, active.partitionKey)) return@launch
-                                        feedbackMessage = when (result) {
-                                            is ScopedCallResult.Success -> {
-                                                favoriteTrackIds = favoriteTrackIds + track.id
-                                                "已加入收藏"
-                                            }
-                                            is ScopedCallResult.Failure -> result.error.detail
-                                            ScopedCallResult.StaleDiscarded -> null
-                                        }
-                                    }
-                                }
+                            favoriteTrackIds = favoriteTrackIds,
+                            favoriteBusyIds = favoriteBusyIds,
+                            onFavoriteTrack = if (canDownload && active.favorites && favoritesLoaded) {
+                                { track -> toggleFavoriteTrack(track.id, track.metadata.title.value) }
                             } else null,
                             onAddToPlaylist = if (canDownload && active.playlists) {
                                 { track ->
@@ -1326,7 +1321,7 @@ fun MultiServerWorkspaceScreen(
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = mineColors.onBackground,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1f).semantics { heading() },
                             )
                             if (!canDownload) {
                                 Text("离线", color = mineMuted, fontSize = 13.sp)
@@ -1875,10 +1870,10 @@ fun MultiServerWorkspaceScreen(
                             hideCover = playerFraction >= 1f,
                             expandModifier = expandDragModifier,
                             horizontalSwipeModifier = miniHorizontalSwipe,
-                            showFavorite = canDownload && active.favorites,
+                            showFavorite = canDownload && active.favorites && favoritesLoaded,
                             isFavorite = activeTrackId in favoriteTrackIds,
                             favoriteBusy = activeTrackId in favoriteBusyIds,
-                            onToggleFavorite = { toggleFavoriteTrack(activeTrackId) },
+                            onToggleFavorite = { toggleFavoriteTrack(activeTrackId, currentPlayback.track.title) },
                         )
                     } else {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -1922,23 +1917,24 @@ fun MultiServerWorkspaceScreen(
                                     .heightIn(min = 58.dp)
                                     .then(
                                         if (tab == WorkspaceTab.FEED) {
-                                            Modifier.semantics { contentDescription = feedContentDesc }
-                                        } else {
                                             Modifier
+                                                .semantics { contentDescription = feedContentDesc }
+                                                .clickable(
+                                                    interactionSource = interactionSource,
+                                                    indication = null,
+                                                    role = Role.Button,
+                                                    onClick = { openFeedMode() },
+                                                )
+                                        } else {
+                                            Modifier.selectable(
+                                                selected = selected,
+                                                interactionSource = interactionSource,
+                                                indication = null,
+                                                role = Role.Tab,
+                                                onClick = { currentTab = tab },
+                                            )
                                         },
                                     )
-                                    .selectable(
-                                        selected = selected,
-                                        interactionSource = interactionSource,
-                                        indication = null,
-                                        role = Role.Tab,
-                                    ) {
-                                        if (tab == WorkspaceTab.FEED) {
-                                            openFeedMode()
-                                        } else {
-                                            currentTab = tab
-                                        }
-                                    }
                                     .padding(vertical = 6.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center,
@@ -2016,9 +2012,9 @@ fun MultiServerWorkspaceScreen(
             showWordTiming = showWordTiming,
             showBilingual = showBilingual,
             isFavorite = activeTrackId in favoriteTrackIds,
-            canFavorite = canDownload && active.favorites,
+            canFavorite = canDownload && active.favorites && favoritesLoaded,
             favoriteBusy = activeTrackId in favoriteBusyIds,
-            onToggleFavorite = { toggleFavoriteTrack(activeTrackId) },
+            onToggleFavorite = { toggleFavoriteTrack(activeTrackId, currentPlayback.track.title) },
             isDownloaded = isCurrentDownloaded,
             onDownloadClick = {
                 when {
@@ -2075,7 +2071,7 @@ fun MultiServerWorkspaceScreen(
                     setShuffle(nextMode.shuffle, targetEpoch = snapshot.epoch)
                     setRepeatMode(nextMode.repeatMode, targetEpoch = snapshot.epoch)
                 }
-                playerToast = "播放模式：${nextMode.label}"
+                playerToast = context.getString(R.string.a11y_mode_current, context.getString(nextMode.labelRes))
             },
             reduceMotion = reduceMotion,
         )
@@ -2098,7 +2094,8 @@ fun MultiServerWorkspaceScreen(
         ) {
             Text(
                 text = toastText,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
                 fontSize = 13.sp,
             )
         }
@@ -2254,7 +2251,7 @@ fun MultiServerWorkspaceScreen(
                     setShuffle(mode.shuffle, targetEpoch = snapshot.epoch)
                     setRepeatMode(mode.repeatMode, targetEpoch = snapshot.epoch)
                 }
-                playerToast = "听歌模式：${mode.label}"
+                playerToast = context.getString(R.string.a11y_mode_current, context.getString(mode.labelRes))
             },
             onSelectSleepTimer = { minutes ->
                 submitQueueAction { setSleepTimer(minutes, targetEpoch = snapshot.epoch) }

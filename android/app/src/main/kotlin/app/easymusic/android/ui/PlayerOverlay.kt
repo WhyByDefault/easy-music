@@ -1,5 +1,8 @@
 package app.easymusic.android.ui
 
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.selectable
 import MemberTrack
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
@@ -100,6 +103,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -135,27 +140,25 @@ internal sealed interface LyricsLoadState {
 }
 
 internal enum class LyricStyleOption(
-    val label: String,
-    val cardLabel: String,
     val background: Color,
     val ink: Color,
     val accent: Color,
 ) {
-    FOLLOW_PLAYER("跟随播放器", "跟随播放器样式", PlayerSurface, Color.White, LyricAccentDark),
-    DARK_LIGHTWEIGHT("深色轻盈", "深色轻盈", Color(0xFF16191D), Color.White, LyricAccentDark),
-    LIGHT_LIGHTWEIGHT("浅色轻盈", "浅色轻盈", Color(0xFFF4F5F6), Color(0xFF202124), LyricAccentLight),
+    FOLLOW_PLAYER(PlayerSurface, Color.White, LyricAccentDark),
+    DARK_LIGHTWEIGHT(Color(0xFF16191D), Color.White, LyricAccentDark),
+    LIGHT_LIGHTWEIGHT(Color(0xFFF4F5F6), Color(0xFF202124), LyricAccentLight),
 }
 
 internal enum class ListeningModeOption(
-    val label: String,
-    val description: String,
+    val labelRes: Int,
+    val descriptionRes: Int,
     val shuffle: Boolean,
     val repeatMode: QueueRepeatMode,
 ) {
-    DEFAULT_ORDER("默认顺序", "按当前队列顺序依次播放", false, QueueRepeatMode.OFF),
-    LIST_REPEAT("列表循环", "队列播完后自动从头循环", false, QueueRepeatMode.ALL),
-    RANDOM_ROAM("随机漫游", "开启随机打乱并持续循环播放", true, QueueRepeatMode.ALL),
-    SINGLE_LOOP("单曲循环", "单曲反复循环播放", false, QueueRepeatMode.ONE);
+    DEFAULT_ORDER(R.string.a11y_mode_order, R.string.a11y_mode_order_description, false, QueueRepeatMode.OFF),
+    LIST_REPEAT(R.string.a11y_mode_repeat, R.string.a11y_mode_repeat_description, false, QueueRepeatMode.ALL),
+    RANDOM_ROAM(R.string.a11y_mode_shuffle, R.string.a11y_mode_shuffle_description, true, QueueRepeatMode.ALL),
+    SINGLE_LOOP(R.string.a11y_mode_single, R.string.a11y_mode_single_description, false, QueueRepeatMode.ONE);
 
     companion object {
         fun fromQueue(shuffle: Boolean, repeatMode: QueueRepeatMode): ListeningModeOption = when {
@@ -184,6 +187,7 @@ internal enum class PlayerBottomSheet {
  */
 @Composable
 internal fun FavoriteHeartButton(
+    trackTitle: String,
     isFavorite: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -202,8 +206,10 @@ internal fun FavoriteHeartButton(
             pulse.snapTo(1f)
         }
     }
-    IconButton(
-        onClick = onClick,
+    val favoriteLabel = stringResource(R.string.a11y_favorite_track, trackTitle)
+    IconToggleButton(
+        checked = isFavorite,
+        onCheckedChange = { onClick() },
         enabled = enabled,
         modifier = modifier
             .size(48.dp)
@@ -211,7 +217,7 @@ internal fun FavoriteHeartButton(
     ) {
         Icon(
             imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-            contentDescription = if (isFavorite) "取消收藏" else "收藏",
+            contentDescription = favoriteLabel,
             modifier = Modifier.size(iconSizeDp.dp),
             tint = when {
                 !enabled -> inactiveTint.copy(alpha = 0.38f)
@@ -389,7 +395,7 @@ internal fun FullscreenPlayerOverlay(
                 ) {
                     Icon(
                         imageVector = Icons.Default.KeyboardArrowDown,
-                        contentDescription = "收起播放器",
+                        contentDescription = stringResource(R.string.a11y_collapse),
                         modifier = Modifier.size(28.dp),
                     )
                 }
@@ -397,7 +403,11 @@ internal fun FullscreenPlayerOverlay(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val pageLabels = listOf("歌曲资料", "播放封面", "歌词页面")
+                    val pageLabels = listOf(
+                        stringResource(R.string.a11y_page_details),
+                        stringResource(R.string.a11y_page_cover),
+                        stringResource(R.string.a11y_page_lyrics),
+                    )
                     repeat(3) { index ->
                         val activePage = pagerState.currentPage == index
                         val pillWidth by animateDpAsState(
@@ -408,10 +418,12 @@ internal fun FullscreenPlayerOverlay(
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
-                                .clickable(
+                                .semantics { contentDescription = pageLabels[index] }
+                                .selectable(
+                                    selected = activePage,
+                                    role = Role.Tab,
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
-                                    onClickLabel = pageLabels[index],
                                 ) {
                                     scope.launch {
                                         if (reduceMotion) pagerState.scrollToPage(index)
@@ -438,7 +450,7 @@ internal fun FullscreenPlayerOverlay(
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.widgets_light),
-                        contentDescription = "听歌模式",
+                        contentDescription = stringResource(R.string.a11y_listening_mode),
                         modifier = Modifier.size(24.dp),
                     )
                 }
@@ -611,17 +623,17 @@ private fun PlayerDetailsPage(
             }
 
             Spacer(Modifier.height(22.dp))
-            Text("歌曲资料", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+            Text(stringResource(R.string.a11y_page_details), modifier = Modifier.semantics { heading() }, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
             Spacer(Modifier.height(10.dp))
 
-            DetailMetaRow("歌手", artists)
-            DetailMetaRow("专辑", album)
+            DetailMetaRow(stringResource(R.string.a11y_artist), artists)
+            DetailMetaRow(stringResource(R.string.a11y_album), album)
             if (genre != null) {
-                DetailMetaRow("流派", genre)
+                DetailMetaRow(stringResource(R.string.a11y_genre), genre)
             }
-            DetailMetaRow("时长", durationText)
-            DetailMetaRow("实际音质", actualQuality)
-            DetailMetaRow("请求偏好", "$requestedQuality（${playback.networkRoute.label}）")
+            DetailMetaRow(stringResource(R.string.a11y_duration), durationText)
+            DetailMetaRow(stringResource(R.string.a11y_actual_quality), actualQuality)
+            DetailMetaRow(stringResource(R.string.a11y_requested_quality), "$requestedQuality（${playback.networkRoute.label}）")
             if (!playback.contentType.isNullOrBlank()) {
                 val formatLabel = buildString {
                     append(formatAudioMimeLabel(playback.contentType))
@@ -630,7 +642,7 @@ private fun PlayerDetailsPage(
                         append(formatMediaBytes(playback.contentLengthBytes))
                     }
                 }
-                DetailMetaRow("音频流", formatLabel)
+                DetailMetaRow(stringResource(R.string.a11y_audio_stream), formatLabel)
             }
             if (!playback.notice.isNullOrBlank()) {
                 Spacer(Modifier.height(6.dp))
@@ -646,7 +658,7 @@ private fun PlayerDetailsPage(
                     onClick = onOpenQualitySheet,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text("切换本次播放音质 ›", color = LyricAccentDark, fontSize = 14.sp)
+                    Text(stringResource(R.string.a11y_change_quality), color = LyricAccentDark, fontSize = 14.sp)
                 }
             }
 
@@ -654,15 +666,18 @@ private fun PlayerDetailsPage(
             val upcoming = playback.queue.items.filter { it.itemId != currentItemId }.take(6)
             if (upcoming.isNotEmpty()) {
                 Spacer(Modifier.height(22.dp))
-                Text("当前队列曲目", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                Text(stringResource(R.string.a11y_current_queue_tracks), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                 Spacer(Modifier.height(8.dp))
                 for (item in upcoming) {
+                    val queueIndex = playback.queue.items.indexOfFirst { it.itemId == item.itemId } + 1
+                    val itemLabel = stringResource(R.string.a11y_queue_item, queueIndex, item.title)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 52.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable { onPlayQueueItem(item.itemId) }
+                            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.a11y_queue_play, queueIndex)) { onPlayQueueItem(item.itemId) }
+                            .semantics { contentDescription = itemLabel }
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -684,6 +699,7 @@ private fun PlayerDetailsPage(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = item.title,
+                                modifier = Modifier.clearAndSetSemantics {},
                                 fontSize = 15.sp,
                                 color = Color.White,
                                 maxLines = 1,
@@ -929,6 +945,7 @@ private fun PlayerCoverPage(
                         color = Color.White,
                     )
                     FavoriteHeartButton(
+                        trackTitle = track.title,
                         isFavorite = isFavorite,
                         enabled = canFavorite && !favoriteBusy,
                         onClick = onToggleFavorite,
@@ -991,7 +1008,7 @@ private fun PlayerCoverPage(
                         CompositionLocalProvider(LocalContentColor provides Color.White.copy(alpha = 0.84f)) {
                             PlayerMediaIconButton(
                                 iconRes = R.drawable.thin_list,
-                                contentDescription = "添加到歌单",
+                                contentDescription = stringResource(R.string.a11y_add_playlist, track.title),
                                 iconSizeDp = 24,
                                 reduceMotion = reduceMotion,
                                 onClick = onAddToPlaylistClick,
@@ -1048,7 +1065,7 @@ private fun PlayerCoverPage(
 
                             PlayerMediaIconButton(
                                 iconRes = R.drawable.thin_more,
-                                contentDescription = "更多操作",
+                                contentDescription = stringResource(R.string.a11y_more_actions),
                                 iconSizeDp = 24,
                                 reduceMotion = reduceMotion,
                                 onClick = { onOpenSheet(PlayerBottomSheet.MORE) },
@@ -1057,6 +1074,7 @@ private fun PlayerCoverPage(
                     }
 
                     // M0-H 极简细线进度条（拖动时不与后台进度回写打架）
+                    val progressLabel = stringResource(R.string.a11y_playback_progress)
                     key(itemId) {
                         Slider(
                             value = currentFraction,
@@ -1074,7 +1092,7 @@ private fun PlayerCoverPage(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
-                                .semantics { contentDescription = "播放进度" },
+                                .semantics { contentDescription = progressLabel },
                             thumb = { Spacer(Modifier.size(1.dp)) },
                             track = { sliderState ->
                                 Canvas(modifier = Modifier.fillMaxWidth().height(8.dp)) {
@@ -1138,7 +1156,7 @@ private fun PlayerCoverPage(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     painter = painterResource(R.drawable.repeat_light),
-                                    contentDescription = "播放模式：${mode.label}",
+                                    contentDescription = stringResource(R.string.a11y_mode_current, stringResource(mode.labelRes)),
                                     modifier = Modifier.size(25.dp),
                                     tint = if (mode == ListeningModeOption.DEFAULT_ORDER) {
                                         Color.White.copy(alpha = 0.72f)
@@ -1166,7 +1184,7 @@ private fun PlayerCoverPage(
 
                         PlayerMediaIconButton(
                             iconRes = R.drawable.fast_rewind_round,
-                            contentDescription = "上一首",
+                            contentDescription = stringResource(R.string.a11y_previous),
                             iconSizeDp = 42,
                             enabled = canPrevious,
                             reduceMotion = reduceMotion,
@@ -1176,9 +1194,9 @@ private fun PlayerCoverPage(
                         PlayerMediaIconButton(
                             iconRes = if (!isError && willPlay) R.drawable.pause_round else R.drawable.play_arrow_round,
                             contentDescription = when {
-                                isError -> "重试播放"
-                                willPlay -> "暂停"
-                                else -> "播放"
+                                isError -> stringResource(R.string.a11y_retry_play)
+                                willPlay -> stringResource(R.string.a11y_pause)
+                                else -> stringResource(R.string.a11y_play)
                             },
                             iconSizeDp = 62,
                             reduceMotion = reduceMotion,
@@ -1187,7 +1205,7 @@ private fun PlayerCoverPage(
 
                         PlayerMediaIconButton(
                             iconRes = R.drawable.fast_forward_round,
-                            contentDescription = "下一首",
+                            contentDescription = stringResource(R.string.a11y_next),
                             iconSizeDp = 42,
                             enabled = canNext,
                             reduceMotion = reduceMotion,
@@ -1196,7 +1214,7 @@ private fun PlayerCoverPage(
 
                         PlayerMediaIconButton(
                             iconRes = R.drawable.playlist_play_round,
-                            contentDescription = "播放队列",
+                            contentDescription = stringResource(R.string.a11y_queue),
                             iconSizeDp = 32,
                             reduceMotion = reduceMotion,
                             onClick = onOpenQueue,
@@ -1223,20 +1241,20 @@ private fun DualLineLyricsPreview(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 54.dp)
-            .clickable(onClickLabel = "进入歌词页面", onClick = onClick),
+            .clickable(onClickLabel = stringResource(R.string.a11y_open_lyrics), onClick = onClick),
     ) {
         when (lyricsState) {
             LyricsLoadState.Loading -> {
-                Text("正在加载歌词…", fontSize = 15.sp, color = Color.White.copy(alpha = 0.65f))
+                Text(stringResource(R.string.a11y_lyric_loading), fontSize = 15.sp, color = Color.White.copy(alpha = 0.65f))
             }
 
             is LyricsLoadState.Failed, LyricsLoadState.Stale -> {
-                Text("暂时无法读取歌词 · 点击查看", fontSize = 15.sp, color = Color.White.copy(alpha = 0.65f))
+                Text(stringResource(R.string.a11y_lyric_failed), fontSize = 15.sp, color = Color.White.copy(alpha = 0.65f))
             }
 
             is LyricsLoadState.Loaded -> when (val doc = lyricsState.lyrics) {
                 LyricDocument.Missing -> {
-                    Text("暂无歌词", fontSize = 15.sp, color = Color.White.copy(alpha = 0.65f))
+                    Text(stringResource(R.string.a11y_lyric_missing), fontSize = 15.sp, color = Color.White.copy(alpha = 0.65f))
                 }
 
                 is LyricDocument.Plain -> {
@@ -1408,6 +1426,7 @@ private fun PlayerLyricsPage(
                     }
                     CompositionLocalProvider(LocalContentColor provides lyricInk) {
                         FavoriteHeartButton(
+                            trackTitle = track.title,
                             isFavorite = isFavorite,
                             enabled = canFavorite && !favoriteBusy,
                             onClick = onToggleFavorite,
@@ -1423,11 +1442,12 @@ private fun PlayerLyricsPage(
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when (lyricsState) {
                         LyricsLoadState.Loading -> {
+                            val loadingLabel = stringResource(R.string.a11y_lyric_loading)
                             CircularProgressIndicator(
                                 color = accent,
                                 modifier = Modifier
                                     .align(Alignment.Center)
-                                    .semantics { contentDescription = "正在加载歌词" },
+                                    .semantics { contentDescription = loadingLabel },
                             )
                         }
 
@@ -1436,13 +1456,13 @@ private fun PlayerLyricsPage(
                                 modifier = Modifier.align(Alignment.Center),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Text("暂时无法读取歌词", color = lyricInk.copy(alpha = 0.8f), fontSize = 15.sp)
+                                Text(stringResource(R.string.a11y_lyric_failed), color = lyricInk.copy(alpha = 0.8f), fontSize = 15.sp)
                                 Spacer(Modifier.height(6.dp))
                                 TextButton(
                                     onClick = onRetryLyrics,
                                     modifier = Modifier.heightIn(min = 48.dp),
                                 ) {
-                                    Text("重试歌词", color = accent)
+                                    Text(stringResource(R.string.a11y_lyric_retry), color = accent)
                                 }
                             }
                         }
@@ -1450,7 +1470,7 @@ private fun PlayerLyricsPage(
                         is LyricsLoadState.Loaded -> when (val doc = lyricsState.lyrics) {
                             LyricDocument.Missing -> {
                                 Text(
-                                    text = "暂无歌词",
+                                    text = stringResource(R.string.a11y_lyric_missing),
                                     color = lyricInk.copy(alpha = 0.7f),
                                     fontSize = 16.sp,
                                     modifier = Modifier.align(Alignment.Center),
@@ -1467,7 +1487,7 @@ private fun PlayerLyricsPage(
                                     verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     Text(
-                                        text = "歌词无可用时间轴",
+                                        text = stringResource(R.string.a11y_lyric_untimed),
                                         fontSize = 13.sp,
                                         color = lyricInk.copy(alpha = 0.65f),
                                     )
@@ -1518,16 +1538,17 @@ private fun PlayerLyricsPage(
                         .padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val toolsLabel = stringResource(R.string.a11y_lyric_tools)
                     CompositionLocalProvider(LocalContentColor provides lyricInk) {
                         IconButton(
                             onClick = onOpenTools,
-                            modifier = Modifier.size(48.dp),
+                            modifier = Modifier.size(48.dp).semantics { contentDescription = toolsLabel },
                         ) {
                             Box(
                                 modifier = Modifier
                                     .size(24.dp)
                                     .border(1.3.dp, lyricInk.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
-                                    .semantics { contentDescription = "歌词工具" },
+                                    .clearAndSetSemantics {},
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text("词", fontSize = 12.sp, lineHeight = 16.sp, color = lyricInk)
@@ -1536,32 +1557,32 @@ private fun PlayerLyricsPage(
 
                         PlayerMediaIconButton(
                             iconRes = R.drawable.lyric_style,
-                            contentDescription = "歌词样式",
+                            contentDescription = stringResource(R.string.a11y_lyric_style),
                             iconSizeDp = 26,
                             reduceMotion = reduceMotion,
                             onClick = onOpenStyle,
                         )
                     }
 
-                    if (hasTimed && !following) {
+                    if (hasTimed) {
                         Spacer(Modifier.width(8.dp))
                         Surface(
-                            onClick = { following = true },
+                            onClick = { following = !following },
                             shape = RoundedCornerShape(20.dp),
                             color = lyricInk.copy(alpha = 0.14f),
                             contentColor = lyricInk,
-                            modifier = Modifier.heightIn(min = 40.dp),
+                            modifier = Modifier.weight(1f, fill = false).heightIn(min = 48.dp),
                         ) {
                             Box(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("恢复跟随", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text(stringResource(if (following) R.string.a11y_pause_follow else R.string.a11y_resume_follow), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
 
-                    Spacer(Modifier.weight(1f))
+                    if (!hasTimed) Spacer(Modifier.weight(1f))
 
                     Surface(
                         color = lyricInk,
@@ -1571,9 +1592,9 @@ private fun PlayerLyricsPage(
                         PlayerMediaIconButton(
                             iconRes = if (!isError && willPlay) R.drawable.pause_round else R.drawable.play_arrow_round,
                             contentDescription = when {
-                                isError -> "重试播放"
-                                willPlay -> "暂停"
-                                else -> "播放"
+                                isError -> stringResource(R.string.a11y_retry_play)
+                                willPlay -> stringResource(R.string.a11y_pause)
+                                else -> stringResource(R.string.a11y_play)
                             },
                             iconSizeDp = 36,
                             reduceMotion = reduceMotion,
@@ -1658,12 +1679,13 @@ private fun TimedLyricsScrollArea(
             val ink = if (current) lyricInk else lyricInk.copy(alpha = 0.62f)
             val lines = if (showBilingual) moment.lines else moment.lines.take(1)
 
+            val currentLabel = stringResource(R.string.a11y_current_lyric)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .semantics { if (current) stateDescription = "当前歌词" }
-                    .clickable(enabled = canSeek, onClickLabel = "跳转到这一句") {
+                    .semantics { if (current) stateDescription = currentLabel }
+                    .clickable(enabled = canSeek, onClickLabel = stringResource(R.string.a11y_seek_lyric)) {
                         onSeekTo(seekPositionForLyric(moment.atMs, offsetMs))
                         onFollowingChange(true)
                     }
@@ -1730,7 +1752,7 @@ internal fun PlayerMediaIconButton(
     IconButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.size(touchSize.dp),
+        modifier = modifier.size(touchSize.dp).semantics { this.contentDescription = contentDescription },
     ) {
         Crossfade(
             targetState = iconRes,
@@ -1739,7 +1761,7 @@ internal fun PlayerMediaIconButton(
         ) { resId ->
             Icon(
                 painter = painterResource(resId),
-                contentDescription = contentDescription,
+                contentDescription = null,
                 modifier = Modifier.size(iconSizeDp.dp),
                 tint = if (enabled) LocalContentColor.current else LocalContentColor.current.copy(alpha = 0.35f),
             )

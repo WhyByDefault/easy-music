@@ -1,5 +1,9 @@
 package app.easymusic.android.ui
 
+import app.easymusic.android.R
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import MemberCatalogGroup
 import MemberTrack
 import androidx.compose.foundation.BorderStroke
@@ -101,6 +105,8 @@ fun CatalogLibrarySection(
     downloadsAvailable: Boolean = false,
     onOpenDownloads: () -> Unit = {},
     focusSearchSignal: Int = 0,
+    favoriteTrackIds: Set<String> = emptySet(),
+    favoriteBusyIds: Set<String> = emptySet(),
 ) {
     val scope = rememberCoroutineScope()
     val searchFocusRequester = remember { FocusRequester() }
@@ -483,7 +489,8 @@ fun CatalogLibrarySection(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "曲库",
+                        text = stringResource(R.string.nav_library),
+                        modifier = Modifier.semantics { heading() },
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -1018,6 +1025,8 @@ fun CatalogLibrarySection(
                                             onEnqueueTrack(track, false)
                                         },
                                         onDownload = onDownloadTrack?.let { download -> { download(track) } },
+                                        isFavorite = track.id in favoriteTrackIds,
+                                        favoriteBusy = track.id in favoriteBusyIds,
                                         onFavorite = onFavoriteTrack?.let { favorite -> { favorite(track) } },
                                         onPlaylist = onAddToPlaylist?.let { playlist -> { playlist(track) } },
                                     )
@@ -1185,6 +1194,8 @@ private fun CatalogTrackRow(
     onAppend: () -> Unit,
     onDownload: (() -> Unit)?,
     onFavorite: (() -> Unit)?,
+    isFavorite: Boolean,
+    favoriteBusy: Boolean,
     onPlaylist: (() -> Unit)?,
 ) {
     val title = track.metadata.title.value
@@ -1209,13 +1220,14 @@ private fun CatalogTrackRow(
         isCurrentPlaying = isCurrentPlaying,
         isUnavailable = unavailable,
     ) {
-        Button(
-            onClick = onPlay,
-            enabled = !unavailable,
-            modifier = Modifier.heightIn(min = 48.dp),
-            shape = RoundedCornerShape(10.dp),
-        ) {
-            Text(if (isCurrentPlaying) "播放中" else "播放", fontSize = 12.sp)
+        if (!unavailable && onFavorite != null) {
+            FavoriteHeartButton(
+                trackTitle = title,
+                isFavorite = isFavorite,
+                enabled = !favoriteBusy,
+                onClick = onFavorite,
+                reduceMotion = true,
+            )
         }
         if (!unavailable && onPlaylist != null) {
             IconButton(
@@ -1224,18 +1236,17 @@ private fun CatalogTrackRow(
             ) {
                 Icon(
                     imageVector = Icons.Default.Add,
-                    contentDescription = "添加到歌单",
+                    contentDescription = stringResource(R.string.a11y_add_playlist, title),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
         if (!unavailable) {
-            PlaybackItemMenu(label = "$title，更多播放操作") { dismiss ->
-                PlaybackMenuAction("下一首播放", dismiss, onPlayNext)
-                PlaybackMenuAction("加入队列", dismiss, onAppend)
+            PlaybackItemMenu(label = stringResource(R.string.a11y_more_track, title)) { dismiss ->
+                PlaybackMenuAction(stringResource(R.string.a11y_next_in_queue), dismiss, onPlayNext)
+                PlaybackMenuAction(stringResource(R.string.a11y_append_queue), dismiss, onAppend)
                 if (onDownload != null) PlaybackMenuAction("下载", dismiss, onDownload)
-                if (onFavorite != null) PlaybackMenuAction("收藏", dismiss, onFavorite)
-                if (onPlaylist != null) PlaybackMenuAction("加入歌单", dismiss, onPlaylist)
+                if (onPlaylist != null) PlaybackMenuAction(stringResource(R.string.a11y_add_playlist, title), dismiss, onPlaylist)
             }
         }
     }

@@ -1,5 +1,10 @@
 package app.easymusic.android.ui
 
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.Role
+import app.easymusic.android.R
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +31,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +68,20 @@ fun PlaybackQueueSheet(
         else -> "定时：${timer.minutes} 分钟"
     }
     var confirmClear by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val itemIds = queue.items.map { it.itemId }
+    var previousIds by remember { mutableStateOf(itemIds) }
+    var queueNotice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(itemIds) {
+        if (itemIds != previousIds) {
+            queueNotice = if (itemIds.size == previousIds.size) {
+                context.getString(R.string.a11y_queue_changed)
+            } else {
+                context.getString(R.string.a11y_queue_count_changed, itemIds.size)
+            }
+            previousIds = itemIds
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -71,16 +94,20 @@ fun PlaybackQueueSheet(
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "播放队列 · ${queue.items.size} 首",
-                        modifier = Modifier.weight(1f),
+                        text = stringResource(R.string.a11y_queue_heading, queue.items.size),
+                        modifier = Modifier.weight(1f).semantics { heading() },
                         style = MaterialTheme.typography.titleLarge,
                     )
-                    TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("收起") }
+                    TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.a11y_close)) }
+                }
+                queueNotice?.let {
+                    Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 }
                 if (current != null) {
+                    val currentTitle = stringResource(R.string.a11y_queue_now, current.title)
                     Text(
-                        text = "当前 · ${current.title}  ${formatDurationMs(state.positionMs)}",
-                        modifier = Modifier.padding(top = 4.dp),
+                        text = "$currentTitle  ${formatDurationMs(state.positionMs)}",
+                        modifier = Modifier.padding(top = 4.dp).clearAndSetSemantics { contentDescription = currentTitle },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -92,15 +119,15 @@ fun PlaybackQueueSheet(
                         enabled = queue.items.isNotEmpty(),
                         onClick = { submit { setShuffle(!queue.shuffle, targetEpoch = epoch) } },
                         modifier = Modifier.heightIn(min = 48.dp),
-                        label = { Text("随机播放") },
+                        label = { Text(stringResource(R.string.a11y_shuffle)) },
                     )
                     QueueOptionsButton(
-                        label = queue.repeatMode.displayLabel,
+                        label = queue.repeatMode.displayLabel(),
                         enabled = queue.items.isNotEmpty(),
                     ) { dismiss ->
                         for (mode in QueueRepeatMode.entries) {
                             PlaybackMenuAction(
-                                label = mode.displayLabel,
+                                label = mode.displayLabel(),
                                 dismiss = dismiss,
                                 onSelect = { submit { setRepeatMode(mode, targetEpoch = epoch) } },
                                 enabled = mode != queue.repeatMode,
@@ -123,7 +150,7 @@ fun PlaybackQueueSheet(
 
                 if (queue.items.isEmpty()) {
                     Text(
-                        text = "队列为空，可从曲库播放或加入曲目",
+                        text = stringResource(R.string.a11y_queue_empty),
                         modifier = Modifier.padding(vertical = 12.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -133,11 +160,11 @@ fun PlaybackQueueSheet(
                             onClick = { submit { undoQueueMove(targetEpoch = epoch) } },
                             enabled = state.canUndoQueueMove,
                             modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("撤销移动") }
+                        ) { Text(stringResource(R.string.a11y_queue_undo)) }
                         TextButton(
                             onClick = { confirmClear = true },
                             modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("清空队列") }
+                        ) { Text(stringResource(R.string.a11y_clear_queue)) }
                     }
                     HorizontalDivider()
                 }
@@ -145,6 +172,9 @@ fun PlaybackQueueSheet(
 
             itemsIndexed(queue.items, key = { _, item -> item.itemId }) { index, item ->
                 val selected = item.itemId == current?.itemId
+                val itemLabel = stringResource(R.string.a11y_queue_item, index + 1, item.title)
+                val currentLabel = stringResource(R.string.a11y_queue_current)
+                val offlineLabel = stringResource(R.string.a11y_queue_offline)
                 val titleColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                 Row(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
@@ -154,17 +184,21 @@ fun PlaybackQueueSheet(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
-                            .clickable(onClickLabel = "播放队列第 ${index + 1} 项") {
+                            .semantics {
+                                contentDescription = itemLabel
+                                if (selected) stateDescription = currentLabel
+                            }
+                            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.a11y_queue_play, index + 1)) {
                                 submit { playQueueItem(item.itemId, targetEpoch = epoch) }
                             }
                             .padding(vertical = 8.dp, horizontal = 4.dp),
                     ) {
-                        Text(item.title, color = titleColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(item.title, modifier = Modifier.clearAndSetSemantics {}, color = titleColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Text(
                             text = buildString {
-                                if (selected) append("当前队列项 · ")
+                                if (selected) append("$currentLabel · ")
                                 append(item.artist)
-                                if (offlineTrackIds != null && item.trackId !in offlineTrackIds) append(" · 离线不可播")
+                                if (offlineTrackIds != null && item.trackId !in offlineTrackIds) append(" · $offlineLabel")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -172,20 +206,20 @@ fun PlaybackQueueSheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    PlaybackItemMenu(label = "队列第 ${index + 1} 项，${item.title}，更多操作") { dismiss ->
+                    PlaybackItemMenu(label = stringResource(R.string.a11y_queue_more, index + 1, item.title)) { dismiss ->
                         PlaybackMenuAction(
-                            label = "上移",
+                            label = stringResource(R.string.a11y_queue_move_up_item, itemLabel),
                             dismiss = dismiss,
                             onSelect = { submit { moveQueueItem(item.itemId, index - 1, targetEpoch = epoch) } },
                             enabled = index > 0,
                         )
                         PlaybackMenuAction(
-                            label = "下移",
+                            label = stringResource(R.string.a11y_queue_move_down_item, itemLabel),
                             dismiss = dismiss,
                             onSelect = { submit { moveQueueItem(item.itemId, index + 1, targetEpoch = epoch) } },
                             enabled = index < queue.items.lastIndex,
                         )
-                        PlaybackMenuAction("移出队列", dismiss, { submit { removeQueueItem(item.itemId, targetEpoch = epoch) } })
+                        PlaybackMenuAction(stringResource(R.string.a11y_queue_remove_item, itemLabel), dismiss, { submit { removeQueueItem(item.itemId, targetEpoch = epoch) } })
                     }
                 }
             }
@@ -265,9 +299,9 @@ private fun QueueOptionsButton(
     }
 }
 
-private val QueueRepeatMode.displayLabel: String
-    get() = when (this) {
-        QueueRepeatMode.OFF -> "关闭循环"
-        QueueRepeatMode.ALL -> "列表循环"
-        QueueRepeatMode.ONE -> "单曲循环"
-    }
+@Composable
+private fun QueueRepeatMode.displayLabel(): String = stringResource(when (this) {
+    QueueRepeatMode.OFF -> R.string.a11y_repeat_off
+    QueueRepeatMode.ALL -> R.string.a11y_repeat_all
+    QueueRepeatMode.ONE -> R.string.a11y_repeat_one
+})

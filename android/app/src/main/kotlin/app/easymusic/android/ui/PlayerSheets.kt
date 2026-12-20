@@ -1,5 +1,13 @@
 package app.easymusic.android.ui
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.res.stringResource
+import app.easymusic.android.R
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -107,19 +115,19 @@ internal fun PlayerModalSheets(
                     .verticalScroll(rememberScrollState()),
             ) {
                 val headingText = when (sheet) {
-                    PlayerBottomSheet.LYRIC_TOOLS -> "歌词工具"
-                    PlayerBottomSheet.LYRIC_FONT -> "字体字号"
-                    PlayerBottomSheet.LYRIC_OFFSET -> "调整快慢"
-                    PlayerBottomSheet.LYRIC_STYLE -> "歌词样式"
-                    PlayerBottomSheet.LISTENING_MODE -> "听歌模式"
+                    PlayerBottomSheet.LYRIC_TOOLS -> stringResource(R.string.a11y_lyric_tools)
+                    PlayerBottomSheet.LYRIC_FONT -> stringResource(R.string.a11y_lyric_font)
+                    PlayerBottomSheet.LYRIC_OFFSET -> stringResource(R.string.a11y_lyric_offset)
+                    PlayerBottomSheet.LYRIC_STYLE -> stringResource(R.string.a11y_lyric_style)
+                    PlayerBottomSheet.LISTENING_MODE -> stringResource(R.string.a11y_listening_mode)
                     PlayerBottomSheet.AUDIO_EFFECT -> "音效"
                     PlayerBottomSheet.MORE -> track.title
-                    PlayerBottomSheet.QUALITY -> "音质选择"
-                    PlayerBottomSheet.SLEEP_TIMER -> "睡眠定时"
+                    PlayerBottomSheet.QUALITY -> stringResource(R.string.a11y_quality)
+                    PlayerBottomSheet.SLEEP_TIMER -> stringResource(R.string.a11y_sleep_timer)
                 }
                 Text(
                     text = headingText,
-                    modifier = Modifier.padding(vertical = 12.dp),
+                    modifier = Modifier.padding(vertical = 12.dp).semantics { heading() },
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -128,40 +136,48 @@ internal fun PlayerModalSheets(
                 )
 
                 val itemColors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                val fontSizeNames = listOf(
+                    stringResource(R.string.a11y_font_small),
+                    stringResource(R.string.a11y_font_standard),
+                    stringResource(R.string.a11y_font_large),
+                    stringResource(R.string.a11y_font_xlarge),
+                )
 
                 when (sheet) {
                     PlayerBottomSheet.LYRIC_TOOLS -> {
-                        val sizeName = listOf("小", "标准", "大", "超大")[fontStep.coerceIn(0, 3)]
+                        val sizeName = fontSizeNames[fontStep.coerceIn(0, 3)]
                         ListItem(
-                            headlineContent = { Text("字体字号") },
-                            trailingContent = { Text("$sizeName · ${if (lyricCentered) "居中" else "居左"}  ›") },
+                            headlineContent = { Text(stringResource(R.string.a11y_lyric_font)) },
+                            trailingContent = { Text("$sizeName · ${if (lyricCentered) stringResource(R.string.a11y_align_center) else stringResource(R.string.a11y_align_left)}  ›") },
                             colors = itemColors,
                             modifier = Modifier.clickable { onSwitchSheet(PlayerBottomSheet.LYRIC_FONT) },
                         )
                         ListItem(
-                            headlineContent = { Text("逐字高亮") },
+                            headlineContent = { Text(stringResource(R.string.a11y_word_timing), modifier = Modifier.clearAndSetSemantics {}) },
                             trailingContent = {
+                                val label = stringResource(R.string.a11y_word_timing)
                                 Switch(
                                     checked = showWordTiming,
                                     onCheckedChange = onShowWordTimingChange,
-                                    modifier = Modifier.semantics { contentDescription = "逐字高亮" },
+                                    modifier = Modifier.semantics { contentDescription = label },
                                 )
                             },
                             colors = itemColors,
                         )
                         ListItem(
-                            headlineContent = { Text("双语歌词") },
+                            headlineContent = { Text(stringResource(R.string.a11y_bilingual), modifier = Modifier.clearAndSetSemantics {}) },
                             trailingContent = {
+                                val label = stringResource(R.string.a11y_bilingual)
                                 Switch(
                                     checked = showBilingual,
                                     onCheckedChange = onShowBilingualChange,
-                                    modifier = Modifier.semantics { contentDescription = "双语歌词" },
+                                    modifier = Modifier.semantics { contentDescription = label },
                                 )
                             },
                             colors = itemColors,
                         )
                         ListItem(
-                            headlineContent = { Text("调整快慢") },
+                            headlineContent = { Text(stringResource(R.string.a11y_lyric_offset)) },
                             trailingContent = { Text("${formatLyricOffsetShort(offsetMs)}  ›") },
                             colors = itemColors,
                             modifier = Modifier.clickable { onSwitchSheet(PlayerBottomSheet.LYRIC_OFFSET) },
@@ -171,19 +187,19 @@ internal fun PlayerModalSheets(
 
                     PlayerBottomSheet.LYRIC_FONT -> {
                         ChoiceRow(
-                            names = listOf("小", "标准", "大", "超大"),
+                            names = fontSizeNames,
                             selected = fontStep.coerceIn(0, 3),
                             onChoose = onFontStepChange,
                         )
                         Text(
-                            text = "歌词版式",
+                            text = stringResource(R.string.a11y_lyric_alignment),
                             modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         ChoiceRow(
-                            names = listOf("歌词居左", "歌词居中"),
+                            names = listOf(stringResource(R.string.a11y_align_left), stringResource(R.string.a11y_align_center)),
                             selected = if (lyricCentered) 1 else 0,
                             onChoose = { onLyricCenteredChange(it == 1) },
                         )
@@ -192,12 +208,13 @@ internal fun PlayerModalSheets(
 
                     PlayerBottomSheet.LYRIC_OFFSET -> {
                         Text(
-                            text = "歌词进度  ${formatLyricOffsetDetail(offsetMs)}",
+                            text = stringResource(R.string.a11y_lyric_offset_value, formatLyricOffsetDetail(offsetMs)),
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         ChoiceRow(
-                            names = listOf("延后 0.1 秒", "重置", "提前 0.1 秒"),
+                            names = listOf(stringResource(R.string.a11y_offset_later), stringResource(R.string.a11y_offset_reset), stringResource(R.string.a11y_offset_earlier)),
                             selected = -1,
                             onChoose = { index ->
                                 val next = when (index) {
@@ -212,7 +229,7 @@ internal fun PlayerModalSheets(
                             onClick = onDismiss,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
-                            Text("完成")
+                            Text(stringResource(R.string.a11y_done))
                         }
                         Spacer(Modifier.height(8.dp))
                     }
@@ -237,7 +254,7 @@ internal fun PlayerModalSheets(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 58.dp)
-                                    .clickable {
+                                    .selectable(selected = mode == currentMode, role = Role.RadioButton) {
                                         onSelectListeningMode(mode)
                                         onDismiss()
                                     }
@@ -245,9 +262,9 @@ internal fun PlayerModalSheets(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(mode.label, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                    Text(stringResource(mode.labelRes), fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                     Text(
-                                        mode.description,
+                                        stringResource(mode.descriptionRes),
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -317,7 +334,7 @@ internal fun PlayerModalSheets(
                             ?: "-"
 
                         ListItem(
-                            headlineContent = { Text("添加到歌单") },
+                            headlineContent = { Text(stringResource(R.string.a11y_add_playlist, track.title)) },
                             colors = itemColors,
                             modifier = Modifier.clickable {
                                 onDismiss()
@@ -325,8 +342,8 @@ internal fun PlayerModalSheets(
                             },
                         )
                         ListItem(
-                            headlineContent = { Text("播放列表") },
-                            trailingContent = { Text("${playback.queue.items.size} 首") },
+                            headlineContent = { Text(stringResource(R.string.a11y_queue)) },
+                            trailingContent = { Text(stringResource(R.string.a11y_queue_track_count, playback.queue.items.size)) },
                             colors = itemColors,
                             modifier = Modifier.clickable {
                                 onDismiss()
@@ -334,7 +351,7 @@ internal fun PlayerModalSheets(
                             },
                         )
                         ListItem(
-                            headlineContent = { Text("查看歌曲资料") },
+                            headlineContent = { Text(stringResource(R.string.a11y_open_details)) },
                             supportingContent = { Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             colors = itemColors,
                             modifier = Modifier.clickable {
@@ -343,7 +360,7 @@ internal fun PlayerModalSheets(
                             },
                         )
                         ListItem(
-                            headlineContent = { Text("音质选择") },
+                            headlineContent = { Text(stringResource(R.string.a11y_quality)) },
                             trailingContent = { Text(qualitySummary) },
                             colors = itemColors,
                             modifier = Modifier.clickable(enabled = !playback.isLocal) {
@@ -351,7 +368,7 @@ internal fun PlayerModalSheets(
                             },
                         )
                         ListItem(
-                            headlineContent = { Text("睡眠定时") },
+                            headlineContent = { Text(stringResource(R.string.a11y_sleep_timer)) },
                             trailingContent = { Text(timerSummary) },
                             colors = itemColors,
                             modifier = Modifier.clickable {
@@ -483,13 +500,14 @@ private fun LyricStyleCardsRow(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clickable { onChoose(option) },
+                    .selectable(selected = selected == option, role = Role.RadioButton) { onChoose(option) },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(0.65f)
+                        .clearAndSetSemantics {}
                         .clip(shape)
                         .background(option.background)
                         .border(
@@ -521,7 +539,11 @@ private fun LyricStyleCardsRow(
                     }
                 }
                 Text(
-                    text = option.cardLabel,
+                    text = stringResource(when (option) {
+                        LyricStyleOption.FOLLOW_PLAYER -> R.string.a11y_style_follow
+                        LyricStyleOption.DARK_LIGHTWEIGHT -> R.string.a11y_style_dark
+                        LyricStyleOption.LIGHT_LIGHTWEIGHT -> R.string.a11y_style_light
+                    }),
                     modifier = Modifier.padding(top = 8.dp),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -550,7 +572,7 @@ private fun ChoiceRow(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .border(
                         width = 1.dp,
@@ -561,11 +583,13 @@ private fun ChoiceRow(
                         },
                         shape = RoundedCornerShape(10.dp),
                     )
-                    .clickable { onChoose(index) },
+                    .then(if (selected < 0) Modifier.clickable(role = Role.Button) { onChoose(index) }
+                        else Modifier.selectable(selected = isSelected, role = Role.RadioButton) { onChoose(index) }),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = name,
+                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
                     fontSize = 14.sp,
                     color = if (isSelected) {
                         MaterialTheme.colorScheme.primary
@@ -588,14 +612,16 @@ private fun extractStylePreviewLines(lyricsState: LyricsLoadState): List<String>
     return if (realLines.isNotEmpty()) realLines else listOf("样式预览", "高亮歌词示例", "跟随播放进度", "清晰易读排版")
 }
 
+@Composable
 private fun formatLyricOffsetShort(offsetMs: Long): String = when {
-    offsetMs == 0L -> "正常"
+    offsetMs == 0L -> stringResource(R.string.a11y_lyric_offset_normal)
     offsetMs > 0L -> String.format(Locale.US, "+%.1fs", offsetMs / 1000f)
     else -> String.format(Locale.US, "%.1fs", offsetMs / 1000f)
 }
 
+@Composable
 private fun formatLyricOffsetDetail(offsetMs: Long): String = when {
-    offsetMs == 0L -> "正常"
-    offsetMs > 0L -> String.format(Locale.US, "提前 %.1f 秒", offsetMs / 1000f)
-    else -> String.format(Locale.US, "延后 %.1f 秒", -offsetMs / 1000f)
+    offsetMs == 0L -> stringResource(R.string.a11y_lyric_offset_normal)
+    offsetMs > 0L -> stringResource(R.string.a11y_lyric_offset_advance, offsetMs / 1000f)
+    else -> stringResource(R.string.a11y_lyric_offset_delay, -offsetMs / 1000f)
 }

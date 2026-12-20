@@ -52,6 +52,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,7 +89,10 @@ internal fun PlaylistsSheet(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val resolver = LocalContext.current.contentResolver
+    val context = LocalContext.current
+    val resolver = context.contentResolver
+    val publicLabel = stringResource(R.string.a11y_public)
+    val privateLabel = stringResource(R.string.a11y_private)
     var public by remember { mutableStateOf(false) }
     var rows by remember { mutableStateOf(emptyList<PlaylistSummary>()) }
     var cursor by remember { mutableStateOf<String?>(null) }
@@ -92,6 +101,7 @@ internal fun PlaylistsSheet(
     var draftTracks by remember { mutableStateOf(emptyList<AssetTrack>()) }
     var reference by remember { mutableStateOf<PlaylistDetail?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -102,6 +112,7 @@ internal fun PlaylistsSheet(
         if (busy) return
         busy = true
         error = null
+        notice = null
         scope.launch {
             try { block() } finally { busy = false }
         }
@@ -203,10 +214,10 @@ internal fun PlaylistsSheet(
                             enabled = !busy,
                             onClick = { detail = null; draft = null; submit { loadPage() } },
                             modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("‹ 返回") }
+                        ) { Text(stringResource(R.string.a11y_back)) }
                         Text(
                             text = current.playlist.title,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).semantics { heading() },
                             fontSize = 18.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -215,8 +226,8 @@ internal fun PlaylistsSheet(
                         )
                     } else {
                         Text(
-                            text = if (trackToAdd == null) "歌单" else "加入歌单",
-                            modifier = Modifier.weight(1f),
+                            text = if (trackToAdd == null) stringResource(R.string.a11y_playlist) else stringResource(R.string.a11y_add_playlist, trackToAdd.title),
+                            modifier = Modifier.weight(1f).semantics { heading() },
                             fontSize = 22.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onBackground,
@@ -225,13 +236,16 @@ internal fun PlaylistsSheet(
                     TextButton(
                         onClick = onDismiss,
                         modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("收起") }
+                    ) { Text(stringResource(R.string.a11y_close)) }
                 }
                 error?.let {
-                    Text(it, fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                    Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                }
+                notice?.let {
+                    Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 13.sp)
                 }
                 if (busy) {
-                    Text("正在处理…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stringResource(R.string.a11y_processing), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -272,7 +286,7 @@ internal fun PlaylistsSheet(
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Text(
-                                    text = if (public) "暂无公开歌单" else "还没有个人歌单",
+                                    text = if (public) stringResource(R.string.a11y_playlist_empty_public) else stringResource(R.string.a11y_playlist_empty),
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -280,9 +294,9 @@ internal fun PlaylistsSheet(
                                 Spacer(Modifier.height(6.dp))
                                 Text(
                                     text = if (public) {
-                                        "其他成员公开分享歌单后会在此展示。"
+                                        stringResource(R.string.a11y_playlist_empty_public_help)
                                     } else {
-                                        "可新建歌单整理曲目，之后在歌曲旁点 ＋ 即可快速加入。"
+                                        stringResource(R.string.a11y_playlist_empty_help)
                                     },
                                     fontSize = 13.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -293,7 +307,7 @@ internal fun PlaylistsSheet(
                                         enabled = !busy,
                                         onClick = { creating = true },
                                         modifier = Modifier.heightIn(min = 48.dp),
-                                    ) { Text("新建歌单") }
+                                    ) { Text(stringResource(R.string.a11y_playlist_new)) }
                                 }
                             }
                         }
@@ -303,12 +317,17 @@ internal fun PlaylistsSheet(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = !busy) {
+                            .clickable(enabled = !busy, role = Role.Button, onClickLabel = stringResource(R.string.a11y_playlist_choose, item.title)) {
                                 submit {
                                     val full = read(withContext(Dispatchers.IO) { library.playlist(epoch, profile, item.id) }) ?: return@submit
                                     update(full)
-                                    if (trackToAdd != null && full.tracks.none { it.trackId == trackToAdd.trackId }) {
-                                        editTracks(full.tracks + AssetTrack(trackToAdd.trackId, trackToAdd.title, trackToAdd.artist, "active"))
+                                    if (trackToAdd != null) {
+                                        if (full.tracks.none { it.trackId == trackToAdd.trackId }) {
+                                            editTracks(full.tracks + AssetTrack(trackToAdd.trackId, trackToAdd.title, trackToAdd.artist, "active"))
+                                            notice = context.getString(R.string.a11y_playlist_pending, trackToAdd.title)
+                                        } else {
+                                            notice = context.getString(R.string.a11y_playlist_contains, trackToAdd.title)
+                                        }
                                     }
                                 }
                             },
@@ -346,7 +365,7 @@ internal fun PlaylistsSheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 val badge = buildList {
-                                    add(if (item.public) "公开" else "私密")
+                                    add(if (item.public) publicLabel else privateLabel)
                                     if (item.subscribed) add("已订阅")
                                 }.joinToString(" · ")
                                 Text(
@@ -396,13 +415,13 @@ internal fun PlaylistsSheet(
                                 EasyMusicTextField(
                                     value = edit.title,
                                     onValueChange = { draft = edit.copy(title = it) },
-                                    label = "标题",
+                                    label = stringResource(R.string.a11y_playlist_title),
                                     enabled = !busy,
                                 )
                                 EasyMusicTextField(
                                     value = edit.description,
                                     onValueChange = { draft = edit.copy(description = it) },
-                                    label = "说明",
+                                    label = stringResource(R.string.a11y_playlist_description),
                                     enabled = !busy,
                                 )
                                 FlowRow(
@@ -413,15 +432,27 @@ internal fun PlaylistsSheet(
                                         selected = edit.public,
                                         enabled = !busy,
                                         onClick = { draft = edit.copy(public = !edit.public) },
-                                        label = { Text(if (edit.public) "公开" else "私密") },
+                                        label = { Text(stringResource(if (edit.public) R.string.a11y_public else R.string.a11y_private)) },
                                     )
                                     TextButton(
                                         enabled = !busy && edit.title.isNotBlank(),
                                         onClick = {
-                                            submit { read(withContext(Dispatchers.IO) { library.update(epoch, profile, item.id, edit) })?.let { update(it) } }
+                                            submit {
+                                                val newTrack = trackToAdd?.takeIf { track ->
+                                                    current.tracks.none { it.trackId == track.trackId }
+                                                }
+                                                read(withContext(Dispatchers.IO) { library.update(epoch, profile, item.id, edit) })?.let { saved ->
+                                                    update(saved)
+                                                    notice = if (newTrack != null && saved.tracks.any { it.trackId == newTrack.trackId }) {
+                                                        context.getString(R.string.a11y_playlist_added, newTrack.title, saved.playlist.title)
+                                                    } else {
+                                                        context.getString(R.string.a11y_playlist_saved, saved.playlist.title)
+                                                    }
+                                                }
+                                            }
                                         },
                                         modifier = Modifier.heightIn(min = 48.dp),
-                                    ) { Text("保存修改") }
+                                    ) { Text(stringResource(R.string.a11y_save_playlist)) }
                                     if (queueTracks.isNotEmpty()) {
                                         TextButton(
                                             enabled = !busy,
@@ -589,7 +620,7 @@ internal fun PlaylistsSheet(
         AlertDialog(
             onDismissRequest = { creating = false },
             title = { Text("新建私密歌单") },
-            text = { EasyMusicTextField(value = title, onValueChange = { title = it }, label = "标题") },
+            text = { EasyMusicTextField(value = title, onValueChange = { title = it }, label = stringResource(R.string.a11y_playlist_title)) },
             confirmButton = {
                 TextButton(
                     enabled = title.isNotBlank() && !busy,
@@ -598,17 +629,20 @@ internal fun PlaylistsSheet(
                             val fresh = read(withContext(Dispatchers.IO) { library.create(epoch, profile, title, "") }) ?: return@submit
                             update(fresh)
                             creating = false
-                            if (trackToAdd != null) editTracks(listOf(AssetTrack(trackToAdd.trackId, trackToAdd.title, trackToAdd.artist, "active")))
+                            if (trackToAdd != null) {
+                                editTracks(listOf(AssetTrack(trackToAdd.trackId, trackToAdd.title, trackToAdd.artist, "active")))
+                                notice = context.getString(R.string.a11y_playlist_pending, trackToAdd.title)
+                            }
                         }
                     },
                     modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("创建") }
+                ) { Text(stringResource(R.string.a11y_create)) }
             },
             dismissButton = {
                 TextButton(
                     onClick = { creating = false },
                     modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("取消") }
+                ) { Text(stringResource(R.string.a11y_cancel)) }
             },
         )
     }
@@ -636,7 +670,7 @@ internal fun PlaylistsSheet(
                 TextButton(
                     onClick = { confirmDelete = false },
                     modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("取消") }
+                ) { Text(stringResource(R.string.a11y_cancel)) }
             },
         )
     }
@@ -679,7 +713,7 @@ internal fun PlaylistsSheet(
                 TextButton(
                     onClick = { chooseQueueTracks = false },
                     modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("取消") }
+                ) { Text(stringResource(R.string.a11y_cancel)) }
             },
         )
     }

@@ -35,6 +35,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -155,10 +159,12 @@ fun EasyMusicTrackRow(
     isUnavailable: Boolean = false,
     trailingContent: @Composable RowScope.() -> Unit = {},
 ) {
+    val currentLabel = stringResource(R.string.a11y_current_track)
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(enabled = !isUnavailable, onClick = onClick),
+            .semantics { if (isCurrentPlaying) stateDescription = currentLabel }
+            .clickable(enabled = !isUnavailable, role = Role.Button, onClickLabel = stringResource(R.string.a11y_play_track, title), onClick = onClick),
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
         border = if (isCurrentPlaying) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
