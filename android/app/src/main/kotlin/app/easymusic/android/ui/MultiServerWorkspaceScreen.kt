@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -424,23 +425,20 @@ fun MultiServerWorkspaceScreen(
     var pendingServerDeletion by remember { mutableStateOf<PendingServerDeletion?>(null) }
     var isDeletingServer by remember { mutableStateOf(false) }
 
-    // 重新登录 / 换号登录弹窗
+    // 重新登录 / 换号登录全屏遮蔽与统一表单（完整保留 M1 换号核验期间遮蔽与 epoch 重建防线）
     val mode = reloginMode
     if (mode != null) {
         val isSwitch = mode == ReloginMode.SWITCH
-        Surface(modifier = modifier.fillMaxSize()) {
-            Box(contentAlignment = Alignment.Center) { Text("正在核验账号") }
-        }
         ReloginOrSwitchAccountDialog(
             profile = active,
             prober = prober,
             coordinator = coordinator,
             prefillUsername = if (isSwitch) "" else active.account.username,
-            title = if (isSwitch) "换号登录" else "登录服务器",
+            title = if (isSwitch) "换号登录" else "登录音乐服务器",
             subtitle = if (isSwitch) {
-                "使用同一后台的其他个人账号登录。原账号（@${active.account.username}）凭据将清除并锁定隔离，不删除原账号数据。"
+                "账号由服务器管理员创建。使用同一后台的其他个人账号登录，原账号（@${active.account.username}）凭据将清除并锁定隔离。"
             } else {
-                "重新登录原账号（@${active.account.username}）可恢复原分区本机数据；输入其他账号则按换号隔离。"
+                "账号由服务器管理员创建。重新登录原账号（@${active.account.username}）可恢复原分区本机数据；输入其他账号则按换号隔离。"
             },
             onDismiss = { reloginMode = null },
             onSuccess = { nextSnapshot, notice ->
@@ -449,7 +447,138 @@ fun MultiServerWorkspaceScreen(
                 feedbackMessage = notice
             },
             onSessionChanged = { onSnapshotChange(coordinator.currentSnapshot()) },
+            isNetworkAvailable = playbackState.networkAvailable,
         )
+        return
+    }
+
+    // 未登录 / 锁定态：对齐 M0-H signedout.png，同时完整保留 M4 凭据清除失败锁定态与「重试清除凭据」入口
+    if (active.health.isLocalDataLocked) {
+        Surface(
+            modifier = modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.nav_mine),
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                Spacer(Modifier.height(14.dp))
+                EasyMusicAccountCard(
+                    displayName = "未登录",
+                    subtitle = if (active.health == SessionHealth.SIGNED_OUT && !active.credentialCleanupFailed) {
+                        active.address.displayUrl
+                    } else {
+                        "@${active.account.username} · ${active.address.displayUrl}"
+                    },
+                    statusText = when {
+                        active.credentialCleanupFailed -> "本机数据已锁定，凭据文件尚未清除"
+                        active.health == SessionHealth.LOCKED -> "会话已撤销或账号已禁用，本机数据已锁定"
+                        else -> ""
+                    },
+                    isSignedIn = false,
+                    onLogoutClick = {},
+                    onSignInClick = { reloginMode = ReloginMode.RELOGIN },
+                )
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = "登录后查看收藏、歌单和离线下载",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                if (active.credentialCleanupFailed) {
+                    Spacer(Modifier.height(16.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = "本机数据已锁定，凭据文件尚未清除",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "请重试清除凭据，或重新登录原账号（@${active.account.username}）验证恢复。",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(
+                                onClick = { showLogoutDialog = true },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("重试清除凭据")
+                            }
+                        }
+                    }
+                }
+
+                if (snapshot.servers.size > 1) {
+                    Spacer(Modifier.height(20.dp))
+                    Text(
+                        text = "切换其他已保存后台",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (server in snapshot.servers) {
+                            if (server.instanceId == active.instanceId) continue
+                            OutlinedButton(
+                                onClick = {
+                                    feedbackMessage = null
+                                    val next = coordinator.switchServer(server.instanceId)
+                                    onSnapshotChange(next)
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("${server.account.displayName} · ${server.address.host}")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (showLogoutDialog) {
+            LogoutConfirmDialog(
+                profile = active,
+                isBusy = isLoggingOut,
+                onDismiss = { showLogoutDialog = false },
+                onConfirm = {
+                    if (isLoggingOut) return@LogoutConfirmDialog
+                    isLoggingOut = true
+                    scope.launch {
+                        val outcome = withContext(Dispatchers.IO) {
+                            coordinator.logoutServer(active.instanceId)
+                        }
+                        isLoggingOut = false
+                        showLogoutDialog = false
+                        feedbackMessage = outcome.note ?: "已退出登录并锁定本机数据，重登原账号后自动恢复"
+                        onSnapshotChange(outcome.snapshot)
+                    }
+                },
+            )
+        }
         return
     }
 
@@ -1174,6 +1303,7 @@ fun MultiServerWorkspaceScreen(
                             } else null,
                             onSwitchToAccountTab = { currentTab = WorkspaceTab.MINE },
                             isOffline = !canDownload,
+                            downloadedTrackIds = completeIds,
                             downloadsAvailable = localData,
                             onOpenDownloads = { showDownloads = true },
                             focusSearchSignal = focusCatalogSearchSignal,
@@ -2002,13 +2132,20 @@ fun MultiServerWorkspaceScreen(
             },
             onClearCache = { runDownloadAction { clearPlaybackCache(snapshot.epoch, active) } },
             onDismiss = { showDownloads = false },
+            onGoToLibrary = { currentTab = WorkspaceTab.LIBRARY },
         )
     }
     if (showPlaylists && canDownload && active.playlists) {
         PlaylistsSheet(
-            personalLibrary, snapshot.epoch, active, playlistTrack,
-            currentPlayback?.queue?.items.orEmpty().map { PlaybackTrack(it.trackId, it.title, it.artist) },
-            playAsset,
+            library = personalLibrary,
+            epoch = snapshot.epoch,
+            profile = active,
+            trackToAdd = playlistTrack,
+            queueTracks = currentPlayback?.queue?.items.orEmpty().map { PlaybackTrack(it.trackId, it.title, it.artist) },
+            onPlay = playAsset,
+            isOffline = !canDownload,
+            downloadedTrackIds = completeIds,
+            onGoToLibrary = { currentTab = WorkspaceTab.LIBRARY },
         ) {
             showPlaylists = false
             playlistsRefreshSignal++
@@ -2026,12 +2163,23 @@ fun MultiServerWorkspaceScreen(
             },
             onPlay = playAsset,
             onDismiss = { showFavorites = false },
+            isOffline = !canDownload,
+            downloadedTrackIds = completeIds,
+            onGoToLibrary = { currentTab = WorkspaceTab.LIBRARY },
         )
     }
     if (showPlayHistory && localData) {
-        PlayHistorySheet(playEvents, catalogBrowser, snapshot.epoch, active, canDownload, onRequestHistorySync) {
-            showPlayHistory = false
-        }
+        PlayHistorySheet(
+            playEvents = playEvents,
+            catalog = catalogBrowser,
+            epoch = snapshot.epoch,
+            profile = active,
+            online = canDownload,
+            onRequestSync = onRequestHistorySync,
+            onDismiss = { showPlayHistory = false },
+            downloadedTrackIds = completeIds,
+            onGoToLibrary = { currentTab = WorkspaceTab.LIBRARY },
+        )
     }
     downloadTrack?.let { track ->
         if (canDownload) {

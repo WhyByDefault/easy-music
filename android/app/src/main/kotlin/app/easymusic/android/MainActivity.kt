@@ -10,10 +10,21 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +43,7 @@ import app.easymusic.android.ui.EasyMusicTheme
 import app.easymusic.android.ui.MultiServerWorkspaceScreen
 import app.easymusic.android.ui.ServerOnboardingScreen
 import app.easymusic.android.ui.ThemePreferenceStore
+import app.easymusic.android.ui.components.EasyMusicAccountCard
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -53,7 +65,7 @@ class MainActivity : ComponentActivity() {
             val isDarkTheme = theme.isDark(isSystemInDarkTheme())
             EasyMusicTheme(darkTheme = isDarkTheme) {
                 var snapshot by remember { mutableStateOf(sessionCoordinator.currentSnapshot()) }
-                var addingServer by rememberSaveable { mutableStateOf(snapshot.activeServer == null) }
+                var addingServer by rememberSaveable { mutableStateOf(false) }
                 var pendingAddAddress by rememberSaveable { mutableStateOf("") }
                 var cleanupIncomplete by remember { mutableStateOf(false) }
                 var restoringLogin by remember { mutableStateOf(sessionCoordinator.isLoginInProgress()) }
@@ -106,26 +118,65 @@ class MainActivity : ComponentActivity() {
                 }
 
                 if (restoringLogin) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("正在核验账号") }
-                } else if (addingServer || snapshot.activeServer == null) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("正在核验账号") }
+                    }
+                } else if (addingServer) {
                     ServerOnboardingScreen(
                         prober = serverProber,
                         coordinator = sessionCoordinator,
                         initialAddress = pendingAddAddress,
+                        savedServers = snapshot.servers,
+                        onSelectSavedServer = { instanceId ->
+                            sessionCoordinator.switchServer(instanceId)
+                            publishSnapshot()
+                            pendingAddAddress = ""
+                            addingServer = false
+                        },
+                        isNetworkAvailable = playbackController.currentState().networkAvailable,
                         onLoginSuccess = { _ ->
                             publishSnapshot()
                             pendingAddAddress = ""
                             addingServer = false
                         },
-                        onCancel = if (snapshot.activeServer != null) {
-                            {
-                                pendingAddAddress = ""
-                                addingServer = false
-                            }
-                        } else {
-                            null
+                        onCancel = {
+                            pendingAddAddress = ""
+                            addingServer = false
                         },
                     )
+                } else if (snapshot.activeServer == null) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .safeDrawingPadding()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.nav_mine),
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            EasyMusicAccountCard(
+                                displayName = "未登录",
+                                subtitle = "连接音乐服务器",
+                                isSignedIn = false,
+                                onLogoutClick = {},
+                                onSignInClick = {
+                                    pendingAddAddress = ""
+                                    addingServer = true
+                                },
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Text(
+                                text = "登录后查看收藏、歌单和离线下载",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 } else {
                     key(snapshot.epoch, snapshot.activeServer?.partitionKey) {
                         MultiServerWorkspaceScreen(
@@ -153,7 +204,7 @@ class MainActivity : ComponentActivity() {
                                 publishSnapshot()
                                 if (snapshot.activeServer == null) {
                                     pendingAddAddress = ""
-                                    addingServer = true
+                                    addingServer = false
                                 }
                             },
                             onAddServer = { prefill ->

@@ -6,16 +6,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -30,9 +34,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.easymusic.android.session.ScopedCallResult
+import app.easymusic.android.ui.components.EasyMusicTrackRow
 import kotlinx.coroutines.launch
 
 /** 展示当前账号的在线收藏。调用方切换账号时关闭面板。 */
@@ -43,6 +49,9 @@ internal fun FavoritesSheet(
     remove: suspend (trackId: String) -> ScopedCallResult<Unit>,
     onPlay: (AssetTrack) -> Unit,
     onDismiss: () -> Unit,
+    isOffline: Boolean = false,
+    downloadedTrackIds: Set<String> = emptySet(),
+    onGoToLibrary: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var tracks by remember { mutableStateOf(emptyList<AssetTrack>()) }
@@ -75,48 +84,101 @@ internal fun FavoritesSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.background,
     ) {
         LazyColumn(
-            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.86f),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.88f),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("收藏", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = onDismiss) { Text("收起") }
-                }
-                if (tracks.isEmpty() && nextCursor == null && !loading && !loadFailed) {
-                    Text("暂无收藏，可从曲库加入喜欢的曲目")
-                }
-            }
-            items(tracks, key = AssetTrack::trackId) { track ->
                 Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(track.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        val status = when (track.status) {
-                            "active" -> ""
-                            "delisted" -> "已下架"
-                            "missing" -> "曲目缺失"
-                            else -> "暂不可用"
-                        }
-                        val label = listOf(track.artist, status).filter(String::isNotBlank).joinToString(" · ")
-                        if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.bodySmall)
-                        if (removeFailed == track.trackId) {
-                            Text("取消收藏失败，请重试", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                    if (track.status == "active") {
-                        TextButton(
-                            modifier = Modifier.semantics { contentDescription = "播放 ${track.title}" },
-                            onClick = { onPlay(track) },
-                        ) { Text("播放") }
-                    }
+                    Text(
+                        text = "我的收藏",
+                        modifier = Modifier.weight(1f),
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
                     TextButton(
-                        modifier = Modifier.semantics { contentDescription = "取消收藏 ${track.title}" },
+                        onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("收起") }
+                }
+            }
+
+            if (tracks.isEmpty() && nextCursor == null && !loading && !loadFailed) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = "还没有收藏歌曲",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "可在曲库或播放器中点喜欢，将常听曲目加入收藏。",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (onGoToLibrary != null) {
+                                Spacer(Modifier.height(8.dp))
+                                TextButton(
+                                    onClick = {
+                                        onDismiss()
+                                        onGoToLibrary()
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("去曲库看看") }
+                            }
+                        }
+                    }
+                }
+            }
+
+            items(tracks, key = AssetTrack::trackId) { track ->
+                val isDownloaded = track.trackId in downloadedTrackIds
+                val statusLabel = when (track.status) {
+                    "active" -> when {
+                        isOffline && isDownloaded -> "可离线播放"
+                        isOffline -> "离线不可播"
+                        isDownloaded -> "已离线"
+                        else -> ""
+                    }
+                    "delisted" -> "已下架"
+                    "missing" -> "曲目缺失"
+                    else -> "暂不可用"
+                }
+                val unavailable = track.status != "active" || (isOffline && !isDownloaded)
+                val subtitle = buildList {
+                    if (track.artist.isNotBlank()) add(track.artist)
+                    if (statusLabel.isNotBlank()) add(statusLabel)
+                    if (removeFailed == track.trackId) add("取消收藏失败，请重试")
+                }.joinToString(" · ")
+
+                EasyMusicTrackRow(
+                    title = track.title,
+                    subtitle = subtitle.ifBlank { "未知艺人" },
+                    onClick = { if (!unavailable) onPlay(track) },
+                    isUnavailable = unavailable,
+                ) {
+                    TextButton(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .semantics { contentDescription = "取消收藏 ${track.title}" },
                         enabled = !loading && track.trackId !in removing,
                         onClick = {
                             removing = removing + track.trackId
@@ -133,22 +195,43 @@ internal fun FavoritesSheet(
                                 }
                             }
                         },
-                    ) { Text("取消收藏") }
+                    ) { Text("取消收藏", fontSize = 13.sp) }
                 }
-                HorizontalDivider()
             }
+
             item {
                 if (loading) {
-                    CircularProgressIndicator()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        CircularProgressIndicator()
+                    }
                 } else if (loadFailed || nextCursor != null) {
-                    if (loadFailed) Text("收藏读取失败，请重试", color = MaterialTheme.colorScheme.error)
-                    TextButton(
-                        enabled = removing.isEmpty(),
-                        onClick = {
-                            loading = true
-                            scope.launch { loadPage(nextCursor) }
-                        },
-                    ) { Text(if (loadFailed) "重试" else "加载更多") }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        if (loadFailed) {
+                            Text(
+                                text = "收藏读取失败，请重试",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        TextButton(
+                            enabled = removing.isEmpty(),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            onClick = {
+                                loading = true
+                                scope.launch { loadPage(nextCursor) }
+                            },
+                        ) { Text(if (loadFailed) "重试" else "加载更多") }
+                    }
                 }
             }
         }

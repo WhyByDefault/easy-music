@@ -1,46 +1,44 @@
 package app.easymusic.android.ui
 
 import CatalogLyrics
-import android.graphics.BitmapFactory
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.easymusic.android.downloads.DownloadEntry
 import app.easymusic.android.downloads.DownloadStatus
 import app.easymusic.android.playback.AudioQuality
 import app.easymusic.android.playback.PlaybackTrack
-import java.io.File
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import app.easymusic.android.ui.components.EasyMusicTextField
+import app.easymusic.android.ui.components.EasyMusicTrackRow
+import app.easymusic.android.ui.components.rememberLocalCoverBitmap
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,6 +52,7 @@ internal fun DownloadsSheet(
     onRemove: (DownloadEntry) -> Unit,
     onClearCache: () -> Unit,
     onDismiss: () -> Unit,
+    onGoToLibrary: (() -> Unit)? = null,
 ) {
     var query by remember { mutableStateOf("") }
     var pendingRemoval by remember { mutableStateOf<DownloadEntry?>(null) }
@@ -68,66 +67,154 @@ internal fun DownloadsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.background,
     ) {
         LazyColumn(
-            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.9f),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.9f),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("下载", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = onDismiss) { Text("收起") }
-                }
-                Text("已下载 $completed 首 · 共占用 ${formatDownloadSize(used)}")
-                TextButton(onClick = onClearCache) { Text("清除播放缓存") }
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("搜索下载") },
-                    singleLine = true,
-                )
-                if (filtered.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        if (entries.isEmpty()) "暂无下载" else "没有匹配的下载",
-                        Modifier.padding(vertical = 12.dp),
+                        text = "离线下载",
+                        modifier = Modifier.weight(1f),
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("收起") }
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "已下载 $completed 首 · 共占用 ${formatDownloadSize(used)}",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = if (canDownload) {
+                                    "已完成曲目断网也可直接播放"
+                                } else {
+                                    "当前处于离线模式，仅已完成曲目可离线播放"
+                                },
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = onClearCache,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("清除播放缓存", fontSize = 13.sp) }
+                    }
+                }
+                if (entries.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    EasyMusicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = "搜索下载",
                     )
                 }
             }
+
+            if (filtered.isEmpty()) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = if (entries.isEmpty()) "暂无离线下载" else "没有匹配的下载",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = if (entries.isEmpty()) {
+                                    "可在曲库或播放器中选择曲目下载，完成后离线也能播放。"
+                                } else {
+                                    "换个关键词试试，或清空搜索查看全部已下载曲目。"
+                                },
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (entries.isEmpty() && canDownload && onGoToLibrary != null) {
+                                Spacer(Modifier.height(8.dp))
+                                TextButton(
+                                    onClick = {
+                                        onDismiss()
+                                        onGoToLibrary()
+                                    },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                ) { Text("去曲库下载") }
+                            }
+                        }
+                    }
+                }
+            }
+
             items(filtered, key = { it.track.trackId }) { entry ->
                 val isComplete = entry.status == DownloadStatus.COMPLETED
                 val inProgress = entry.status in setOf(DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING)
-                Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                val cover = rememberLocalCoverBitmap(entry.coverFile)
+                val statusText = when (entry.status) {
+                    DownloadStatus.QUEUED -> "排队中 · 离线不可播"
+                    DownloadStatus.DOWNLOADING -> "下载中 · ${formatDownloadSize(entry.downloadedBytes)}"
+                    DownloadStatus.PAUSED -> "已暂停 · ${formatDownloadSize(entry.downloadedBytes)} · 离线不可播"
+                    DownloadStatus.COMPLETED -> "可离线播放 · ${formatDownloadSize(entry.downloadedBytes)}"
+                }
+                val subtitle = buildList {
+                    add("${entry.track.artist} · ${entry.quality.shortLabel}")
+                    add(statusText)
+                    entry.errorDetail?.takeIf(String::isNotBlank)?.let(::add)
+                }.joinToString(" · ")
+
+                EasyMusicTrackRow(
+                    title = entry.track.title,
+                    subtitle = subtitle,
+                    cover = cover,
+                    onClick = { if (isComplete) onPlay(entry.track) },
+                    isUnavailable = !isComplete && !canDownload,
                 ) {
-                    DownloadCover(entry.coverFile)
-                    Column(Modifier.weight(1f)) {
-                        Text(entry.track.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            "${entry.track.artist} · ${entry.quality.shortLabel}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Text(
-                            when (entry.status) {
-                                DownloadStatus.QUEUED -> "排队中"
-                                DownloadStatus.DOWNLOADING -> "下载中 · ${formatDownloadSize(entry.downloadedBytes)}"
-                                DownloadStatus.PAUSED -> "已暂停 · ${formatDownloadSize(entry.downloadedBytes)}"
-                                DownloadStatus.COMPLETED -> "可离线播放 · ${formatDownloadSize(entry.downloadedBytes)}"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        entry.errorDetail?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        }
-                    }
                     when {
-                        isComplete -> TextButton(onClick = { onPlay(entry.track) }) { Text("播放") }
-                        inProgress -> TextButton(onClick = { onCancel(entry) }) { Text("取消下载") }
-                        else -> TextButton(onClick = { onResume(entry) }, enabled = canDownload) { Text("继续下载") }
+                        isComplete -> TextButton(
+                            onClick = { onPlay(entry.track) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("播放", fontSize = 13.sp) }
+                        inProgress -> TextButton(
+                            onClick = { onCancel(entry) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("取消", fontSize = 13.sp) }
+                        else -> TextButton(
+                            onClick = { onResume(entry) },
+                            enabled = canDownload,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("继续", fontSize = 13.sp) }
                     }
                     PlaybackItemMenu(label = "${entry.track.title}，更多下载操作") { dismiss ->
                         if (isComplete) {
@@ -152,12 +239,20 @@ internal fun DownloadsSheet(
             title = { Text("删除下载？") },
             text = { Text("删除「${entry.track.title}」在当前设备的下载。仍可访问的曲目可以重新下载。") },
             confirmButton = {
-                TextButton(onClick = {
-                    pendingRemoval = null
-                    onRemove(entry)
-                }) { Text("删除下载") }
+                TextButton(
+                    onClick = {
+                        pendingRemoval = null
+                        onRemove(entry)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("删除下载") }
             },
-            dismissButton = { TextButton(onClick = { pendingRemoval = null }) { Text("取消") } },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingRemoval = null },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("取消") }
+            },
         )
     }
 
@@ -171,7 +266,12 @@ internal fun DownloadsSheet(
                     items(lines) { line -> Text(line) }
                 }
             },
-            confirmButton = { TextButton(onClick = { lyricsEntry = null }) { Text("关闭") } },
+            confirmButton = {
+                TextButton(
+                    onClick = { lyricsEntry = null },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("关闭") }
+            },
         )
     }
 }
@@ -192,34 +292,24 @@ internal fun DownloadQualityDialog(
         text = {
             Column {
                 ordered.forEach { quality ->
-                    TextButton(onClick = { onChoose(quality) }, modifier = Modifier.fillMaxWidth()) {
+                    TextButton(
+                        onClick = { onChoose(quality) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
                         Text(quality.label)
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text("取消") }
+        },
     )
-}
-
-@Composable
-private fun DownloadCover(file: File?) {
-    var image by remember(file) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(file) {
-        image = withContext(Dispatchers.IO) {
-            file?.let {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(it.path, bounds)
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@let null
-                var sample = 1
-                while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 192) sample *= 2
-                BitmapFactory.decodeFile(
-                    it.path, BitmapFactory.Options().apply { inSampleSize = sample },
-                )?.asImageBitmap()
-            }
-        }
-    }
-    image?.let { Image(it, contentDescription = null, modifier = Modifier.size(48.dp)) }
 }
 
 private fun CatalogLyrics.savedLyricLines(): List<String> =

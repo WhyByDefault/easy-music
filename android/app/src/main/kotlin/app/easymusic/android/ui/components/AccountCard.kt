@@ -44,7 +44,7 @@ import app.easymusic.android.R
 fun EasyMusicAccountCard(
     displayName: String,
     subtitle: String,
-    statusText: String,
+    statusText: String = "",
     isSignedIn: Boolean,
     onLogoutClick: () -> Unit,
     onSignInClick: () -> Unit,
@@ -107,6 +107,7 @@ fun EasyMusicAccountCard(
                     OutlinedButton(
                         onClick = onLogoutClick,
                         modifier = Modifier.heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(24.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp),
                         border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.42f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.onSurface),
@@ -117,23 +118,26 @@ fun EasyMusicAccountCard(
                     Button(
                         onClick = onSignInClick,
                         modifier = Modifier.heightIn(min = 48.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        shape = RoundedCornerShape(24.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
                     ) {
                         Text("登录服务器", fontSize = 13.sp)
                     }
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Spacer(Modifier.width(66.dp))
-                Text(
-                    text = statusText,
-                    fontSize = 12.sp,
-                    color = if (isSignedIn) colors.primary else colors.error,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (statusText.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.width(66.dp))
+                    Text(
+                        text = statusText,
+                        fontSize = 12.sp,
+                        color = if (isSignedIn) colors.primary else colors.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

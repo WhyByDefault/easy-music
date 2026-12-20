@@ -97,6 +97,7 @@ fun CatalogLibrarySection(
     onSwitchToAccountTab: () -> Unit,
     modifier: Modifier = Modifier,
     isOffline: Boolean = false,
+    downloadedTrackIds: Set<String> = emptySet(),
     downloadsAvailable: Boolean = false,
     onOpenDownloads: () -> Unit = {},
     focusSearchSignal: Int = 0,
@@ -1000,6 +1001,8 @@ fun CatalogLibrarySection(
                                     CatalogTrackRow(
                                         track = track,
                                         isCurrentPlaying = track.id == playingTrackId,
+                                        isOffline = isOffline,
+                                        isDownloaded = track.id in downloadedTrackIds,
                                         onPlay = {
                                             cancelPlayAll()
                                             val playable = tracks.filter { it.status != "unavailable" }
@@ -1175,6 +1178,8 @@ private fun CatalogGroupRow(
 private fun CatalogTrackRow(
     track: MemberTrack,
     isCurrentPlaying: Boolean,
+    isOffline: Boolean,
+    isDownloaded: Boolean,
     onPlay: () -> Unit,
     onPlayNext: () -> Unit,
     onAppend: () -> Unit,
@@ -1185,11 +1190,16 @@ private fun CatalogTrackRow(
     val title = track.metadata.title.value
     val artist = track.metadata.artists?.value?.joinToString(" / ").orEmpty().ifBlank { "未知艺人" }
     val album = track.metadata.album?.value?.takeIf { it.isNotBlank() }
-    val unavailable = track.status == "unavailable"
+    val unavailable = track.status == "unavailable" || (isOffline && !isDownloaded)
     val metaLine = buildList {
         add(artist)
         if (album != null) add(album)
-        if (unavailable) add("暂不可用")
+        when {
+            track.status == "unavailable" -> add("暂不可用")
+            isOffline && isDownloaded -> add("可离线播放")
+            isOffline -> add("离线不可播")
+            isDownloaded -> add("已离线")
+        }
     }.joinToString(" · ")
 
     EasyMusicTrackRow(
