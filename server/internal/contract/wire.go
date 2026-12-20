@@ -67,12 +67,16 @@ type HealthStatus struct {
 }
 
 type ServiceInfo struct {
-	APIVersion string  `json:"apiVersion"`
-	Version    string  `json:"version"`
-	Audio      bool    `json:"audio"`
-	Transcode  *bool   `json:"transcode,omitempty"`
-	Relay      *bool   `json:"relay,omitempty"`
-	InstanceID *string `json:"instanceId,omitempty"`
+	APIVersion            string  `json:"apiVersion"`
+	Version               string  `json:"version"`
+	Audio                 bool    `json:"audio"`
+	Transcode             *bool   `json:"transcode,omitempty"`
+	Relay                 *bool   `json:"relay,omitempty"`
+	InstanceID            *string `json:"instanceId,omitempty"`
+	Favorites             *bool   `json:"favorites,omitempty"`
+	Playlists             *bool   `json:"playlists,omitempty"`
+	PlaylistSubscriptions *bool   `json:"playlistSubscriptions,omitempty"`
+	PlaylistCopy          *bool   `json:"playlistCopy,omitempty"`
 }
 
 type FieldError struct {
@@ -404,4 +408,50 @@ type AdminDiagnostics struct {
 	Config          []AdminConfigEntry     `json:"config"`
 	DegradedSources []AdminDegradedSource  `json:"degradedSources"`
 	RecentErrors    []AdminDiagnosticError `json:"recentErrors"`
+}
+
+type AssetTrack struct {
+	TrackID string `json:"trackId"`
+	Title   string `json:"title"`
+	Artist  string `json:"artist"`
+	Status  string `json:"status"`
+}
+
+type FavoritePage struct {
+	Items      []AssetTrack `json:"items"`
+	NextCursor *string      `json:"nextCursor,omitempty"`
+}
+
+type PlaylistSummary struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Public      bool   `json:"public"`
+	Version     int64  `json:"version"`
+	Owned       bool   `json:"owned"`
+	Subscribed  bool   `json:"subscribed"`
+	HasCover    bool   `json:"hasCover"`
+}
+
+type PlaylistPage struct {
+	Items      []PlaylistSummary `json:"items"`
+	NextCursor *string           `json:"nextCursor,omitempty"`
+}
+
+type PlaylistDetail struct {
+	Playlist PlaylistSummary `json:"playlist"`
+	Tracks   []AssetTrack    `json:"tracks"`
+}
+
+type PlaylistCreate struct {
+	Title       string `json:"title"`
+	Description string `json:"description"`
+}
+
+type PlaylistUpdate struct {
+	Version     int64    `json:"version"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Public      bool     `json:"public"`
+	TrackIds    []string `json:"trackIds"`
 }

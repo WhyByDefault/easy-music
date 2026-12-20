@@ -30,7 +30,7 @@ fun main() {
             audio = true,
             transcode = true,
             relay = false,
-            instanceId = "em_0123456789abcdef0123456789abcdef",
+            instanceId = "em_0123456789abcdef0123456789abcdef", favorites = null, playlists = null, playlistSubscriptions = null, playlistCopy = null,
         ),
     )
     check(realResult is ServerProbeResult.Compatible) { "真实后台应判兼容: $realResult" }
@@ -39,14 +39,14 @@ fun main() {
 
     val minimalResult = evaluateServiceInfo(
         httpsAddr,
-        ServiceInfo(apiVersion = "v1", version = "compat-1", audio = true, transcode = null, relay = null, instanceId = null),
+        ServiceInfo(apiVersion = "v1", version = "compat-1", audio = true, transcode = null, relay = null, instanceId = null, favorites = null, playlists = null, playlistSubscriptions = null, playlistCopy = null),
     )
     check(minimalResult is ServerProbeResult.Compatible) { "缺省可选能力的兼容后台应判兼容: $minimalResult" }
     check(!minimalResult.server.transcode && !minimalResult.server.relay && minimalResult.server.instanceId == null)
 
     val badVersion = evaluateServiceInfo(
         httpsAddr,
-        ServiceInfo(apiVersion = "v2", version = "2.0.0", audio = true, transcode = true, relay = false, instanceId = null),
+        ServiceInfo(apiVersion = "v2", version = "2.0.0", audio = true, transcode = true, relay = false, instanceId = null, favorites = null, playlists = null, playlistSubscriptions = null, playlistCopy = null),
         requestIdHeader = "req-v2",
     )
     check(badVersion is ServerProbeResult.Failure && badVersion.error is ServerProbeError.Incompatible)
@@ -54,7 +54,7 @@ fun main() {
 
     val noAudio = evaluateServiceInfo(
         httpsAddr,
-        ServiceInfo(apiVersion = "v1", version = "0.1.0", audio = false, transcode = false, relay = false, instanceId = null),
+        ServiceInfo(apiVersion = "v1", version = "0.1.0", audio = false, transcode = false, relay = false, instanceId = null, favorites = null, playlists = null, playlistSubscriptions = null, playlistCopy = null),
     )
     check(noAudio is ServerProbeResult.Failure && noAudio.error is ServerProbeError.Incompatible)
 

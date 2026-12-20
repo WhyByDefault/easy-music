@@ -74,6 +74,10 @@ data class SavedServerProfile(
     val account: SavedAccountSummary,
     val health: SessionHealth = SessionHealth.ACTIVE,
     val currentSessionId: String? = null,
+    val favorites: Boolean = false,
+    val playlists: Boolean = false,
+    val playlistSubscriptions: Boolean = false,
+    val playlistCopy: Boolean = false,
 ) {
     val partitionKey: PartitionKey
         get() = PartitionKey(instanceId = instanceId, userId = account.userId)
@@ -243,6 +247,10 @@ class SessionCoordinator(
                     audio = server.audio,
                     transcode = server.transcode,
                     relay = server.relay,
+                    favorites = server.favorites,
+                    playlists = server.playlists,
+                    playlistSubscriptions = server.playlistSubscriptions,
+                    playlistCopy = server.playlistCopy,
                     account = SavedAccountSummary(
                         userId = payload.user.id,
                         username = payload.user.username,
@@ -329,6 +337,10 @@ class SessionCoordinator(
                 audio = existing.audio,
                 transcode = existing.transcode,
                 relay = existing.relay,
+                favorites = existing.favorites,
+                playlists = existing.playlists,
+                playlistSubscriptions = existing.playlistSubscriptions,
+                playlistCopy = existing.playlistCopy,
                 instanceId = existing.instanceId,
             )
         }
@@ -391,6 +403,10 @@ class SessionCoordinator(
                 audio = detected.audio,
                 transcode = detected.transcode,
                 relay = detected.relay,
+                favorites = detected.favorites,
+                playlists = detected.playlists,
+                playlistSubscriptions = detected.playlistSubscriptions,
+                playlistCopy = detected.playlistCopy,
                 health = nextHealth,
                 currentSessionId = null,
             )
@@ -1267,6 +1283,10 @@ class SessionCoordinator(
                 "audio" to p.audio,
                 "transcode" to p.transcode,
                 "relay" to p.relay,
+                "favorites" to p.favorites,
+                "playlists" to p.playlists,
+                "playlistSubscriptions" to p.playlistSubscriptions,
+                "playlistCopy" to p.playlistCopy,
                 "userId" to p.account.userId,
                 "username" to p.account.username,
                 "displayName" to p.account.displayName,
@@ -1313,6 +1333,10 @@ class SessionCoordinator(
                     audio = (obj["audio"] as? Boolean) ?: true,
                     transcode = (obj["transcode"] as? Boolean) ?: false,
                     relay = (obj["relay"] as? Boolean) ?: false,
+                    favorites = (obj["favorites"] as? Boolean) ?: false,
+                    playlists = (obj["playlists"] as? Boolean) ?: false,
+                    playlistSubscriptions = (obj["playlistSubscriptions"] as? Boolean) ?: false,
+                    playlistCopy = (obj["playlistCopy"] as? Boolean) ?: false,
                     account = SavedAccountSummary(
                         userId = userId,
                         username = username,

@@ -11,11 +11,15 @@ import (
 
 // Capabilities 描述当前实例真实可用的公开能力开关。
 type Capabilities struct {
-	Version    string
-	Audio      bool
-	Transcode  bool
-	Relay      bool
-	InstanceID string
+	Version               string
+	Audio                 bool
+	Transcode             bool
+	Relay                 bool
+	InstanceID            string
+	Favorites             bool
+	Playlists             bool
+	PlaylistSubscriptions bool
+	PlaylistCopy          bool
 }
 
 // HTTPOptions 提供正式 HTTP 入口的依赖。
@@ -47,12 +51,16 @@ func NewHTTPHandler(opts HTTPOptions) http.Handler {
 		instanceID = &id
 	}
 	infoPayload := contract.ServiceInfo{
-		APIVersion: "v1",
-		Version:    version,
-		Audio:      opts.Capabilities.Audio,
-		Transcode:  &transcode,
-		Relay:      &relay,
-		InstanceID: instanceID,
+		APIVersion:            "v1",
+		Version:               version,
+		Audio:                 opts.Capabilities.Audio,
+		Transcode:             &transcode,
+		Relay:                 &relay,
+		InstanceID:            instanceID,
+		Favorites:             &opts.Capabilities.Favorites,
+		Playlists:             &opts.Capabilities.Playlists,
+		PlaylistSubscriptions: &opts.Capabilities.PlaylistSubscriptions,
+		PlaylistCopy:          &opts.Capabilities.PlaylistCopy,
 	}
 
 	mux.HandleFunc("GET /v1/health", readinessHandler(opts.DataDir, opts.DBDir, opts.Store, contract.HealthStatus{Ready: true}, true))

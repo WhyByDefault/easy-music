@@ -31,6 +31,10 @@ data class DetectedServer(
     val transcode: Boolean,
     val relay: Boolean,
     val instanceId: String? = null,
+    val favorites: Boolean = false,
+    val playlists: Boolean = false,
+    val playlistSubscriptions: Boolean = false,
+    val playlistCopy: Boolean = false,
 )
 
 sealed interface ServerProbeError {
@@ -98,6 +102,10 @@ fun evaluateServiceInfo(
             transcode = info.transcode ?: false,
             relay = info.relay ?: false,
             instanceId = info.instanceId?.takeIf { it.isNotBlank() },
+            favorites = info.favorites ?: false,
+            playlists = info.playlists ?: false,
+            playlistSubscriptions = info.playlistSubscriptions ?: false,
+            playlistCopy = info.playlistCopy ?: false,
         )
     )
 }
