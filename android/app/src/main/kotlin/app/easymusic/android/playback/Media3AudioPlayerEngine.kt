@@ -285,14 +285,16 @@ private class ProtectedAudioInput(
 
         override fun getUri(): Uri? = uri
 
-        override fun close() = sanitizedIo {
-            try {
-                localFile?.close()
-            } finally {
-                localFile = null
-                if (uri != null) {
-                    uri = null
-                    transferEnded()
+        override fun close() {
+            sanitizedIo {
+                try {
+                    localFile?.close()
+                } finally {
+                    localFile = null
+                    if (uri != null) {
+                        uri = null
+                        transferEnded()
+                    }
                 }
             }
         }
