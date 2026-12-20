@@ -124,7 +124,7 @@ fun MiniPlayerBar(
                     isHighlighted = state.status == PlaybackStatus.PLAYING,
                 )
                 if (progress > 0f) {
-                    val progressColor = FavoriteGreen
+                    val progressColor = colors.primary
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val strokeWidth = 2.dp.toPx()
                         val half = strokeWidth / 2f

@@ -1074,21 +1074,27 @@ fun MultiServerWorkspaceScreen(
         }
     }
 
-    // 状态栏图标深浅跟随全屏播放器与浅色歌词页
+    // 系统栏图标深浅跟随全屏播放器与浅色歌词页
     val hostView = LocalView.current
-    val darkStatusBarBackdrop = if (playerFraction > 0.28f) {
+    val darkSystemBarBackdrop = if (playerFraction > 0.28f) {
         !(lyricStyle == LyricStyleOption.LIGHT_LIGHTWEIGHT && playerPagerState.currentPage == 2)
     } else {
         isDarkTheme
     }
-    LaunchedEffect(hostView, darkStatusBarBackdrop) {
+    LaunchedEffect(hostView, darkSystemBarBackdrop) {
         val window = hostView.context.findActivity()?.window ?: return@LaunchedEffect
-        WindowCompat.getInsetsController(window, hostView).isAppearanceLightStatusBars = !darkStatusBarBackdrop
+        WindowCompat.getInsetsController(window, hostView).apply {
+            isAppearanceLightStatusBars = !darkSystemBarBackdrop
+            isAppearanceLightNavigationBars = !darkSystemBarBackdrop
+        }
     }
     DisposableEffect(hostView, isDarkTheme) {
         onDispose {
             val window = hostView.context.findActivity()?.window ?: return@onDispose
-            WindowCompat.getInsetsController(window, hostView).isAppearanceLightStatusBars = !isDarkTheme
+            WindowCompat.getInsetsController(window, hostView).apply {
+                isAppearanceLightStatusBars = !isDarkTheme
+                isAppearanceLightNavigationBars = !isDarkTheme
+            }
         }
     }
 
@@ -1218,7 +1224,6 @@ fun MultiServerWorkspaceScreen(
                         downloadsAvailable = localData,
                         serverName = active.address.displayUrl,
                         accountLabel = active.account.displayName,
-                        isDarkTheme = isDarkTheme,
                         reduceMotion = reduceMotion,
                         canResume = canDownload || currentPlayback?.queue?.currentItem?.trackId in completeIds,
                     )
@@ -2215,7 +2220,6 @@ fun MultiServerWorkspaceScreen(
         PlayerModalSheets(
             sheet = currentSheet,
             playback = currentPlayback,
-            coverBitmap = currentCoverBitmap,
             lyricsState = currentLyricsState,
             offsetMs = lyricOffsets[activeTrackId] ?: 0L,
             onOffsetChange = { lyricOffsets[activeTrackId] = it },

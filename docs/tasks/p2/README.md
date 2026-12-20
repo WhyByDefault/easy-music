@@ -5,10 +5,12 @@
 ## P2-01 原型交接
 
 - **确认截点**　[PR #47](https://github.com/yongchangsong/easy-music/pull/47) 合并提交 `1d8c851`，维护者确认 [M0-H 手机竖屏基线](../../../android/DESIGN.md)。[验收评论](https://github.com/yongchangsong/easy-music/issues/32#issuecomment-7868789153)记录分支通过、主干复检取消。临时启用授权已结束，日常只做本地检查。
-- **复现**　[源码、归档命令与真机矩阵](../../../prototypes/m0-h/README.md) · [固定清单](../../../prototypes/m0-h/archive.json)。运行 `./scripts/local.sh --prototype`。双后台、队列恢复、离线状态均使用合成数据。正式认证、音频、设备能力及完整 A13 须另验。时间主题和四时段风景沿用设计文档的待核对标记。
+- **复现**　[源码、归档命令与真机矩阵](../../../prototypes/m0-h/README.md) · [固定清单](../../../prototypes/m0-h/archive.json)。运行 `./scripts/local.sh --prototype`。双后台、队列恢复、离线状态均使用合成数据。正式认证、音频、设备能力及完整 A13 须另验。时间主题和四时段风景已确认延期，见[增量规格](../../specs/p2-h-refinement.md)。
 - **接手**　依赖图中下一项为 [#33](https://github.com/yongchangsong/easy-music/issues/33)。先核对本地提交、工作树和任务实际状态，不重复实施。交接不授予启动后续开发的权限。
 
 ## 任务与依赖
+
+M0-H 0.3.1 细节接入及联合验收范围已确认，见[正式增量规格](../../specs/p2-h-refinement.md)。第一批 P2-16–P2-19 对应 T01–T04，作为 [#46](https://github.com/WhyByDefault/easy-music/issues/46) 的子任务按顺序推进。实施时先明确选择 [#50](https://github.com/WhyByDefault/easy-music/issues/50) 的首页续播、全屏播放、切歌及收起真机检查点；P2-19 统一收口 A13、A14 的剩余验收。
 
 | 编号 | 任务 | 直接前置 | 可演示成果 | 验收 | GitHub |
 | --- | --- | --- | --- | --- | --- |
@@ -27,6 +29,10 @@
 | [P2-13](../../../.scratch/p2/issues/13-events.md) | 重连按原账号补报有效播放 | 11 | 稳定标识幂等回读，明确拒绝的单条不阻塞其他记录，未知批次失败原样重试 | A12 | [#44](https://github.com/yongchangsong/easy-music/issues/44) |
 | [P2-14](../../../.scratch/p2/issues/14-accessibility.md) | 完成三导航与无障碍体验 | 07、08、10、11 | 从首页恢复收听，贯通音乐库和我的，覆盖主题、大字体与读屏 | A13 | [#45](https://github.com/yongchangsong/easy-music/issues/45) |
 | [P2-15](../../../.scratch/p2/issues/15-acceptance.md) | 联合验收多后台和真机离线 | 12、13、14 | 独立兼容后台联调，真机从首次安装到锁屏、断网重启、换后台和重连回读 | A14 | [#46](https://github.com/yongchangsong/easy-music/issues/46) |
+| [P2-16](../../../.scratch/p2/issues/16-h-theme-player.md) | 接入 H 主题与稳定播放器 | 无 | 真机首页续播、全屏切歌及收起，随后覆盖四栏主题、小屏和大字体 | [A05、A06、A13 验收记录](../../development/p2-16-android.md) | [#50](https://github.com/WhyByDefault/easy-music/issues/50) |
+| [P2-17](../../../.scratch/p2/issues/17-h-accessibility.md) | 完善真机读屏、歌词与队列操作 | 16 | TalkBack 完成导航、播放、歌词跳转及真实队列和资产操作 | A06、A07、A08、A13 | [#51](https://github.com/WhyByDefault/easy-music/issues/51) |
+| [P2-18](../../../.scratch/p2/issues/18-h-download-feedback.md) | 完善真实下载状态与操作反馈 | 17 | 真机多任务下载、取消结果朗读、断网恢复及离线搜索播放 | A09、A10、A11、A13 | [#52](https://github.com/WhyByDefault/easy-music/issues/52) |
+| [P2-19](../../../.scratch/p2/issues/19-h-device-acceptance.md) | 完成 P2 正式客户端联合真机验收 | 18 | 真机完整 P2 业务路径及 #46 剩余项的验收证据和裁决 | A01、A02、A03、A04、A05、A06、A07、A08、A09、A10、A11、A12、A13、A14 | [#53](https://github.com/WhyByDefault/easy-music/issues/53) |
 
 01 使用合成数据和模拟状态走查。维护者确认导航和核心流程后，02 开始实现首次连接。原型验收与实际设备功能验收分别记录。
 

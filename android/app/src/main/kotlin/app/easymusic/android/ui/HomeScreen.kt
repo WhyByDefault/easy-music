@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -83,6 +84,7 @@ internal fun WorkspaceSearchTopBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val searchLabel = stringResource(R.string.home_search_library)
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -93,7 +95,7 @@ internal fun WorkspaceSearchTopBar(
                 .height(48.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(colors.onBackground.copy(alpha = 0.055f))
-                .clickable(onClickLabel = "搜索曲库", onClick = onSearchClick)
+                .clickable(onClickLabel = searchLabel, onClick = onSearchClick)
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -105,7 +107,7 @@ internal fun WorkspaceSearchTopBar(
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = "搜索歌曲、歌手",
+                text = stringResource(R.string.home_search_hint),
                 fontSize = 15.sp,
                 color = colors.onSurfaceVariant,
                 maxLines = 1,
@@ -114,7 +116,7 @@ internal fun WorkspaceSearchTopBar(
         }
         if (isOffline) {
             Text(
-                text = "离线",
+                text = stringResource(R.string.home_offline_label),
                 modifier = Modifier.padding(start = 10.dp),
                 color = colors.onSurfaceVariant,
                 fontSize = 13.sp,
@@ -128,7 +130,7 @@ internal fun WorkspaceSearchTopBar(
             ) {
                 Icon(
                     painter = painterResource(R.drawable.download),
-                    contentDescription = "离线下载",
+                    contentDescription = stringResource(R.string.home_open_downloads),
                     modifier = Modifier.size(24.dp),
                     tint = colors.onBackground,
                 )
@@ -168,7 +170,6 @@ internal fun HomeScreen(
     downloadsAvailable: Boolean,
     serverName: String,
     accountLabel: String,
-    isDarkTheme: Boolean,
     reduceMotion: Boolean,
     modifier: Modifier = Modifier,
     canResume: Boolean = true,
@@ -187,6 +188,13 @@ internal fun HomeScreen(
             onSearchClick = onSearchClick,
             onOpenDownloads = onOpenDownloads,
             downloadsAvailable = downloadsAvailable,
+        )
+
+        Text(
+            text = stringResource(R.string.home_active_context, serverName, accountLabel),
+            modifier = Modifier.padding(top = 8.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = muted,
         )
 
         Spacer(Modifier.height(6.dp))
@@ -208,7 +216,7 @@ internal fun HomeScreen(
                     .offset(x = sliderOffset)
                     .size(width = 68.dp, height = 36.dp)
                     .background(
-                        color = if (isDarkTheme) Color(0xFF383B3E) else Color(0xFFE2E6E9),
+                        color = colors.primaryContainer,
                         shape = RoundedCornerShape(50),
                     ),
             )
@@ -216,7 +224,7 @@ internal fun HomeScreen(
                 channelNames.forEachIndexed { index, name ->
                     val selected = channel == index
                     val ink by animateColorAsState(
-                        targetValue = if (selected) colors.onBackground else muted,
+                        targetValue = if (selected) colors.onPrimaryContainer else muted,
                         animationSpec = if (reduceMotion) snap() else tween(175),
                         label = "频道文字颜色",
                     )
@@ -255,54 +263,75 @@ internal fun HomeScreen(
                 shape = RoundedCornerShape(14.dp),
                 color = colors.surface,
             ) {
-                Row(
+                val largeFont = LocalDensity.current.fontScale >= 1.5f
+                val showResumeAction = playback.status != PlaybackStatus.LOADING &&
+                    playback.status != PlaybackStatus.AWAITING_FALLBACK_CONFIRM
+                val actionLabel = when (playback.status) {
+                    PlaybackStatus.COMPLETED -> R.string.home_replay
+                    PlaybackStatus.ERROR -> R.string.home_retry
+                    else -> R.string.home_resume
+                }
+                val resumeAction: @Composable () -> Unit = {
+                    Button(
+                        onClick = onResume,
+                        enabled = canResume,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(21.dp),
+                    ) {
+                        Text(stringResource(actionLabel), fontSize = 12.sp)
+                    }
+                }
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${stringResource(R.string.home_listening)} · ${queueTrack.title}",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val position = formatDurationMs(playback.queue.positionMs)
-                        val duration = playback.queue.durationMs
-                        val posLine = if (duration > 0L) {
-                            stringResource(R.string.home_position_duration, position, formatDurationMs(duration))
-                        } else {
-                            stringResource(R.string.home_position, position)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${stringResource(R.string.home_listening)} · ${queueTrack.title}",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                                maxLines = if (largeFont) 3 else 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val position = formatDurationMs(playback.queue.positionMs)
+                            val duration = playback.queue.durationMs
+                            val posLine = if (duration > 0L) {
+                                stringResource(R.string.home_position_duration, position, formatDurationMs(duration))
+                            } else {
+                                stringResource(R.string.home_position, position)
+                            }
+                            Text(
+                                text = if (playback.status == PlaybackStatus.LOADING) {
+                                    stringResource(R.string.home_loading_audio)
+                                } else {
+                                    posLine
+                                },
+                                fontSize = 12.sp,
+                                color = muted,
+                            )
+                            if (!canResume) {
+                                Text(
+                                    text = stringResource(R.string.home_offline_unavailable),
+                                    fontSize = 12.sp,
+                                    color = muted,
+                                )
+                            }
                         }
-                        Text(
-                            text = when {
-                                playback.status == PlaybackStatus.LOADING -> stringResource(R.string.home_loading_audio)
-                                !canResume -> stringResource(R.string.home_offline_unavailable)
-                                else -> posLine
-                            },
-                            fontSize = 12.sp,
-                            color = muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        if (!largeFont && showResumeAction) {
+                            Spacer(Modifier.width(10.dp))
+                            resumeAction()
+                        }
                     }
-                    Spacer(Modifier.width(10.dp))
-                    if (playback.status != PlaybackStatus.LOADING && playback.status != PlaybackStatus.AWAITING_FALLBACK_CONFIRM) {
-                        val actionLabel = when (playback.status) {
-                            PlaybackStatus.COMPLETED -> R.string.home_replay
-                            PlaybackStatus.ERROR -> R.string.home_retry
-                            else -> R.string.home_resume
-                        }
-                        Button(
-                            onClick = onResume,
-                            enabled = canResume,
-                            modifier = Modifier.heightIn(min = 42.dp),
-                            shape = RoundedCornerShape(21.dp),
-                        ) {
-                            Text(stringResource(actionLabel), fontSize = 12.sp)
+                    // 大字体下续播信息占用完整行宽，按钮顺延，避免曲名和时间相互挤压。
+                    if (largeFont && showResumeAction) {
+                        Spacer(Modifier.height(8.dp))
+                        Box(Modifier.align(Alignment.End)) {
+                            resumeAction()
                         }
                     }
                 }
@@ -357,11 +386,6 @@ internal fun HomeScreen(
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = colors.onSurface,
-                            )
-                            Text(
-                                text = "${stringResource(R.string.home_current_server)}：$serverName · ${stringResource(R.string.home_current_account)}：$accountLabel",
-                                fontSize = 12.sp,
-                                color = muted,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(

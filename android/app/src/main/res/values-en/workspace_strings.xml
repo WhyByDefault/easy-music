@@ -5,8 +5,10 @@
     <string name="nav_library">Library</string>
     <string name="nav_mine">My Music</string>
     <string name="nav_feed_cd">Discover, open full-screen vertical swipe feed</string>
-    <string name="home_current_server">Current server</string>
-    <string name="home_current_account">Current account</string>
+    <string name="home_active_context">Current server: %1$s · Current account: %2$s</string>
+    <string name="home_search_library">Search library</string>
+    <string name="home_search_hint">Search songs and artists</string>
+    <string name="home_offline_label">Offline</string>
     <string name="home_listening">Keep listening</string>
     <string name="home_empty_queue">Your queue is empty</string>
     <string name="home_position">Playback position %1$s</string>

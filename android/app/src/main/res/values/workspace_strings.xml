@@ -5,8 +5,10 @@
     <string name="nav_library">曲库</string>
     <string name="nav_mine">我的</string>
     <string name="nav_feed_cd">刷歌，进入全屏上下滑切歌</string>
-    <string name="home_current_server">当前后台</string>
-    <string name="home_current_account">当前账号</string>
+    <string name="home_active_context">当前后台：%1$s · 当前账号：%2$s</string>
+    <string name="home_search_library">搜索曲库</string>
+    <string name="home_search_hint">搜索歌曲、歌手</string>
+    <string name="home_offline_label">离线</string>
     <string name="home_listening">继续收听</string>
     <string name="home_empty_queue">暂无播放队列</string>
     <string name="home_position">播放位置 %1$s</string>

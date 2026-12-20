@@ -1,11 +1,8 @@
 package app.easymusic.android.ui
 
 import MemberTrack
-import android.graphics.Bitmap
-import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -33,6 +30,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -80,7 +80,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
@@ -91,15 +90,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -125,8 +122,7 @@ import app.easymusic.android.playback.formatMediaBytes
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-internal val PlayerFallbackSurface = Color(0xFF202223)
-internal val FavoriteGreen = Color(0xFF00C878)
+internal val PlayerSurface = Color(0xFF152827)
 internal val LyricAccentDark = Color(0xFF78BAFF)
 internal val LyricAccentLight = Color(0xFF0059AC)
 internal val LyricFontSizesSp = listOf(16, 18, 20, 22)
@@ -141,10 +137,13 @@ internal sealed interface LyricsLoadState {
 internal enum class LyricStyleOption(
     val label: String,
     val cardLabel: String,
+    val background: Color,
+    val ink: Color,
+    val accent: Color,
 ) {
-    FOLLOW_PLAYER("跟随播放器", "跟随播放器样式"),
-    DARK_LIGHTWEIGHT("深色轻盈", "深色轻盈"),
-    LIGHT_LIGHTWEIGHT("浅色轻盈", "浅色轻盈"),
+    FOLLOW_PLAYER("跟随播放器", "跟随播放器样式", PlayerSurface, Color.White, LyricAccentDark),
+    DARK_LIGHTWEIGHT("深色轻盈", "深色轻盈", Color(0xFF16191D), Color.White, LyricAccentDark),
+    LIGHT_LIGHTWEIGHT("浅色轻盈", "浅色轻盈", Color(0xFFF4F5F6), Color(0xFF202124), LyricAccentLight),
 }
 
 internal enum class ListeningModeOption(
@@ -181,53 +180,6 @@ internal enum class PlayerBottomSheet {
 }
 
 /**
- * 复用 M0-H 封面取色算法：以下半部为主按色相投票，降低灰色、暗部与高光权重；无有效主色返回 null 以回退 #202223。
- */
-internal fun coverTone(image: ImageBitmap): Color? = runCatching {
-    val bitmap = image.asAndroidBitmap()
-    if (bitmap.width <= 0 || bitmap.height <= 0 || bitmap.config == Bitmap.Config.HARDWARE) {
-        return null
-    }
-    val bins = FloatArray(24)
-    val rgb = Array(24) { FloatArray(3) }
-    for (y in 0 until 32) {
-        val py = (bitmap.height * y / 32).coerceIn(0, bitmap.height - 1)
-        for (x in 0 until 32) {
-            val px = (bitmap.width * x / 32).coerceIn(0, bitmap.width - 1)
-            val c = Color(bitmap.getPixel(px, py))
-            val hi = maxOf(c.red, c.green, c.blue)
-            val lo = minOf(c.red, c.green, c.blue)
-            if (hi < 0.14f || hi - lo < 0.055f) continue
-            val hsv = FloatArray(3)
-            android.graphics.Color.colorToHSV(c.toArgb(), hsv)
-            val i = (hsv[0] / 15f).toInt().coerceIn(0, 23)
-            val w = (hi - lo) * (0.5f + y / 32f)
-            bins[i] += w
-            rgb[i][0] += c.red * w
-            rgb[i][1] += c.green * w
-            rgb[i][2] += c.blue * w
-        }
-    }
-    val best = bins.indices.maxByOrNull { bins[it] } ?: return null
-    if (bins[best] < 1f) return null
-    val values = rgb[best]
-    val maxChannel = maxOf(values[0], values[1], values[2])
-    if (maxChannel <= 0f) return null
-    val factor = 0.47f / maxChannel
-    var result = Color(
-        red = (0.055f + values[0] * factor).coerceIn(0f, 1f),
-        green = (0.055f + values[1] * factor).coerceIn(0f, 1f),
-        blue = (0.055f + values[2] * factor).coerceIn(0f, 1f),
-    )
-    var guard = 0
-    while (result.luminance() > 0.085f && guard < 40) {
-        result = lerp(result, Color.Black, 0.07f)
-        guard++
-    }
-    lerp(result, Color(0xFF464950), 0.32f)
-}.getOrNull()
-
-/**
  * 可复用的收藏心形按钮（迷你条、播放器封面页与歌词页共用）。
  */
 @Composable
@@ -238,6 +190,7 @@ internal fun FavoriteHeartButton(
     reduceMotion: Boolean,
     modifier: Modifier = Modifier,
     inactiveTint: Color = LocalContentColor.current,
+    favoriteTint: Color = MaterialTheme.colorScheme.primary,
     iconSizeDp: Int = 24,
 ) {
     val pulse = remember { Animatable(1f) }
@@ -262,7 +215,7 @@ internal fun FavoriteHeartButton(
             modifier = Modifier.size(iconSizeDp.dp),
             tint = when {
                 !enabled -> inactiveTint.copy(alpha = 0.38f)
-                isFavorite -> FavoriteGreen
+                isFavorite -> favoriteTint
                 else -> inactiveTint
             },
         )
@@ -401,14 +354,8 @@ internal fun FullscreenPlayerOverlay(
 ) {
     val track = playback.track ?: return
     val scope = rememberCoroutineScope()
-    val extractedTone = remember(coverBitmap) { coverBitmap?.let(::coverTone) }
-    val baseColor by animateColorAsState(
-        targetValue = extractedTone ?: PlayerFallbackSurface,
-        animationSpec = if (reduceMotion) snap() else tween(360),
-        label = "封面取色过渡",
-    )
-    val lightLyrics = lyricStyle == LyricStyleOption.LIGHT_LIGHTWEIGHT
-    val lyricInk = if (lightLyrics) Color(0xFF202124) else Color.White
+    val baseColor = PlayerSurface
+    val lyricInk = lyricStyle.ink
 
     fun phase(begin: Float, end: Float): Float = ((fraction - begin) / (end - begin)).coerceIn(0f, 1f)
     val detailsAlpha = if (reduceMotion) 1f else phase(0.16f, 0.82f)
@@ -449,7 +396,6 @@ internal fun FullscreenPlayerOverlay(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     val pageLabels = listOf("歌曲资料", "播放封面", "歌词页面")
                     repeat(3) { index ->
@@ -461,6 +407,7 @@ internal fun FullscreenPlayerOverlay(
                         )
                         Box(
                             modifier = Modifier
+                                .size(48.dp)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
@@ -470,8 +417,8 @@ internal fun FullscreenPlayerOverlay(
                                         if (reduceMotion) pagerState.scrollToPage(index)
                                         else pagerState.animateScrollToPage(index)
                                     }
-                                }
-                                .padding(horizontal = 3.dp, vertical = 14.dp),
+                                },
+                            contentAlignment = Alignment.Center,
                         ) {
                             Box(
                                 modifier = Modifier
@@ -515,55 +462,6 @@ internal fun FullscreenPlayerOverlay(
             },
     ) {
         Box(modifier = Modifier.fillMaxSize().background(baseColor)) {
-            if (coverBitmap != null) {
-                val backdropAlpha = if (Build.VERSION.SDK_INT >= 31) {
-                    0.62f + pageSideOffset * 0.08f
-                } else {
-                    0.26f
-                }
-                Crossfade(
-                    targetState = coverBitmap,
-                    animationSpec = if (reduceMotion) snap() else tween(360),
-                    label = "模糊背景",
-                ) { bitmap ->
-                    Image(
-                        bitmap = bitmap,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .scale(1.22f)
-                            .blur(34.dp)
-                            .alpha(backdropAlpha),
-                        contentScale = ContentScale.Crop,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color.Black.copy(alpha = 0.26f),
-                                0.44f to baseColor.copy(alpha = 0.29f),
-                                0.68f to Color.Black.copy(alpha = 0.24f),
-                                1f to baseColor.copy(alpha = 0.54f),
-                            ),
-                        ),
-                )
-            } else {
-                // 无封面降级：#202223 为主基调的柔和纵向深色渐变，保持高文字对比度
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Color(0xFF2B2E31),
-                                0.42f to PlayerFallbackSurface,
-                                1f to Color(0xFF151718),
-                            ),
-                        ),
-                )
-            }
-
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
@@ -884,18 +782,24 @@ private fun PlayerCoverPage(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val extraSpace = (maxHeight - maxWidth - 390.dp).coerceIn(0.dp, 84.dp)
+        val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        // 大字体额外预留控制区空间，极小屏仍可滚动访问全部操作。
+        val controlsHeight = 390.dp + 160.dp * (fontScale - 1f)
+        val topScrimHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() +
+            64.dp + 12.dp * (fontScale - 1f)
+        val coverHeight = (maxHeight - controlsHeight).coerceIn(minOf(180.dp, maxWidth), maxWidth)
+        val extraSpace = (maxHeight - maxWidth - controlsHeight).coerceIn(0.dp, 84.dp)
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding(),
         ) {
-            // 顶部全宽正方形封面（带底缘渐隐与横滑淡出，刷歌模式支持封面上下滑跟手切歌）
+            // 常规高度保留方形封面，紧凑高度为控制区留出空间。
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(1f)
+                    .height(coverHeight)
                     .then(coverGestureModifier)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -917,10 +821,9 @@ private fun PlayerCoverPage(
                             drawContent()
                             drawRect(
                                 Brush.verticalGradient(
-                                    0f to Color.Black.copy(alpha = 0.42f),
-                                    0.25f to Color.Transparent,
-                                    0.58f to Color.Transparent,
-                                    1f to Color.Black.copy(alpha = 0.18f),
+                                    colors = listOf(Color.Black.copy(alpha = 0.70f), Color.Transparent),
+                                    startY = topScrimHeight.toPx(),
+                                    endY = topScrimHeight.toPx() + 48.dp.toPx(),
                                 ),
                             )
                             drawRect(
@@ -972,7 +875,7 @@ private fun PlayerCoverPage(
                                     .fillMaxSize()
                                     .background(
                                         Brush.radialGradient(
-                                            colors = listOf(Color(0xFF34383B), PlayerFallbackSurface),
+                                            colors = listOf(Color(0xFF34493D), PlayerSurface),
                                         ),
                                     ),
                                 contentAlignment = Alignment.Center,
@@ -990,7 +893,7 @@ private fun PlayerCoverPage(
 
                 if (isFeedMode) {
                     Text(
-                        text = "刷歌",
+                        text = stringResource(R.string.nav_feed),
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .statusBarsPadding()
@@ -1018,8 +921,9 @@ private fun PlayerCoverPage(
                         text = track.title,
                         modifier = Modifier
                             .weight(1f)
-                            .basicMarquee(),
+                            .then(if (reduceMotion) Modifier else Modifier.basicMarquee()),
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         fontSize = 23.sp,
                         fontWeight = FontWeight.Medium,
                         color = Color.White,
@@ -1030,6 +934,7 @@ private fun PlayerCoverPage(
                         onClick = onToggleFavorite,
                         reduceMotion = reduceMotion,
                         inactiveTint = Color.White,
+                        favoriteTint = DarkColorScheme.primary,
                         iconSizeDp = 26,
                     )
                 }
@@ -1096,23 +1001,22 @@ private fun PlayerCoverPage(
                                 onClick = { onOpenSheet(PlayerBottomSheet.AUDIO_EFFECT) },
                                 modifier = Modifier.size(48.dp),
                             ) {
-                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
                                     val effectActive = audioEffectState.active
                                     Icon(
                                         painter = painterResource(R.drawable.thin_wave),
                                         contentDescription = "音效，当前${audioEffectState.preset.label}",
-                                        modifier = Modifier.size(25.dp),
+                                        modifier = Modifier.size(24.dp),
                                         tint = if (effectActive) LyricAccentDark else LocalContentColor.current,
                                     )
                                     Text(
                                         text = if (audioEffectState.preset == AudioEffectPreset.OFF || !audioEffectState.supported) "Off" else "On",
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(top = 6.dp, end = 2.dp)
-                                            .background(baseColor, RoundedCornerShape(4.dp))
-                                            .padding(horizontal = 2.dp),
                                         fontSize = 9.sp,
                                         lineHeight = 11.sp,
+                                        maxLines = 1,
                                         color = if (effectActive) LyricAccentDark else Color.White,
                                     )
                                 }
@@ -1455,14 +1359,10 @@ private fun PlayerLyricsPage(
 ) {
     val track = playback.track ?: return
     val lightLyrics = lyricStyle == LyricStyleOption.LIGHT_LIGHTWEIGHT
-    val lyricInk = if (lightLyrics) Color(0xFF202124) else Color.White
-    val accent = if (lightLyrics) LyricAccentLight else LyricAccentDark
+    val lyricInk = lyricStyle.ink
+    val accent = lyricStyle.accent
     val fontSizeSp = LyricFontSizesSp[fontStep.coerceIn(LyricFontSizesSp.indices)]
-    val backgroundColor = when (lyricStyle) {
-        LyricStyleOption.DARK_LIGHTWEIGHT -> Color(0xFF16191D)
-        LyricStyleOption.LIGHT_LIGHTWEIGHT -> Color(0xFFF4F5F6)
-        LyricStyleOption.FOLLOW_PLAYER -> Color.Transparent
-    }
+    val backgroundColor = lyricStyle.background
     val canSeek = playback.durationMs > 0L && playback.status in setOf(PlaybackStatus.PLAYING, PlaybackStatus.PAUSED)
     val trackKey = "${playback.partitionKey?.shortTag.orEmpty()}:${track.trackId}:${playback.playbackSeq}"
     var following by remember(trackKey) { mutableStateOf(true) }
@@ -1513,6 +1413,7 @@ private fun PlayerLyricsPage(
                             onClick = onToggleFavorite,
                             reduceMotion = reduceMotion,
                             inactiveTint = lyricInk,
+                            favoriteTint = if (lightLyrics) LightColorScheme.primary else DarkColorScheme.primary,
                             iconSizeDp = 25,
                         )
                     }

@@ -1,7 +1,5 @@
 package app.easymusic.android.ui
 
-import android.os.Build
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -30,17 +27,13 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -56,15 +49,6 @@ import app.easymusic.android.playback.AudioQuality
 import app.easymusic.android.playback.PlaybackState
 import java.util.Locale
 
-private val LyricSheetDarkScheme = darkColorScheme(
-    primary = Color(0xFF38D78D),
-    onPrimary = Color(0xFF082016),
-    surface = Color(0xFF1A1B1E),
-    onSurface = Color(0xFFECEFED),
-    onSurfaceVariant = Color(0xFFB3BCB7),
-    outline = Color(0xFF6E7773),
-)
-
 /**
  * M0-H 播放器底部弹层集合：
  * 歌词工具（字号/对齐/逐字/双语/时间偏移）、歌词样式卡、听歌模式、音效预设、播放器更多操作、音质选择与睡眠定时。
@@ -74,7 +58,6 @@ private val LyricSheetDarkScheme = darkColorScheme(
 internal fun PlayerModalSheets(
     sheet: PlayerBottomSheet,
     playback: PlaybackState,
-    coverBitmap: ImageBitmap?,
     lyricsState: LyricsLoadState,
     offsetMs: Long,
     onOffsetChange: (Long) -> Unit,
@@ -109,7 +92,7 @@ internal fun PlayerModalSheets(
         PlayerBottomSheet.LYRIC_OFFSET,
         PlayerBottomSheet.LYRIC_STYLE,
     )
-    val sheetScheme = if (useDarkLyricSheet) LyricSheetDarkScheme else MaterialTheme.colorScheme
+    val sheetScheme = if (useDarkLyricSheet) DarkColorScheme else MaterialTheme.colorScheme
 
     MaterialTheme(colorScheme = sheetScheme) {
         ModalBottomSheet(
@@ -237,7 +220,6 @@ internal fun PlayerModalSheets(
                     PlayerBottomSheet.LYRIC_STYLE -> {
                         val previewLines = remember(lyricsState) { extractStylePreviewLines(lyricsState) }
                         LyricStyleCardsRow(
-                            coverBitmap = coverBitmap,
                             title = track.title,
                             previewLines = previewLines,
                             selected = lyricStyle,
@@ -484,7 +466,6 @@ internal fun PlayerModalSheets(
 
 @Composable
 private fun LyricStyleCardsRow(
-    coverBitmap: ImageBitmap?,
     title: String,
     previewLines: List<String>,
     selected: LyricStyleOption,
@@ -497,8 +478,7 @@ private fun LyricStyleCardsRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         LyricStyleOption.entries.forEach { option ->
-            val isLight = option == LyricStyleOption.LIGHT_LIGHTWEIGHT
-            val ink = if (isLight) Color.Black else Color.White
+            val ink = option.ink
             val shape = RoundedCornerShape(10.dp)
             Column(
                 modifier = Modifier
@@ -511,31 +491,13 @@ private fun LyricStyleCardsRow(
                         .fillMaxWidth()
                         .aspectRatio(0.65f)
                         .clip(shape)
-                        .background(
-                            when (option) {
-                                LyricStyleOption.LIGHT_LIGHTWEIGHT -> Color(0xFFEEF5FD)
-                                LyricStyleOption.DARK_LIGHTWEIGHT -> Color(0xFF102333)
-                                LyricStyleOption.FOLLOW_PLAYER -> PlayerFallbackSurface
-                            },
-                        )
+                        .background(option.background)
                         .border(
                             width = 2.dp,
-                            color = if (selected == option) Color(0xFF00CE83) else Color.Transparent,
+                            color = if (selected == option) MaterialTheme.colorScheme.primary else Color.Transparent,
                             shape = shape,
                         ),
                 ) {
-                    if (option == LyricStyleOption.FOLLOW_PLAYER && coverBitmap != null) {
-                        val alphaValue = if (Build.VERSION.SDK_INT >= 31) 0.55f else 0.30f
-                        Image(
-                            bitmap = coverBitmap,
-                            contentDescription = null,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .blur(18.dp)
-                                .alpha(alphaValue),
-                            contentScale = ContentScale.Crop,
-                        )
-                    }
                     Column(modifier = Modifier.padding(9.dp)) {
                         Text(
                             text = title,
@@ -553,7 +515,7 @@ private fun LyricStyleCardsRow(
                                 lineHeight = 20.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                color = if (lineIndex == 1) Color(0xFF57AFFF) else ink.copy(alpha = 0.74f),
+                                color = if (lineIndex == 1) option.accent else ink.copy(alpha = 0.74f),
                             )
                         }
                     }
