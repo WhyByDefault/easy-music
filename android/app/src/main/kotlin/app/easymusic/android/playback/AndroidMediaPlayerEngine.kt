@@ -10,6 +10,7 @@ import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.HandlerThread
 import app.easymusic.android.security.SanitizedLogger
+import app.easymusic.android.session.ApiError
 import app.easymusic.android.session.ScopedCallResult
 import app.easymusic.android.session.SessionCoordinator
 import java.io.File
@@ -91,6 +92,9 @@ class AndroidMediaPlayerEngine(
         private var player: MediaPlayer? = null
         private var dataSource: RangeHttpMediaDataSource? = null
         private var tempFile: File? = null
+        private var prepared = false
+        private var playWhenReady = source.playWhenReady
+        private var initialPositionMs = source.startPositionMs
         private val pollProgress = object : Runnable {
             override fun run() {
                 withPlayer { current ->
@@ -112,14 +116,16 @@ class AndroidMediaPlayerEngine(
 
         fun pause() {
             handler.post {
+                playWhenReady = false
                 handler.removeCallbacks(pollProgress)
-                withPlayer { it.pause() }
+                if (prepared) withPlayer { if (it.isPlaying) it.pause() }
             }
         }
 
         fun resume() {
             handler.post {
-                withPlayer {
+                playWhenReady = true
+                if (prepared) withPlayer {
                     it.start()
                     startPolling()
                 }
@@ -128,7 +134,8 @@ class AndroidMediaPlayerEngine(
 
         fun seekTo(positionMs: Long) {
             handler.post {
-                withPlayer { it.seekTo(positionMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()) }
+                initialPositionMs = positionMs
+                if (prepared) withPlayer { it.seekTo(positionMs.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()) }
             }
         }
 
@@ -146,36 +153,7 @@ class AndroidMediaPlayerEngine(
                     cacheDir.mkdirs()
                     val dest = File.createTempFile("stream_", ".tmp", cacheDir)
                     tempFile = dest
-                    val result = coordinator.executeProtected(source.sessionEpoch, source.profile) { token ->
-                        streamApiClient.downloadAudioToFile(
-                            address = source.profile.address,
-                            cleartextConfirmedOrigin = source.profile.cleartextConfirmedOrigin,
-                            accessToken = token,
-                            trackId = source.track.trackId,
-                            quality = source.actualQuality,
-                            destinationFile = dest,
-                            isCancelled = ::isCancelled,
-                        )
-                    }
-                    when (result) {
-                        is ScopedCallResult.StaleDiscarded -> {
-                            close()
-                            return
-                        }
-                        is ScopedCallResult.Failure -> {
-                            fail(PlaybackFailure(result.error.detail, result.reauthRequired))
-                            return
-                        }
-                        is ScopedCallResult.Success -> {
-                            val meta = result.value
-                            if (meta.actualQuality != source.actualQuality ||
-                                (source.contentLength > 0 && source.contentLength != meta.contentLength) ||
-                                (source.etag != null && meta.etag != null && source.etag != meta.etag)) {
-                                fail(PlaybackFailure("音频版本已变更，请重试"))
-                                return
-                            }
-                        }
-                    }
+                    downloadPlaybackFile(coordinator, streamApiClient, source, dest, ::isCancelled)
                 }
                 if (isCancelled()) {
                     close()
@@ -199,11 +177,12 @@ class AndroidMediaPlayerEngine(
                     current.setDataSource(rangeSource)
                 }
                 current.setOnPreparedListener {
-                    withPlayer { prepared ->
-                        val duration = prepared.duration.coerceAtLeast(0).toLong()
-                        prepared.start()
-                        onPrepared(duration)
-                        startPolling()
+                    withPlayer { ready ->
+                        if (initialPositionMs > 0L) {
+                            seekBeforePreparation(ready)
+                        } else {
+                            completePreparation(ready)
+                        }
                     }
                 }
                 current.setOnCompletionListener {
@@ -216,10 +195,37 @@ class AndroidMediaPlayerEngine(
                     true
                 }
                 current.prepareAsync()
+            } catch (error: PlaybackReadException) {
+                fail(error.playbackFailure)
             } catch (error: Exception) {
                 logger.warn(event = "audio.mediaplayer.prepare_failed", errorCode = error.javaClass.simpleName)
                 fail(dataSource?.failure ?: PlaybackFailure("音频准备失败，请检查网络连接或重试"))
             }
+        }
+
+        private fun seekBeforePreparation(current: MediaPlayer) {
+            val target = initialPositionMs
+            current.setOnSeekCompleteListener {
+                withPlayer { ready ->
+                    if (initialPositionMs != target) {
+                        seekBeforePreparation(ready)
+                    } else {
+                        ready.setOnSeekCompleteListener(null)
+                        completePreparation(ready)
+                    }
+                }
+            }
+            current.seekTo(target.coerceAtLeast(0L), MediaPlayer.SEEK_CLOSEST)
+        }
+
+        private fun completePreparation(current: MediaPlayer) {
+            if (isCancelled()) return
+            prepared = true
+            if (playWhenReady) {
+                current.start()
+                startPolling()
+            }
+            onPrepared(current.duration.coerceAtLeast(0).toLong())
         }
 
         private fun withPlayer(action: (MediaPlayer) -> Unit) {
@@ -347,7 +353,7 @@ internal class RangeHttpMediaDataSource(
                 chunk.bytes
             }
             is ScopedCallResult.StaleDiscarded -> null
-            is ScopedCallResult.Failure -> failRead(PlaybackFailure(res.error.detail, res.reauthRequired))
+            is ScopedCallResult.Failure -> failRead(res.toPlaybackFailure())
         }
     }
 
@@ -360,6 +366,54 @@ internal class RangeHttpMediaDataSource(
         const val BLOCK_SIZE = 128 * 1024L
         const val MAX_CACHED_BLOCKS = 4
     }
+}
+
+internal class PlaybackReadException(val playbackFailure: PlaybackFailure) : IOException(playbackFailure.detail)
+
+/** 后台未提供随机读取时，完整校验临时文件后才供解码。 */
+internal fun downloadPlaybackFile(
+    coordinator: SessionCoordinator,
+    streamApiClient: AudioStreamApiClient,
+    source: PlayableAudioSource,
+    destinationFile: File,
+    isCancelled: () -> Boolean,
+) {
+    val result = coordinator.executeProtected(source.sessionEpoch, source.profile) { token ->
+        streamApiClient.downloadAudioToFile(
+            address = source.profile.address,
+            cleartextConfirmedOrigin = source.profile.cleartextConfirmedOrigin,
+            accessToken = token,
+            trackId = source.track.trackId,
+            quality = source.actualQuality,
+            destinationFile = destinationFile,
+            isCancelled = isCancelled,
+        )
+    }
+    if (isCancelled()) throw IOException("音频读取已停止")
+    when (result) {
+        is ScopedCallResult.StaleDiscarded -> throw IOException("音频读取已停止")
+        is ScopedCallResult.Failure -> throw PlaybackReadException(result.toPlaybackFailure())
+        is ScopedCallResult.Success -> {
+            val meta = result.value
+            if (meta.actualQuality != source.actualQuality ||
+                meta.contentLength <= 0L || destinationFile.length() != meta.contentLength ||
+                (source.contentLength > 0L && source.contentLength != meta.contentLength) ||
+                (source.etag != null && meta.etag != null && source.etag != meta.etag)
+            ) {
+                throw PlaybackReadException(PlaybackFailure("音频版本已变更，请重试"))
+            }
+        }
+    }
+}
+
+private fun ScopedCallResult.Failure.toPlaybackFailure(): PlaybackFailure {
+    val cause = error
+    val temporary = when (cause) {
+        is ApiError.Unreachable -> true
+        is ApiError.HttpFailure -> cause.status in setOf(502, 503, 504) && cause.code != "invalid_audio_range"
+        else -> false
+    }
+    return PlaybackFailure(cause.detail, reauthRequired, retryable = temporary && !reauthRequired)
 }
 
 /**
