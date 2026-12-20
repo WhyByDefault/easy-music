@@ -23,9 +23,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -204,8 +204,9 @@ internal fun DownloadQualityDialog(
 
 @Composable
 private fun DownloadCover(file: File?) {
-    val image by produceState<ImageBitmap?>(null, file) {
-        value = withContext(Dispatchers.IO) {
+    var image by remember(file) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(file) {
+        image = withContext(Dispatchers.IO) {
             file?.let {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(it.path, bounds)

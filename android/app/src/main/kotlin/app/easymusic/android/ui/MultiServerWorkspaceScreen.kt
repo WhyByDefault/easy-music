@@ -31,11 +31,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -133,21 +133,24 @@ fun MultiServerWorkspaceScreen(
     }
     val canDownload = playbackState.networkAvailable && active.health.allowsProtectedNetwork
     val localData = active.health.allowsOfflineDataAccess
-    val observedDownloads by key(snapshot.epoch, active.partitionKey, localData) {
-        produceState(emptyList<DownloadEntry>(), downloadCoordinator, localData) {
-            if (!localData) return@produceState
-            val changes = Channel<Unit>(Channel.CONFLATED)
-            val listener: () -> Unit = { changes.trySend(Unit) }
-            downloadCoordinator.addListener(listener)
-            changes.trySend(Unit)
-            try {
-                for (change in changes) {
-                    value = withContext(Dispatchers.IO) { downloadCoordinator.entries(snapshot.epoch, active) }
+    var observedDownloads by remember(snapshot.epoch, active.partitionKey, localData) {
+        mutableStateOf(emptyList<DownloadEntry>())
+    }
+    LaunchedEffect(snapshot.epoch, active.partitionKey, localData, downloadCoordinator) {
+        if (!localData) return@LaunchedEffect
+        val changes = Channel<Unit>(Channel.CONFLATED)
+        val listener: () -> Unit = { changes.trySend(Unit) }
+        downloadCoordinator.addListener(listener)
+        changes.trySend(Unit)
+        try {
+            for (change in changes) {
+                observedDownloads = withContext(Dispatchers.IO) {
+                    downloadCoordinator.entries(snapshot.epoch, active)
                 }
-            } finally {
-                downloadCoordinator.removeListener(listener)
-                changes.close()
             }
+        } finally {
+            downloadCoordinator.removeListener(listener)
+            changes.close()
         }
     }
     val completeIds = remember(observedDownloads) {
