@@ -76,6 +76,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -109,12 +110,14 @@ import app.easymusic.android.catalog.CatalogBrowser
 import app.easymusic.android.catalog.CatalogPageOutcome
 import app.easymusic.android.downloads.DownloadCoordinator
 import app.easymusic.android.downloads.DownloadEntry
+import app.easymusic.android.downloads.DownloadStartResult
 import app.easymusic.android.downloads.DownloadStatus
 import app.easymusic.android.library.PersonalLibrary
 import app.easymusic.android.lyrics.playbackLyrics
 import app.easymusic.android.partition.PartitionUsageSummary
 import app.easymusic.android.partition.ServerStorageSummary
 import app.easymusic.android.playback.AudioEffectState
+import app.easymusic.android.playback.AudioQuality
 import app.easymusic.android.playback.PlaybackAudioEffects
 import app.easymusic.android.playback.PlaybackController
 import app.easymusic.android.playback.PlaybackState
@@ -352,14 +355,53 @@ fun MultiServerWorkspaceScreen(
         }
     }
 
-    val runDownloadAction: (DownloadCoordinator.() -> Boolean) -> Unit = { operation ->
+    var downloadFeedback by remember(snapshot.epoch, active.partitionKey) { mutableStateOf<DownloadFeedback?>(null) }
+    var downloadFeedbackSeq by remember(snapshot.epoch, active.partitionKey) { mutableLongStateOf(0L) }
+    fun showDownloadFeedback(
+        message: String,
+        isError: Boolean = false,
+        retryRemoveEntry: DownloadEntry? = null,
+        focusTrackId: String? = null,
+    ) {
+        downloadFeedbackSeq += 1L
+        downloadFeedback = DownloadFeedback(
+            id = downloadFeedbackSeq,
+            message = message,
+            isError = isError,
+            retryRemoveEntry = retryRemoveEntry,
+            focusTrackId = focusTrackId,
+        )
+    }
+
+    fun <T> runScopedDownloadAction(
+        fallback: T,
+        operation: DownloadCoordinator.() -> T,
+        onResult: (T) -> Unit,
+    ) {
         scope.launch {
-            val succeeded = withContext(queueDispatcher) {
-                if (!coordinator.isCurrent(snapshot.epoch, active.partitionKey)) false
+            val result = withContext(queueDispatcher) {
+                if (!coordinator.isCurrent(snapshot.epoch, active.partitionKey)) fallback
                 else downloadCoordinator.operation()
             }
-            if (!succeeded && coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
-                feedbackMessage = "操作无法完成，请检查当前账号和任务状态"
+            if (coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+                onResult(result)
+            }
+        }
+    }
+
+    val startDownload: (PlaybackTrack, AudioQuality, Boolean) -> Unit = { track, quality, isResume ->
+        runScopedDownloadAction(
+            fallback = DownloadStartResult.INVALID_OR_STALE,
+            operation = { startWithResult(snapshot.epoch, active, track, quality) },
+        ) { result ->
+            val message = downloadStartFeedbackMessage(context, track.title, result, isResume)
+            val isError = result == DownloadStartResult.OFFLINE ||
+                result == DownloadStartResult.QUEUE_FULL ||
+                result == DownloadStartResult.INVALID_OR_STALE
+            if (showDownloads) {
+                showDownloadFeedback(message = message, isError = isError, focusTrackId = track.trackId)
+            } else {
+                playerToast = message
             }
         }
     }
@@ -2120,8 +2162,18 @@ fun MultiServerWorkspaceScreen(
 
     if (showDownloads && localData) {
         DownloadsSheet(
+            epoch = snapshot.epoch,
+            partitionKey = active.partitionKey,
             entries = observedDownloads,
             canDownload = canDownload,
+            feedback = downloadFeedback,
+            onDismissFeedback = { downloadFeedback = null },
+            onDeleteCanceled = { entry ->
+                showDownloadFeedback(
+                    message = context.getString(R.string.download_feedback_delete_canceled, entry.track.title),
+                    focusTrackId = entry.track.trackId,
+                )
+            },
             onPlay = { track ->
                 showDownloads = false
                 submitQueueAction { playTrack(snapshot.epoch, active, track, localOnly = true, asynchronous = true) }
@@ -2133,22 +2185,77 @@ fun MultiServerWorkspaceScreen(
                 }
             },
             onResume = { entry ->
-                runDownloadAction { start(snapshot.epoch, active, entry.track, entry.quality) }
+                startDownload(entry.track, entry.quality, true)
             },
             onCancel = { entry ->
-                runDownloadAction { cancel(snapshot.epoch, active, entry.track.trackId) }
-            },
-            onRemove = { entry ->
-                runDownloadAction {
-                    val trackId = entry.track.trackId
-                    val player = playbackController.currentState()
-                    if (player.partitionKey == active.partitionKey && player.isLocal && player.track?.trackId == trackId) {
-                        playbackController.stop(expectedSeq = player.playbackSeq)
+                runScopedDownloadAction(
+                    fallback = false to entry.downloadedBytes,
+                    operation = {
+                        val canceled = cancel(snapshot.epoch, active, entry.track.trackId)
+                        val keptBytes = if (canceled) {
+                            entries(snapshot.epoch, active)
+                                .firstOrNull { it.track.trackId == entry.track.trackId }
+                                ?.downloadedBytes
+                                ?: entry.downloadedBytes
+                        } else {
+                            entry.downloadedBytes
+                        }
+                        canceled to keptBytes
+                    },
+                ) { (canceled, keptBytes) ->
+                    val message = when {
+                        canceled && keptBytes > 0L -> context.getString(
+                            R.string.download_feedback_canceled_kept,
+                            entry.track.title,
+                            formatDownloadSize(keptBytes),
+                        )
+                        canceled -> context.getString(R.string.download_feedback_canceled, entry.track.title)
+                        else -> context.getString(R.string.download_feedback_cancel_failed, entry.track.title)
                     }
-                    remove(snapshot.epoch, active, trackId)
+                    showDownloadFeedback(
+                        message = message,
+                        isError = !canceled,
+                        focusTrackId = entry.track.trackId,
+                    )
                 }
             },
-            onClearCache = { runDownloadAction { clearPlaybackCache(snapshot.epoch, active) } },
+            onRemove = { entry ->
+                runScopedDownloadAction(
+                    fallback = false,
+                    operation = {
+                        val trackId = entry.track.trackId
+                        val player = playbackController.currentState()
+                        if (player.partitionKey == active.partitionKey && player.isLocal && player.track?.trackId == trackId) {
+                            playbackController.stop(expectedSeq = player.playbackSeq)
+                        }
+                        remove(snapshot.epoch, active, trackId)
+                    },
+                ) { removed ->
+                    showDownloadFeedback(
+                        message = context.getString(
+                            if (removed) R.string.download_feedback_deleted else R.string.download_feedback_delete_failed,
+                            entry.track.title,
+                        ),
+                        isError = !removed,
+                        retryRemoveEntry = if (removed) null else entry,
+                        focusTrackId = if (removed) null else entry.track.trackId,
+                    )
+                }
+            },
+            onClearCache = {
+                runScopedDownloadAction(
+                    fallback = false,
+                    operation = { clearPlaybackCache(snapshot.epoch, active) },
+                ) { cleared ->
+                    showDownloadFeedback(
+                        message = context.getString(
+                            if (cleared) R.string.download_feedback_cache_cleared
+                            else R.string.download_feedback_cache_clear_failed,
+                        ),
+                        isError = !cleared,
+                    )
+                }
+            },
             onDismiss = { showDownloads = false },
             onGoToLibrary = { currentTab = WorkspaceTab.LIBRARY },
         )
@@ -2207,7 +2314,7 @@ fun MultiServerWorkspaceScreen(
                 supportsTranscode = active.transcode,
                 onChoose = { quality ->
                     downloadTrack = null
-                    runDownloadAction { start(snapshot.epoch, active, track, quality) }
+                    startDownload(track, quality, false)
                 },
                 onDismiss = { downloadTrack = null },
             )

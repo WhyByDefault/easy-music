@@ -3,8 +3,12 @@ import app.easymusic.android.catalog.CatalogBrowser
 import app.easymusic.android.catalog.CatalogGroupKind
 import app.easymusic.android.catalog.TrackFilter
 import app.easymusic.android.downloads.DownloadCoordinator
+import app.easymusic.android.downloads.DownloadDisplayState
 import app.easymusic.android.downloads.DownloadEntry
+import app.easymusic.android.downloads.DownloadErrorCode
+import app.easymusic.android.downloads.DownloadStartResult
 import app.easymusic.android.downloads.DownloadStatus
+import app.easymusic.android.downloads.resolveDownloadDisplayState
 import app.easymusic.android.partition.PartitionStorage
 import app.easymusic.android.playback.AudioQuality
 import app.easymusic.android.playback.HttpAudioStreamApiClient
@@ -191,6 +195,8 @@ fun main() {
                 start(); paused()
                 check(entry()?.downloadedBytes == CHUNK.toLong() && entry()?.file == null)
                 check(entry()?.errorDetail?.contains("保留") == true)
+                check(entry()?.errorCode == DownloadErrorCode.BACKEND_UNAVAILABLE)
+                check(!entry()!!.wasCanceled)
                 check(downloads.findCompleted(epoch, profile, track.trackId) == null)
                 println("PASS 503 后保留已验证片段")
 
@@ -213,6 +219,7 @@ fun main() {
                 server.mode = "replace"
                 start(); complete()
                 val replaced = checkNotNull(downloads.findCompleted(epoch, profile, track.trackId))
+                check(downloads.startWithResult(epoch, profile, track, AudioQuality.ORIGINAL) == DownloadStartResult.ALREADY_COMPLETED)
                 check(replaced.file!!.readBytes().contentEquals(server.replacement))
                 check(replaced.coverFile!!.readBytes().contentEquals(cover) && replaced.lyrics == lyrics)
                 val cache = session.partitionStorage.cacheDir(profile.partitionKey)
@@ -228,12 +235,16 @@ fun main() {
                 check(downloads.start(epoch, profile, second, AudioQuality.ORIGINAL))
                 check(server.entered.await(5, TimeUnit.SECONDS))
                 check(downloads.cancel(epoch, profile, second.trackId))
+                check(!downloads.cancel(epoch, profile, second.trackId))
                 server.gate.countDown()
                 await("取消后片段未恢复") { entry(second.trackId)?.status == DownloadStatus.PAUSED }
+                check(entry(second.trackId)?.wasCanceled == true)
+                check(entry(second.trackId)?.errorCode == null && entry(second.trackId)?.errorDetail == null)
                 check(entry(second.trackId)?.downloadedBytes == CHUNK.toLong())
                 server.mode = "resume"
                 check(downloads.start(epoch, profile, second, AudioQuality.ORIGINAL))
                 await("206 续传未完成") { entry(second.trackId)?.status == DownloadStatus.COMPLETED }
+                check(entry(second.trackId)?.wasCanceled == false)
                 check(downloads.findCompleted(epoch, profile, second.trackId)!!.file!!.readBytes().contentEquals(server.first))
                 println("PASS 取消保留片段，206 续传完整回读")
 
@@ -244,6 +255,11 @@ fun main() {
                 for (n in 3..5) check(downloads.start(epoch, profile, PlaybackTrack(syntheticId(n), "曲目$n", "作者"), AudioQuality.ORIGINAL))
                 check(server.entered.await(5, TimeUnit.SECONDS))
                 check(entry(syntheticId(5))?.status == DownloadStatus.QUEUED && server.peak.get() == 2)
+                check(downloads.startWithResult(epoch, profile, PlaybackTrack(syntheticId(5), "曲目5", "作者"), AudioQuality.ORIGINAL) == DownloadStartResult.ALREADY_ACTIVE)
+                check(downloads.cancel(epoch, profile, syntheticId(5)))
+                check(entry(syntheticId(5))?.wasCanceled == true)
+                check(entry(syntheticId(3))?.status == DownloadStatus.DOWNLOADING)
+                check(entry(syntheticId(4))?.status == DownloadStatus.DOWNLOADING)
                 val beta = alpha.copy(instanceId = "downloads-other")
                 check(session.loginAndSaveServer(beta, beta.address.cleartextOriginKey, "beta", "fixture") is LoginOutcome.Success)
                 val next = scope(session)
@@ -251,14 +267,34 @@ fun main() {
                 check(downloads.entries(oldEpoch, oldProfile).isEmpty())
                 check(downloads.findCompleted(next.first, next.second, track.trackId) == null)
                 check(!downloads.remove(oldEpoch, oldProfile, track.trackId))
-                check(!downloads.start(oldEpoch, oldProfile, track, AudioQuality.ORIGINAL))
+                check(downloads.startWithResult(oldEpoch, oldProfile, track, AudioQuality.ORIGINAL) == DownloadStartResult.INVALID_OR_STALE)
                 check(session.switchServer(oldProfile.instanceId).activeServer?.partitionKey == oldProfile.partitionKey)
                 val back = scope(session); epoch = back.first; profile = back.second
                 check(downloads.findCompleted(epoch, profile, track.trackId)?.file?.isFile == true)
+                check(entry(syntheticId(5))?.wasCanceled == true)
                 check(entry(syntheticId(3))?.downloadedBytes == 0L && entry(syntheticId(4))?.downloadedBytes == 0L)
                 check(downloads.remove(epoch, profile, track.trackId))
                 check(downloads.findCompleted(epoch, profile, track.trackId) == null && !replaced.file!!.exists())
-                println("PASS 两路并发上限、切换隔离迟到请求和选中曲目删除")
+
+                // 退出登录应清理当前分区的瞬时取消/失败标记（切换后台时保留）。
+                check(session.logoutServer(profile.instanceId).remoteRevoked)
+                check(session.loginAndSaveServer(alpha, alpha.address.cleartextOriginKey, "alpha", "fixture") is LoginOutcome.Success)
+                val relog = scope(session); epoch = relog.first; profile = relog.second
+                check(entry(syntheticId(5))?.wasCanceled == false)
+                check(entry(syntheticId(5))?.errorCode == null)
+                println("PASS 两路并发上限、切换隔离迟到请求、退出清理瞬时状态和选中曲目删除")
+
+                // 纯领域展示状态推导检查（覆盖全部 7 种状态与离线回退）。
+                val sample = PlaybackTrack(syntheticId(6), "状态曲目", "作者")
+                check(resolveDownloadDisplayState(DownloadEntry(sample, AudioQuality.ORIGINAL, DownloadStatus.COMPLETED), false) == DownloadDisplayState.COMPLETED)
+                check(resolveDownloadDisplayState(DownloadEntry(sample, AudioQuality.ORIGINAL, DownloadStatus.QUEUED), true) == DownloadDisplayState.QUEUED)
+                check(resolveDownloadDisplayState(DownloadEntry(sample, AudioQuality.ORIGINAL, DownloadStatus.QUEUED), false) == DownloadDisplayState.WAITING_FOR_NETWORK)
+                check(resolveDownloadDisplayState(DownloadEntry(sample, AudioQuality.ORIGINAL, DownloadStatus.DOWNLOADING), true) == DownloadDisplayState.DOWNLOADING)
+                check(resolveDownloadDisplayState(DownloadEntry(sample, AudioQuality.ORIGINAL, DownloadStatus.PAUSED), true) == DownloadDisplayState.PAUSED)
+                check(resolveDownloadDisplayState(DownloadEntry(sample, AudioQuality.ORIGINAL, DownloadStatus.PAUSED, wasCanceled = true), true) == DownloadDisplayState.CANCELED)
+                check(resolveDownloadDisplayState(DownloadEntry(sample, AudioQuality.ORIGINAL, DownloadStatus.PAUSED, errorCode = DownloadErrorCode.BACKEND_UNAVAILABLE), true) == DownloadDisplayState.FAILED)
+                check(resolveDownloadDisplayState(DownloadEntry(sample, AudioQuality.ORIGINAL, DownloadStatus.PAUSED, errorCode = DownloadErrorCode.BACKEND_UNAVAILABLE), false) == DownloadDisplayState.WAITING_FOR_NETWORK)
+                println("PASS 下载展示状态推导覆盖全部 7 种状态及离线场景")
             } finally {
                 downloads.close()
             }

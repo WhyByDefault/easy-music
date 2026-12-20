@@ -17,6 +17,55 @@ import java.util.UUID
 
 enum class DownloadStatus { QUEUED, DOWNLOADING, PAUSED, COMPLETED }
 
+enum class DownloadErrorCode {
+    QUALITY_UNAVAILABLE,
+    RANGE_OR_VERSION_MISMATCH,
+    LENGTH_MISMATCH,
+    UNAUTHORIZED,
+    BACKEND_UNAVAILABLE,
+    STORAGE_FAILED,
+    UNKNOWN,
+}
+
+enum class DownloadStartResult {
+    STARTED,
+    ALREADY_ACTIVE,
+    ALREADY_COMPLETED,
+    OFFLINE,
+    QUEUE_FULL,
+    INVALID_OR_STALE,
+}
+
+enum class DownloadDisplayState {
+    WAITING_FOR_NETWORK,
+    QUEUED,
+    DOWNLOADING,
+    PAUSED,
+    CANCELED,
+    FAILED,
+    COMPLETED,
+}
+
+/** 结合当前真实网络可用性与任务状态推导界面展示状态（不改变持久化模型）。 */
+fun resolveDownloadDisplayState(
+    entry: DownloadEntry,
+    canDownload: Boolean,
+): DownloadDisplayState = when (entry.status) {
+    DownloadStatus.COMPLETED -> DownloadDisplayState.COMPLETED
+    DownloadStatus.DOWNLOADING -> DownloadDisplayState.DOWNLOADING
+    DownloadStatus.QUEUED -> if (canDownload) {
+        DownloadDisplayState.QUEUED
+    } else {
+        DownloadDisplayState.WAITING_FOR_NETWORK
+    }
+    DownloadStatus.PAUSED -> when {
+        !canDownload -> DownloadDisplayState.WAITING_FOR_NETWORK
+        entry.errorCode != null || !entry.errorDetail.isNullOrBlank() -> DownloadDisplayState.FAILED
+        entry.wasCanceled -> DownloadDisplayState.CANCELED
+        else -> DownloadDisplayState.PAUSED
+    }
+}
+
 data class DownloadEntry(
     val track: PlaybackTrack,
     val quality: AudioQuality,
@@ -29,6 +78,8 @@ data class DownloadEntry(
     val lyrics: CatalogLyrics? = null,
     val coverFile: File? = null,
     val errorDetail: String? = null,
+    val errorCode: DownloadErrorCode? = null,
+    val wasCanceled: Boolean = false,
 ) {
     val requestedQuality: AudioQuality get() = quality
     val actualQuality: AudioQuality get() = quality

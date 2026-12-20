@@ -31,7 +31,7 @@ M0-H 0.3.1 细节接入及联合验收范围已确认，见[正式增量规格](
 | [P2-15](../../../.scratch/p2/issues/15-acceptance.md) | 联合验收多后台和真机离线 | 12、13、14 | 独立兼容后台联调，真机从首次安装到锁屏、断网重启、换后台和重连回读 | A14 | [#46](https://github.com/yongchangsong/easy-music/issues/46) |
 | [P2-16](../../../.scratch/p2/issues/16-h-theme-player.md) | 接入 H 主题与稳定播放器 | 无 | 真机首页续播、全屏切歌及收起，随后覆盖四栏主题、小屏和大字体 | [A05、A06、A13 验收记录](../../development/p2-16-android.md) | [#50](https://github.com/WhyByDefault/easy-music/issues/50) |
 | [P2-17](../../../.scratch/p2/issues/17-h-accessibility.md) | 完善真机读屏、歌词与队列操作 | 16 | TalkBack 完成导航、播放、歌词跳转及真实队列和资产操作 | [A06、A07、A08、A13 验收记录](../../development/p2-17-android.md) | [#51](https://github.com/WhyByDefault/easy-music/issues/51) |
-| [P2-18](../../../.scratch/p2/issues/18-h-download-feedback.md) | 完善真实下载状态与操作反馈 | 17 | 真机多任务下载、取消结果朗读、断网恢复及离线搜索播放 | A09、A10、A11、A13 | [#52](https://github.com/WhyByDefault/easy-music/issues/52) |
+| [P2-18](../../../.scratch/p2/issues/18-h-download-feedback.md) | 完善真实下载状态与操作反馈 | 17 | 真机多任务下载、取消结果朗读、断网恢复及离线搜索播放 | [A09、A10、A11、A13 验收记录](../../development/p2-18-android.md) | [#52](https://github.com/WhyByDefault/easy-music/issues/52) |
 | [P2-19](../../../.scratch/p2/issues/19-h-device-acceptance.md) | 完成 P2 正式客户端联合真机验收 | 18 | 真机完整 P2 业务路径及 #46 剩余项的验收证据和裁决 | A01、A02、A03、A04、A05、A06、A07、A08、A09、A10、A11、A12、A13、A14 | [#53](https://github.com/WhyByDefault/easy-music/issues/53) |
 
 01 使用合成数据和模拟状态走查。维护者确认导航和核心流程后，02 开始实现首次连接。原型验收与实际设备功能验收分别记录。
