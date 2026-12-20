@@ -874,11 +874,20 @@ class SessionCoordinator(
         profile: SavedServerProfile,
         snapshot: QueueSnapshot,
     ): ActiveSessionSnapshot? = synchronized(stateLock) {
-        if (!isCurrentLocked(epoch, profile.partitionKey)) return null
-        val active = activeInstanceId?.let { profiles[it] } ?: return null
-        if (!active.health.allowsOfflineDataAccess) return null
+        if (persistActiveQueue(epoch, profile, snapshot)) buildSnapshotLocked() else null
+    }
+
+    /** 只写队列快照，避免位置检查点反复读取无关的搜索历史和待报事件。 */
+    internal fun persistActiveQueue(
+        epoch: Long,
+        profile: SavedServerProfile,
+        snapshot: QueueSnapshot,
+    ): Boolean = synchronized(stateLock) {
+        if (!isCurrentLocked(epoch, profile.partitionKey)) return false
+        val active = activeInstanceId?.let { profiles[it] } ?: return false
+        if (!active.health.allowsOfflineDataAccess) return false
         partitionStorage.writeQueue(active.partitionKey, snapshot)
-        buildSnapshotLocked()
+        true
     }
 
     fun <T> executeProtected(

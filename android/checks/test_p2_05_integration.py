@@ -121,6 +121,7 @@ def build_dex(tmp_dir: str) -> str:
         os.path.join(ROOT, "android/app/src/main/kotlin/app/easymusic/android/playback/AudioQuality.kt"),
         os.path.join(ROOT, "android/app/src/main/kotlin/app/easymusic/android/playback/AudioStreamApiClient.kt"),
         os.path.join(ROOT, "android/app/src/main/kotlin/app/easymusic/android/playback/PlaybackController.kt"),
+        os.path.join(ROOT, "android/app/src/main/kotlin/app/easymusic/android/playback/PlaybackQueue.kt"),
         os.path.join(ROOT, "android/app/src/main/kotlin/app/easymusic/android/playback/AndroidMediaPlayerEngine.kt"),
         os.path.join(ROOT, "android/checks/PlaybackQualityCheck.kt"),
         os.path.join(ROOT, "android/checks/BrowsePlayRuntimeCheck.kt"),

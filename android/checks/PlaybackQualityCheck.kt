@@ -1,4 +1,5 @@
 import app.easymusic.android.partition.PartitionStorage
+import app.easymusic.android.partition.QueueRepeatMode
 import app.easymusic.android.partition.QueueSnapshot
 import app.easymusic.android.playback.AndroidMediaPlayerEngine
 import app.easymusic.android.playback.AudioPlayerEngine
@@ -199,6 +200,8 @@ private class FakePlayerEngine : AudioPlayerEngine {
     val stopCalls = AtomicInteger(0)
     var paused = false
     var seekedToMs = -1L
+    var complete: () -> Unit = {}
+    var fail: (PlaybackFailure) -> Unit = {}
 
     override fun prepareAndPlay(
         source: PlayableAudioSource,
@@ -208,9 +211,10 @@ private class FakePlayerEngine : AudioPlayerEngine {
         onError: (PlaybackFailure) -> Unit,
     ) {
         preparedSources.add(source)
-        paused = false
+        paused = !source.playWhenReady
+        complete = onCompleted
+        fail = onError
         onPrepared(210_000L)
-        onProgress(1_000L, 210_000L)
     }
 
     override fun pause() {
@@ -491,6 +495,171 @@ fun main() {
             controller.stop()
             check(controller.currentState().track == null)
         }
+        regression("重复项可独立插入、移动、撤销、移除，当前项和位置不变") {
+            controller.playTrack(epoch, beta, track1, listOf(track1, track2), overrideQuality = AudioQuality.ORIGINAL)
+            controller.seekTo(23_000L)
+            val activeId = checkNotNull(controller.currentState().queue.currentItem).itemId
+            check(controller.enqueueNext(epoch, beta, track1))
+            check(controller.appendToQueue(epoch, beta, track2))
+            val initial = controller.currentState().queue
+            val duplicate = initial.items[1]
+            check(initial.items.map { it.trackId } == listOf(track1.trackId, track1.trackId, track2.trackId, track2.trackId))
+            check(duplicate.itemId != activeId)
+            controller.moveQueueItem(duplicate.itemId, 3)
+            check(controller.currentState().queue.items.last() == duplicate)
+            check(controller.currentState().canUndoQueueMove)
+            controller.undoQueueMove()
+            check(controller.currentState().queue == initial)
+            controller.removeQueueItem(duplicate.itemId)
+            val after = controller.currentState().queue
+            check(after.currentItem?.itemId == activeId && after.positionMs == 23_000L)
+            check(after.items.none { it.itemId == duplicate.itemId })
+            check(coordinator.currentSnapshot().queue == after)
+        }
+        regression("强停后的恢复选择同一重复项、暂停且不探测，手动继续从原位置开始") {
+            controller.setNetworkRoute(NetworkRoute.WIFI)
+            prefStore.save(QualityPreferences(wifi = AudioQuality.ORIGINAL))
+            controller.playTrack(epoch, beta, track1, listOf(track1, track1), 1, AudioQuality.ORIGINAL)
+            controller.seekTo(31_000L)
+            controller.pause()
+            val expected = controller.currentState().queue
+            val recreatedCoordinator = SessionCoordinator(
+                rootDir, PlaybackAuthClient(), CredentialStore(rootDir, PlaybackTestCipher(), logger),
+                PartitionStorage(rootDir), logger,
+            )
+            val freshEngine = FakePlayerEngine()
+            val restored = PlaybackController(recreatedCoordinator, streamApi, prefStore, freshEngine, logger)
+            try {
+                val coldSnapshot = recreatedCoordinator.currentSnapshot()
+                restored.restoreQueue(coldSnapshot)
+                check(restored.currentState().status == PlaybackStatus.PAUSED)
+                check(restored.currentState().queue == expected && restored.currentState().positionMs == 31_000L)
+                check(freshEngine.preparedSources.isEmpty())
+                restored.resume()
+                restored.awaitStatus(PlaybackStatus.PLAYING)
+                check(freshEngine.preparedSources.single().startPositionMs == 31_000L)
+                restored.restoreQueue(coldSnapshot)
+                check(restored.currentState().status == PlaybackStatus.PLAYING && freshEngine.preparedSources.size == 1)
+            } finally {
+                restored.release()
+            }
+        }
+        regression("随机遍历不重复，列表循环回绕，单曲循环可手动切换") {
+            controller.updateQualityPreferences(QualityPreferences(wifi = AudioQuality.ORIGINAL))
+            controller.playTrack(epoch, beta, track1, listOf(track1, track1, track2), overrideQuality = AudioQuality.ORIGINAL)
+            controller.setRepeatMode(QueueRepeatMode.OFF)
+            controller.setShuffle(true)
+            val visited = mutableSetOf(checkNotNull(controller.currentState().queue.currentItem).itemId)
+            repeat(2) {
+                engine.complete()
+                controller.awaitStatus(PlaybackStatus.PLAYING)
+                check(visited.add(checkNotNull(controller.currentState().queue.currentItem).itemId))
+            }
+            check(!controller.currentState().canSkipNext)
+            controller.setRepeatMode(QueueRepeatMode.ALL)
+            engine.complete()
+            controller.awaitStatus(PlaybackStatus.PLAYING)
+            check(controller.currentState().queue.currentItem?.itemId in visited)
+            controller.setRepeatMode(QueueRepeatMode.ONE)
+            val itemId = controller.currentState().queue.currentItem?.itemId
+            engine.complete()
+            controller.awaitStatus(PlaybackStatus.PLAYING)
+            check(controller.currentState().queue.currentItem?.itemId == itemId)
+            if (!controller.currentState().canSkipNext) controller.skipPrevious() else controller.skipNext()
+            controller.awaitStatus(PlaybackStatus.PLAYING)
+            check(controller.currentState().queue.currentItem?.itemId != itemId)
+        }
+        regression("播完当前后暂停，定时停止可取消，清空后旧回调无效") {
+            controller.stopAfterCurrentTrack()
+            check(controller.currentState().sleepTimer?.minutes == null && controller.currentState().sleepTimer != null)
+            val item = controller.currentState().queue.currentItem
+            engine.complete()
+            controller.awaitStatus(PlaybackStatus.PAUSED)
+            check(controller.currentState().queue.currentItem == item && controller.currentState().sleepTimer == null)
+            controller.setSleepTimer(15)
+            check(controller.currentState().sleepTimer?.minutes == 15)
+            controller.setSleepTimer(null)
+            check(controller.currentState().sleepTimer == null)
+            val oldCompletion = engine.complete
+            controller.clearQueue()
+            oldCompletion()
+            check(controller.currentState().queue.items.isEmpty() && controller.currentState().status == PlaybackStatus.IDLE)
+            check(coordinator.currentSnapshot().queue.items.isEmpty())
+        }
+        regression("临时失败从原位置重试一次，手动暂停后不自动续播") {
+            controller.playTrack(epoch, beta, track1, overrideQuality = AudioQuality.ORIGINAL)
+            controller.seekTo(42_000L)
+            val before = engine.preparedSources.size
+            engine.fail(PlaybackFailure("模拟临时网络中断", retryable = true))
+            controller.awaitStatus(PlaybackStatus.PLAYING)
+            check(engine.preparedSources.size == before + 1 && engine.preparedSources.last().startPositionMs == 42_000L)
+            engine.fail(PlaybackFailure("模拟再次中断", retryable = true))
+            check(!controller.waitForStatus(PlaybackStatus.PLAYING, 1200L))
+            check(engine.preparedSources.size == before + 1)
+            controller.retryCurrentTrack(epoch, beta)
+            controller.pause()
+            val paused = engine.preparedSources.size
+            engine.fail(PlaybackFailure("模拟暂停期间的读取失败", retryable = true))
+            check(!controller.waitForStatus(PlaybackStatus.PLAYING, 1200L))
+            check(engine.preparedSources.size == paused)
+            controller.retryCurrentTrack(epoch, beta)
+            check(controller.currentState().status == PlaybackStatus.PAUSED && !engine.preparedSources.last().playWhenReady)
+        }
+        regression("加载期间暂停或拖动，准备时采用最新意图") {
+            val entered = CountDownLatch(1)
+            val continueProbe = CountDownLatch(1)
+            streamApi.slowProbeTrackId = track2.trackId
+            streamApi.slowProbeEntered = entered
+            streamApi.slowProbeGate = continueProbe
+            val pool = Executors.newSingleThreadExecutor()
+            try {
+                val pending = pool.submit {
+                    controller.playTrack(epoch, beta, track2, overrideQuality = AudioQuality.ORIGINAL)
+                }
+                check(entered.await(3, TimeUnit.SECONDS))
+                controller.pause()
+                controller.seekTo(17_000L)
+                continueProbe.countDown()
+                pending.get(5, TimeUnit.SECONDS)
+                val source = engine.preparedSources.last()
+                check(source.startPositionMs == 17_000L && !source.playWhenReady)
+                check(controller.currentState().status == PlaybackStatus.PAUSED && engine.paused)
+            } finally {
+                streamApi.slowProbeTrackId = null
+                streamApi.slowProbeEntered = null
+                streamApi.slowProbeGate = null
+                continueProbe.countDown()
+                pool.shutdownNow()
+            }
+        }
+        regression("旧快照中缺少新字段仍可恢复，迟到的编辑和回调不能改新分区") {
+            val oldSnapshot = coordinator.switchServer(profAlpha.instanceId)
+            val oldQueueFile = coordinator.partitionStorage.partitionDir(profAlpha.partitionKey).resolve("queue.json")
+            val partition = profAlpha.partitionKey
+            oldQueueFile.writeText(
+                """{"instanceId":"${partition.instanceId}","userId":"${partition.userId}","currentIndex":0,"items":[{"itemId":"previous","trackId":"track1","title":"示例","artist":"歌手"}]}""",
+            )
+            val current = coordinator.currentSnapshot()
+            controller.restoreQueue(current)
+            check(controller.currentState().status == PlaybackStatus.PAUSED)
+            check(controller.currentState().queue.currentItem?.itemId == "previous")
+            check(controller.currentState().positionMs == 0L)
+            val staleCompletion = engine.complete
+            val staleSeq = controller.currentState().playbackSeq
+            val nextSnapshot = coordinator.switchServer(beta.instanceId)
+            controller.restoreQueue(nextSnapshot)
+            controller.clearQueue(oldSnapshot.epoch)
+            controller.setShuffle(true, oldSnapshot.epoch)
+            staleCompletion()
+            controller.seekTo(49_000L, expectedSeq = staleSeq)
+            controller.resume(expectedSeq = staleSeq)
+            controller.pause(expectedSeq = staleSeq)
+            controller.skipNext(expectedSeq = staleSeq)
+            controller.stop(expectedSeq = staleSeq)
+            check(controller.currentState().status == PlaybackStatus.PAUSED)
+            check(controller.currentState().queue == nextSnapshot.queue)
+            check(coordinator.currentSnapshot().queue == nextSnapshot.queue)
+        }
         check(regressions.isEmpty()) { "回归失败 $regressions" }
 
         // 8. 脱敏核验
@@ -500,9 +669,27 @@ fun main() {
             }
         }
 
-        println("PlaybackQualityCheck PASSED (17 scenarios)")
+        controller.release()
+        println("PlaybackQualityCheck PASSED")
     } finally {
         rootDir.deleteRecursively()
+    }
+}
+
+private fun PlaybackController.awaitStatus(expected: PlaybackStatus) {
+    check(waitForStatus(expected, 3000L)) { "预期播放状态 $expected，实际为 ${currentState().status}" }
+}
+
+private fun PlaybackController.waitForStatus(expected: PlaybackStatus, timeoutMs: Long): Boolean {
+    val changed = CountDownLatch(1)
+    val listener: (PlaybackState) -> Unit = { state ->
+        if (state.status == expected) changed.countDown()
+    }
+    addStateListener(listener)
+    try {
+        return changed.await(timeoutMs, TimeUnit.MILLISECONDS)
+    } finally {
+        removeStateListener(listener)
     }
 }
 

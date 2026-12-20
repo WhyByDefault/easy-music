@@ -44,12 +44,23 @@ data class QueueItem(
     val trackId: String,
     val title: String,
     val artist: String,
+    val album: String? = null,
+    val coverId: String? = null,
 )
+
+enum class QueueRepeatMode { OFF, ALL, ONE }
 
 data class QueueSnapshot(
     val items: List<QueueItem> = emptyList(),
     val currentIndex: Int = -1,
-)
+    val positionMs: Long = 0,
+    val durationMs: Long = 0,
+    val shuffle: Boolean = false,
+    val repeatMode: QueueRepeatMode = QueueRepeatMode.OFF,
+    val shuffleOrder: List<String> = emptyList(),
+) {
+    val currentItem: QueueItem? get() = items.getOrNull(currentIndex)
+}
 
 data class PendingPlayEvent(
     val eventId: String,
@@ -115,21 +126,40 @@ class PartitionStorage(
     fun readQueue(key: PartitionKey): QueueSnapshot = synchronized(ioLock) {
         val obj = readPartitionEnvelope(queueFile(key), key) ?: return QueueSnapshot()
         val arr = obj["items"] as? List<*> ?: emptyList<Any?>()
-        val items = ArrayList<QueueItem>(arr.size)
-        for (entry in arr) {
-            val item = entry as? Map<*, *> ?: continue
-            items.add(
-                QueueItem(
-                    itemId = (item["itemId"] as? String).orEmpty(),
-                    trackId = (item["trackId"] as? String).orEmpty(),
-                    title = (item["title"] as? String).orEmpty(),
-                    artist = (item["artist"] as? String).orEmpty(),
-                )
+        val currentIndex = (obj["currentIndex"] as? Number)?.toInt() ?: -1
+        val seenIds = HashSet<String>()
+        val items = arr.mapIndexedNotNull { index, entry ->
+            val item = entry as? Map<*, *> ?: return@mapIndexedNotNull null
+            val itemId = (item["itemId"] as? String)?.takeIf(String::isNotBlank) ?: return@mapIndexedNotNull null
+            val trackId = (item["trackId"] as? String)?.takeIf(String::isNotBlank) ?: return@mapIndexedNotNull null
+            if (!seenIds.add(itemId)) return@mapIndexedNotNull null
+            index to QueueItem(
+                itemId = itemId,
+                trackId = trackId,
+                title = (item["title"] as? String).orEmpty(),
+                artist = (item["artist"] as? String).orEmpty(),
+                album = item["album"] as? String,
+                coverId = item["coverId"] as? String,
             )
         }
-        val idx = (obj["currentIndex"] as? Number)?.toInt() ?: -1
-        val safeIdx = if (idx in items.indices) idx else if (items.isEmpty()) -1 else 0
-        QueueSnapshot(items = items, currentIndex = safeIdx)
+        val restoredIndex = items.indexOfFirst { (index, _) -> index == currentIndex }
+        val position = if (restoredIndex >= 0) (obj["positionMs"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L else 0L
+        val duration = if (restoredIndex >= 0) (obj["durationMs"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L else 0L
+        val order = (obj["shuffleOrder"] as? List<*>)?.filterIsInstance<String>().orEmpty()
+        val shuffle = obj["shuffle"] == true
+        return QueueSnapshot(
+            items = items.map { (_, item) -> item },
+            currentIndex = if (items.isEmpty()) -1 else restoredIndex.coerceAtLeast(0),
+            positionMs = position.coerceAtMost(if (duration > 0) duration else Long.MAX_VALUE),
+            durationMs = duration,
+            shuffle = shuffle,
+            repeatMode = QueueRepeatMode.entries.firstOrNull { it.name == obj["repeatMode"] } ?: QueueRepeatMode.OFF,
+            shuffleOrder = if (shuffle) {
+                order.filter(seenIds::contains).distinct() + (items.map { (_, item) -> item.itemId } - order.toSet())
+            } else {
+                emptyList()
+            },
+        )
     }
 
     fun writeQueue(key: PartitionKey, snapshot: QueueSnapshot) = synchronized(ioLock) {
@@ -139,10 +169,17 @@ class PartitionStorage(
                 "trackId" to item.trackId,
                 "title" to item.title,
                 "artist" to item.artist,
+                "album" to item.album,
+                "coverId" to item.coverId,
             )
         }
         val envelope = newEnvelope(key).apply {
             put("currentIndex", snapshot.currentIndex)
+            put("positionMs", snapshot.positionMs)
+            put("durationMs", snapshot.durationMs)
+            put("shuffle", snapshot.shuffle)
+            put("repeatMode", snapshot.repeatMode.name)
+            put("shuffleOrder", snapshot.shuffleOrder)
             put("items", arr)
         }
         writeAtomicBytes(queueFile(key), SimpleJson.encode(envelope).toByteArray(Charsets.UTF_8))
