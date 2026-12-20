@@ -84,6 +84,13 @@
 - 列表默认 20 条，最多 100 条。游标绑定成员、接口、查询、筛选、隐含排序和页大小。非法或跨作用域游标返回 400 `invalid_request`。游标对应的投影失效时返回 400 `stale_cursor`。服务重启后应从第一页重新查询。末页省略 `nextCursor`。
 - `POST /v1/admin/catalog/search/rebuild` 用空请求体发起重建。管理员会话校验沿用曲库写入规则，重复进行中的请求返回 409 `search_rebuild_busy`。重建按短事务更新，客户端断开或服务重启后待处理项可继续同步。执行中的扫描可继续提交。响应中的 `indexed` 统计该次请求亲自处理的投影项。
 
+## 个人收藏与歌单
+
+- `/v1/info` 分别用 `favorites`、`playlists`、`playlistSubscriptions`、`playlistCopy` 声明可选能力。字段缺省时 Android 隐藏相应入口。
+- `GET /v1/library/favorites` 分页读取当前成员的收藏。向 `/v1/library/favorites/{trackId}` 发送 PUT 或 DELETE 幂等增删。已收藏的曲目下架后保留列表记录和状态。
+- `/v1/library/playlists` 读取本人歌单与订阅、创建默认私密歌单。更新时提交版本及完整有序曲目集合。服务拒绝旧版本，客户端保留修改供成员核对。封面读写沿用歌单的可见性与版本，并限制 PNG 或 JPEG。
+- `/v1/library/public-playlists` 提供公开歌单分页，`/subscription` 和 `/copy` 分别建立订阅和独立私密副本。原歌单改为私密时撤回访问及订阅，重新公开后可以重新订阅。
+
 ## P0 本机实验契约 v1
 
 仅监听 IPv4 回环地址。无生产账号或真实数据。GET `/v1/health` 每次检查数据目录能否创建并移除临时探针，禁止缓存，成功返回 200 和 `{"ready":true}`。失去可写性返回 503 和 `{"ready":false,"status":503,"code":"not_ready","detail":"数据目录不可写","requestId":"…"}`，恢复可写后自动恢复。响应头 `X-Request-Id` 标识本次请求。配置或初始探针失败时退出，不对外监听。

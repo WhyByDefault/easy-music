@@ -5,6 +5,8 @@ import AssetTrack
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,9 +48,12 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.easymusic.android.R
 import app.easymusic.android.catalog.CatalogBrowser
 import app.easymusic.android.downloads.DownloadCoordinator
 import app.easymusic.android.downloads.DownloadEntry
@@ -74,9 +79,10 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class WorkspaceTab(val label: String) {
-    LIBRARY("曲库"),
-    MINE("我的"),
+private enum class WorkspaceTab(val label: Int) {
+    HOME(R.string.nav_home),
+    LIBRARY(R.string.nav_library),
+    MINE(R.string.nav_mine),
 }
 
 private enum class ReloginMode {
@@ -96,7 +102,7 @@ private data class PendingServerDeletion(
 
 /**
  * 多后台主工作区（遵循 M0-H 基线）：
- * - 底部导航提供「曲库」与「我的」，常驻悬浮迷你播放条位于导航栏上方；
+ * - 底部导航提供「首页」「曲库」与「我的」，常驻悬浮迷你播放条位于导航栏上方；
  * - 「曲库」承载多词检索、分类分页浏览、过期游标重读、本机搜索历史隔离与点击播放；
  * - 「我的」承载顶部账号卡、多后台切换、本机三类音质偏好、会话管理与精准数据清理。
  */
@@ -110,6 +116,10 @@ fun MultiServerWorkspaceScreen(
     downloadCoordinator: DownloadCoordinator,
     personalLibrary: PersonalLibrary,
     playEvents: PlayEventCoordinator,
+    cleanupIncomplete: Boolean,
+    onRequestHistorySync: () -> Unit,
+    themePreference: ThemePreference,
+    onThemeChange: (ThemePreference) -> Unit,
     snapshot: ActiveSessionSnapshot,
     onSnapshotChange: (ActiveSessionSnapshot) -> Unit,
     onAddServer: (prefillAddress: String) -> Unit,
@@ -119,8 +129,8 @@ fun MultiServerWorkspaceScreen(
     val scope = rememberCoroutineScope()
     val queueDispatcher = remember(playbackController) { Dispatchers.IO.limitedParallelism(1) }
 
-    var currentTab by rememberSaveable { mutableStateOf(WorkspaceTab.LIBRARY) }
-    var feedbackMessage by remember { mutableStateOf<String?>(null) }
+    var currentTab by rememberSaveable { mutableStateOf(WorkspaceTab.HOME) }
+    var feedbackMessage by remember(snapshot.epoch) { mutableStateOf<String?>(null) }
     val queueFeedback = remember(snapshot.epoch) { SnackbarHostState() }
 
     val catalogStateHolder = key(snapshot.epoch, active.instanceId, active.account.userId) {
@@ -263,6 +273,9 @@ fun MultiServerWorkspaceScreen(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
             ) {
                 val notice = feedbackMessage
+                if (cleanupIncomplete) {
+                    Text("部分已下架曲目的本机文件暂未清理，下次重连会重试。", color = MaterialTheme.colorScheme.error)
+                }
                 if (!notice.isNullOrBlank()) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
@@ -297,6 +310,19 @@ fun MultiServerWorkspaceScreen(
                     OutlinedButton(onClick = { showDownloads = true }) { Text("查看离线下载") }
                 }
                 when (currentTab) {
+                    WorkspaceTab.HOME -> HomeScreen(
+                        playback = currentPlayback,
+                        onResume = {
+                            val state = currentPlayback
+                            if (state != null) submitQueueAction { resume(expectedSeq = state.playbackSeq) }
+                        },
+                        onOpenDownloads = { showDownloads = true },
+                        onOpenLibrary = { currentTab = WorkspaceTab.LIBRARY },
+                        downloadsAvailable = localData,
+                        serverName = active.address.displayUrl,
+                        accountLabel = active.account.displayName,
+                        canResume = canDownload || currentPlayback?.queue?.currentItem?.trackId in completeIds,
+                    )
                     WorkspaceTab.LIBRARY -> catalogStateHolder.SaveableStateProvider("catalog") {
                         CatalogLibrarySection(
                             coordinator = coordinator,
@@ -396,6 +422,7 @@ fun MultiServerWorkspaceScreen(
                         if (canDownload && active.playlists) {
                             OutlinedButton(onClick = { playlistTrack = null; showPlaylists = true }) { Text("歌单") }
                         }
+                        ThemePreferenceSection(themePreference, onThemeChange)
 
                         Spacer(Modifier.height(14.dp))
 
@@ -629,7 +656,7 @@ fun MultiServerWorkspaceScreen(
                 color = MaterialTheme.colorScheme.surface,
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().selectableGroup(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
                     for (tab in WorkspaceTab.entries) {
@@ -638,11 +665,11 @@ fun MultiServerWorkspaceScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 52.dp)
-                                .clickable { currentTab = tab },
+                                .selectable(selected = selected, role = Role.Tab) { currentTab = tab },
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = tab.label,
+                                text = stringResource(tab.label),
                                 fontSize = 13.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (selected) {
@@ -693,7 +720,11 @@ fun MultiServerWorkspaceScreen(
         )
     }
     if (showPlaylists && canDownload && active.playlists) {
-        PlaylistsSheet(personalLibrary, snapshot.epoch, active, playlistTrack, playAsset) { showPlaylists = false }
+        PlaylistsSheet(
+            personalLibrary, snapshot.epoch, active, playlistTrack,
+            currentPlayback?.queue?.items.orEmpty().map { PlaybackTrack(it.trackId, it.title, it.artist) },
+            playAsset,
+        ) { showPlaylists = false }
     }
     if (showFavorites && canDownload && active.favorites) {
         FavoritesSheet(
@@ -704,7 +735,9 @@ fun MultiServerWorkspaceScreen(
         )
     }
     if (showPlayHistory && localData) {
-        PlayHistorySheet(playEvents, catalogBrowser, snapshot.epoch, active, canDownload) { showPlayHistory = false }
+        PlayHistorySheet(playEvents, catalogBrowser, snapshot.epoch, active, canDownload, onRequestHistorySync) {
+            showPlayHistory = false
+        }
     }
     downloadTrack?.let { track ->
         if (canDownload) {

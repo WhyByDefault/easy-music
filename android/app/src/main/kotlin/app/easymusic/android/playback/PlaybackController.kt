@@ -775,8 +775,8 @@ class PlaybackController(
                     engine.resume()
                     null
                 }
-                state.status == PlaybackStatus.PAUSED || state.status == PlaybackStatus.COMPLETED -> {
-                    val queue = if (state.durationMs > 0 && state.positionMs >= state.durationMs) {
+                state.status in setOf(PlaybackStatus.PAUSED, PlaybackStatus.COMPLETED, PlaybackStatus.IDLE, PlaybackStatus.ERROR) -> {
+                    val queue = if (state.queue.durationMs > 0 && state.queue.positionMs >= state.queue.durationMs) {
                         state.queue.selectItem(item.itemId)
                     } else {
                         state.queue

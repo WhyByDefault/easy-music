@@ -9,7 +9,7 @@ done
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 cp -R sqlc.yaml internal "$out/"
-outputs='platform/queries auth/queries catalogscan/queries playhistory/queries favorites/queries'
+outputs='platform/queries auth/queries catalogscan/queries playhistory/queries favorites/queries playlist/queries'
 for output in $outputs; do
     mv "$out/internal/$output" "$out/${output%/*}-${output##*/}"
 done

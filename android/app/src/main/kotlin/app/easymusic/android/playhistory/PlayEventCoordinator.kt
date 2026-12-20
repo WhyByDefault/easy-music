@@ -21,6 +21,7 @@ class PlayEventCoordinator(
     serverProber: ServerProber,
     private val transport: PlayEventApiClient = HttpPlayEventApiClient(),
     private val logger: SanitizedLogger = SanitizedLogger(),
+    private val syncAllowed: (Long, SavedServerProfile) -> Boolean = { _, _ -> true },
 ) : AutoCloseable {
     private val verifier = BackendIdentityVerifier(sessionCoordinator, serverProber)
     private val worker = Executors.newSingleThreadExecutor { runnable ->
@@ -32,6 +33,7 @@ class PlayEventCoordinator(
     private var syncing: SyncScope? = null
     private var scheduled = false
     private var closed = false
+    private var latestSyncEpoch = Long.MIN_VALUE
 
     private data class SyncScope(val epoch: Long, val profile: SavedServerProfile) {
         val partition: PartitionKey get() = profile.partitionKey
@@ -78,9 +80,11 @@ class PlayEventCoordinator(
 
     /** 合并重复触发；切换期间至多等待当前网络调用超时，下一轮仍按最新作用域核验。 */
     fun requestSync(epoch: Long, profile: SavedServerProfile): Boolean {
+        if (!syncAllowed(epoch, profile)) return false
         if (sessionCoordinator.withActivePartitionAccess(epoch, profile, requireOnline = true) { true } != true) return false
         synchronized(lock) {
-            if (closed) return false
+            if (closed || epoch < latestSyncEpoch) return false
+            latestSyncEpoch = epoch
             requested = SyncScope(epoch, profile)
             if (!scheduled) {
                 scheduled = true
@@ -126,12 +130,12 @@ class PlayEventCoordinator(
         val hasEvents = sessionCoordinator.withActivePartitionAccess(scope.epoch, scope.profile, requireOnline = true) {
             sessionCoordinator.partitionStorage.readPendingEvents(scope.partition).any { it.status == PlayEventStatus.PENDING }
         } == true
-        if (!hasEvents || !verifier.verify(scope.epoch, scope.profile)) return
-        while (true) {
+        if (!hasEvents || !syncAllowed(scope.epoch, scope.profile) || !verifier.verify(scope.epoch, scope.profile)) return
+        while (syncAllowed(scope.epoch, scope.profile)) {
             val batch = sessionCoordinator.withActivePartitionAccess(scope.epoch, scope.profile, requireOnline = true) {
                 sessionCoordinator.partitionStorage.claimPlayEventBatch(scope.partition, 100)
             }.orEmpty()
-            if (batch.isEmpty()) return
+            if (batch.isEmpty() || !syncAllowed(scope.epoch, scope.profile)) return
             val payload = batch.map { event -> PlayEventInput(event.eventId, event.trackId, event.playedAtUtc) }
             val response = sessionCoordinator.executeProtected(scope.epoch, scope.profile) { token ->
                 transport.submit(scope.profile.address, scope.profile.cleartextConfirmedOrigin, token, payload)

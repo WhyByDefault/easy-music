@@ -4,6 +4,8 @@ import app.easymusic.android.downloads.DownloadCoordinator
 import app.easymusic.android.downloads.DownloadRecord
 import app.easymusic.android.downloads.DownloadStorage
 import app.easymusic.android.partition.PartitionStorage
+import app.easymusic.android.partition.PendingPlayEvent
+import app.easymusic.android.partition.PlayEventStatus
 import app.easymusic.android.playback.AudioDownloadVersion
 import app.easymusic.android.playback.AudioPlayerEngine
 import app.easymusic.android.playback.AudioQuality
@@ -18,6 +20,10 @@ import app.easymusic.android.playback.PlaybackTrack
 import app.easymusic.android.playback.QualityPreferenceStore
 import app.easymusic.android.reconnect.ReconnectCoordinator
 import app.easymusic.android.reconnect.ReconnectResult
+import app.easymusic.android.playhistory.PlayEventApiClient
+import app.easymusic.android.playhistory.HttpPlayEventApiClient
+import app.easymusic.android.playhistory.PlayEventCoordinator
+import app.easymusic.android.playhistory.PlayEventSubmission
 import app.easymusic.android.security.ByteCipher
 import app.easymusic.android.security.CredentialStore
 import app.easymusic.android.security.LogLevel
@@ -42,6 +48,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 
 private val log = SanitizedLogger(sink = object : LogSink {
     override fun log(level: LogLevel, tag: String, message: String) = Unit
@@ -129,7 +136,7 @@ private class ReconnectFixture : AutoCloseable {
     val serverA = server("alpha.example", "reconnect-alpha")
     val serverB = server("beta.example", "reconnect-beta")
     @Volatile var probedInstanceId: String? = serverA.instanceId
-    private val prober = object : ServerProber {
+    val prober = object : ServerProber {
         override fun probe(address: ServerAddress) = ServerProbeResult.Compatible(serverA.copy(address = address, instanceId = probedInstanceId))
     }
     val reconnect = ReconnectCoordinator(session, prober, stream, downloads, player, log)
@@ -266,4 +273,35 @@ fun main() {
         fixture.assertBytes(other, target, true)
     }
     println("PASS 切换后台期间迟到的 410 不清理任一账号")
+
+    ReconnectFixture().use { fixture ->
+        val active = fixture.login(fixture.serverA, "alice")
+        val profile = checkNotNull(active.activeServer)
+        val verified = AtomicBoolean(false)
+        val sent = CountDownLatch(1)
+        val submitted = AtomicInteger()
+        val transport = object : PlayEventApiClient by HttpPlayEventApiClient() {
+            override fun submit(address: ServerAddress, confirmedOrigin: String?, token: String, events: List<PlayEventInput>): ApiCallResult<PlayEventSubmission> {
+                submitted.incrementAndGet()
+                sent.countDown()
+                return ApiCallResult.Success(PlayEventSubmission.Received(PlayEventBatchResult(events.size, 0)))
+            }
+        }
+        PlayEventCoordinator(fixture.session, fixture.prober, transport, log, syncAllowed = { _, _ -> verified.get() }).use { events ->
+            val event = PendingPlayEvent("gated-event", target.trackId, "2026-12-20T00:00:00Z", 30_000L)
+            check(events.record(active.epoch, profile, event))
+            check(!events.requestSync(active.epoch, profile))
+            check(submitted.get() == 0 && fixture.auth.meCalls.get() == 0)
+            check(events.entries(active.epoch, profile).single().status == PlayEventStatus.PENDING)
+            check(fixture.check(active).identityVerified)
+            verified.set(true)
+            check(events.requestSync(active.epoch, profile))
+            check(sent.await(5, TimeUnit.SECONDS))
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (events.isSyncing(active.epoch, profile) && System.nanoTime() < deadline) Thread.sleep(10)
+            check(events.entries(active.epoch, profile).single().status == PlayEventStatus.CONFIRMED)
+            check(submitted.get() == 1)
+        }
+    }
+    println("PASS 自动与手动补报均等待重连身份核对后才发送")
 }

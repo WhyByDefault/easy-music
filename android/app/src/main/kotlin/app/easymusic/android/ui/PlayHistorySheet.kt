@@ -42,6 +42,7 @@ internal fun PlayHistorySheet(
     epoch: Long,
     profile: SavedServerProfile,
     online: Boolean,
+    onRequestSync: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -107,7 +108,7 @@ internal fun PlayHistorySheet(
             item {
                 Text("播放历史", style = MaterialTheme.typography.titleLarge)
                 Text("待同步 $pending 条 · 已拒绝 $failed 条")
-                TextButton(enabled = online && !syncing && pending > 0, onClick = { playEvents.requestSync(epoch, profile) }) {
+                TextButton(enabled = online && !syncing && pending > 0, onClick = onRequestSync) {
                     Text(if (syncing) "正在同步…" else "同步待报记录")
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

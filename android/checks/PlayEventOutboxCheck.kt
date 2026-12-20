@@ -21,8 +21,9 @@ fun main() {
             bodies.add(it.requestBody.bufferedReader().readText())
             val (status, data) = when (++phase) {
                 1 -> 503 to """{"status":503,"code":"not_ready"}"""
-                2 -> 409 to """{"status":409,"code":"track_delisted","errors":[{"field":"events[1].playedAt","code":"track_delisted"}]}"""
-                3 -> 200 to """{"accepted":0,"deduplicated":1}"""
+                2 -> 409 to """{"status":409,"code":"track_delisted","detail":"下架","requestId":"local-check","errors":[{"field":"events[1].trackId","code":"track_delisted","detail":"字段不匹配"}]}"""
+                3 -> 409 to """{"status":409,"code":"track_delisted","detail":"下架","requestId":"local-check","errors":[{"field":"events[1].playedAt","code":"track_delisted","detail":"下架后"}]}"""
+                4 -> 200 to """{"accepted":0,"deduplicated":1}"""
                 else -> 200 to """{"accepted":1,"deduplicated":0}"""
             }
             val bytes = data.toByteArray()
@@ -55,9 +56,11 @@ fun main() {
         check(partition.storePlayEvent(b, one))
         val replay = partition.claimPlayEventBatch(a, 100)
         check(replay == first)
+        check(submit(replay) is ApiCallResult.Failure)
+        check(partition.claimPlayEventBatch(a, 100) == first)
         val rejected = (submit(replay) as ApiCallResult.Success).value as PlayEventSubmission.RejectedRows
         check(rejected.reasons == mapOf(1 to "track_delisted"))
-        check(bodies[0] == bodies[1])
+        check(bodies[0] == bodies[1] && bodies[1] == bodies[2])
         check(partition.finishPlayEventBatch(a, replay, rejected.reasons))
         val remaining = partition.claimPlayEventBatch(a, 100)
         check(remaining.map { it.eventId } == listOf("one"))

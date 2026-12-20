@@ -15,6 +15,8 @@ import app.easymusic.android.playback.LocalAudio
 import app.easymusic.android.playback.PlaybackController
 import app.easymusic.android.playback.QualityPreferenceStore
 import app.easymusic.android.playhistory.PlayEventCoordinator
+import app.easymusic.android.partition.PartitionKey
+import app.easymusic.android.reconnect.ReconnectCoordinator
 import app.easymusic.android.security.AndroidKeyStoreCipher
 import app.easymusic.android.security.CredentialStore
 import app.easymusic.android.security.SanitizedLogger
@@ -23,6 +25,7 @@ import app.easymusic.android.session.ActiveSessionSnapshot
 import app.easymusic.android.session.HttpSessionApiClient
 import app.easymusic.android.session.SessionCoordinator
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 /** 播放与会话共享进程生命周期，Activity 重建或熄屏不会重建引擎。 */
 @OptIn(UnstableApi::class)
@@ -44,7 +47,19 @@ class EasyMusicApplication : Application() {
     }
     private val streamClient = HttpAudioStreamApiClient(logger = logger)
     private val serverProber = HttpServerProber()
-    val playEvents by lazy { PlayEventCoordinator(sessionCoordinator, serverProber, logger = logger) }
+    @Volatile
+    private var verifiedScope: ReconciliationScope? = null
+    private val networkGeneration = AtomicLong()
+    // 仅主线程维护请求状态。旧网络的核对完成后，重新核对当前网络。
+    private val pendingReconciliations = mutableMapOf<Pair<Long, PartitionKey>, Long>()
+    private data class ReconciliationScope(val session: Pair<Long, PartitionKey>, val generation: Long)
+    val playEvents by lazy {
+        PlayEventCoordinator(sessionCoordinator, serverProber, logger = logger,
+            syncAllowed = { epoch, profile ->
+                verifiedScope == ReconciliationScope(epoch to profile.partitionKey, networkGeneration.get())
+            },
+        )
+    }
     val personalLibrary by lazy { PersonalLibrary(sessionCoordinator) }
     val downloadCoordinator by lazy { DownloadCoordinator(sessionCoordinator, streamClient, catalogBrowser) }
     val playbackEngine by lazy { Media3AudioPlayerEngine(this, sessionCoordinator, streamClient, logger) }
@@ -70,12 +85,51 @@ class EasyMusicApplication : Application() {
             controller.restoreQueue(sessionCoordinator.currentSnapshot())
             AndroidNetworkRouteMonitor(this, controller::setNetworkRoute).start { available ->
                 controller.setNetworkAvailable(available)
-                if (available) syncCurrentPartition(sessionCoordinator.currentSnapshot())
+                if (!available) {
+                    networkGeneration.incrementAndGet()
+                    verifiedScope = null
+                } else {
+                    mainExecutorCompat.post { syncCurrentPartition(sessionCoordinator.currentSnapshot()) }
+                }
             }
         }
     }
 
+    private val mainExecutorCompat = android.os.Handler(android.os.Looper.getMainLooper())
+    var onSessionReconciled: ((ActiveSessionSnapshot, Boolean) -> Unit)? = null
+    private val reconnect by lazy {
+        ReconnectCoordinator(sessionCoordinator, serverProber, streamClient, downloadCoordinator, playbackController, logger)
+    }
+
     fun syncCurrentPartition(snapshot: ActiveSessionSnapshot) {
-        snapshot.activeServer?.let { playEvents.requestSync(snapshot.epoch, it) }
+        val profile = snapshot.activeServer ?: return
+        if (!profile.health.allowsProtectedNetwork || !playbackController.currentState().networkAvailable) return
+        val target = snapshot.epoch to profile.partitionKey
+        if (!sessionCoordinator.isCurrent(snapshot.epoch, profile.partitionKey)) return
+        val generation = networkGeneration.get()
+        if (pendingReconciliations.containsKey(target)) return
+        pendingReconciliations[target] = generation
+        verifiedScope = null
+        reconnect.requestCheck(snapshot.epoch, profile) { result ->
+            mainExecutorCompat.post {
+                pendingReconciliations.remove(target)
+                val current = sessionCoordinator.currentSnapshot()
+                if (current.epoch == snapshot.epoch && current.activeServer?.partitionKey == profile.partitionKey &&
+                    playbackController.currentState().networkAvailable
+                ) {
+                    if (generation != networkGeneration.get()) {
+                        syncCurrentPartition(current)
+                        return@post
+                    }
+                    if (result.identityVerified) {
+                        verifiedScope = ReconciliationScope(target, generation)
+                        playEvents.requestSync(snapshot.epoch, profile)
+                    }
+                }
+                if (current.activeServer?.partitionKey == profile.partitionKey) {
+                    onSessionReconciled?.invoke(current, current.epoch == snapshot.epoch && result.cleanupIncomplete)
+                }
+            }
+        }
     }
 }

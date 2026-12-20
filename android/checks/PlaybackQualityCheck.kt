@@ -499,8 +499,15 @@ fun main() {
         }
         regression("停止后清除迷你条和曲目高亮") {
             controller.playTrack(epoch, beta, track2, overrideQuality = AudioQuality.ORIGINAL)
+            controller.seekTo(19_000L)
+            val queue = controller.currentState().queue
             controller.stop()
             check(controller.currentState().track == null)
+            controller.updateQualityPreferences(QualityPreferences(wifi = AudioQuality.ORIGINAL, cellular = AudioQuality.ORIGINAL))
+            controller.resume(expectedSeq = controller.currentState().playbackSeq)
+            controller.awaitStatus(PlaybackStatus.PLAYING)
+            check(controller.currentState().queue.currentItem == queue.currentItem)
+            check(engine.preparedSources.last().startPositionMs == 19_000L)
         }
         regression("重复项可独立插入、移动、撤销、移除，当前项和位置不变") {
             controller.playTrack(epoch, beta, track1, listOf(track1, track2), overrideQuality = AudioQuality.ORIGINAL)

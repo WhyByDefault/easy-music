@@ -54,6 +54,7 @@ internal fun PlaylistsSheet(
     epoch: Long,
     profile: SavedServerProfile,
     trackToAdd: PlaybackTrack?,
+    queueTracks: List<PlaybackTrack>,
     onPlay: (AssetTrack) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -70,6 +71,7 @@ internal fun PlaylistsSheet(
     var busy by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var chooseQueueTracks by remember { mutableStateOf(false) }
     var cover by remember { mutableStateOf<ImageBitmap?>(null) }
 
     fun submit(block: suspend () -> Unit) {
@@ -84,8 +86,10 @@ internal fun PlaylistsSheet(
     fun <T> read(result: ScopedCallResult<T>): T? = when (result) {
         is ScopedCallResult.Success -> result.value
         is ScopedCallResult.Failure -> {
-            error = if ((result.error as? ApiError.HttpFailure)?.status == 409) {
+            error = if (result.error.code == "playlist_version_conflict") {
                 "歌单已有更新，已保留当前编辑。请查看最新版本。"
+            } else if (result.error.code == "playlist_track_unavailable") {
+                "部分曲目已不可添加，请调整待保存曲目后重试。"
             } else result.error.detail
             null
         }
@@ -196,12 +200,15 @@ internal fun PlaylistsSheet(
                     TextButton(enabled = !busy, onClick = { detail = null; draft = null; submit { loadPage() } }) { Text("返回歌单列表") }
                     cover?.let { Image(it, contentDescription = "歌单封面", modifier = Modifier.size(80.dp)) }
                     if (item.owned) {
-                        OutlinedTextField(edit.title, { draft = edit.copy(title = it) }, label = { Text("标题") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(edit.description, { draft = edit.copy(description = it) }, label = { Text("说明") }, modifier = Modifier.fillMaxWidth())
-                        FilterChip(selected = edit.public, onClick = { draft = edit.copy(public = !edit.public) }, label = { Text(if (edit.public) "公开" else "私密") })
+                        OutlinedTextField(edit.title, { draft = edit.copy(title = it) }, enabled = !busy, label = { Text("标题") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(edit.description, { draft = edit.copy(description = it) }, enabled = !busy, label = { Text("说明") }, modifier = Modifier.fillMaxWidth())
+                        FilterChip(selected = edit.public, enabled = !busy, onClick = { draft = edit.copy(public = !edit.public) }, label = { Text(if (edit.public) "公开" else "私密") })
                         TextButton(enabled = !busy && edit.title.isNotBlank(), onClick = {
                             submit { read(withContext(Dispatchers.IO) { library.update(epoch, profile, item.id, edit) })?.let { update(it) } }
                         }) { Text("保存修改") }
+                        if (queueTracks.isNotEmpty()) TextButton(enabled = !busy, onClick = { chooseQueueTracks = true }) {
+                            Text("从播放队列添加")
+                        }
                         TextButton(enabled = !busy, onClick = {
                             submit { reference = read(withContext(Dispatchers.IO) { library.playlist(epoch, profile, item.id) }) }
                         }) { Text("查看最新版本") }
@@ -239,7 +246,7 @@ internal fun PlaylistsSheet(
                             })
                         }
                         if (track.status == "active") TextButton(onClick = { onPlay(track) }) { Text("播放") }
-                        if (item.owned) PlaybackItemMenu("歌单第 ${index + 1} 项，更多操作") { dismiss ->
+                        if (item.owned && !busy) PlaybackItemMenu("歌单第 ${index + 1} 项，更多操作") { dismiss ->
                             PlaybackMenuAction("上移", dismiss, {
                                 editTracks(draftTracks.toMutableList().apply { add(index - 1, removeAt(index)) })
                             }, enabled = index > 0)
@@ -287,6 +294,38 @@ internal fun PlaylistsSheet(
                 }
             }) { Text("删除") } },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } },
+        )
+    }
+    if (chooseQueueTracks) {
+        val available = queueTracks.distinctBy { it.trackId }.filter { queued -> draftTracks.none { it.trackId == queued.trackId } }
+        var selected by remember { mutableStateOf(emptySet<String>()) }
+        val additions = available.filter { it.trackId in selected }
+        AlertDialog(
+            onDismissRequest = { chooseQueueTracks = false },
+            title = { Text("从播放队列添加曲目") },
+            text = {
+                LazyColumn(Modifier.fillMaxHeight(.55f)) {
+                    if (available.isEmpty()) item { Text("队列曲目已在歌单中") }
+                    itemsIndexed(available, key = { _, track -> track.trackId }) { _, track ->
+                        FilterChip(
+                            selected = track.trackId in selected,
+                            onClick = {
+                                selected = if (track.trackId in selected) selected - track.trackId
+                                else selected + track.trackId
+                            },
+                            label = { Text(track.title) },
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton(enabled = additions.isNotEmpty() && draftTracks.size + additions.size <= 1000, onClick = {
+                val newTracks = additions.map {
+                    AssetTrack(it.trackId, it.title, it.artist, "active")
+                }
+                editTracks(draftTracks + newTracks)
+                chooseQueueTracks = false
+            }) { Text("加入待保存修改") } },
+            dismissButton = { TextButton(onClick = { chooseQueueTracks = false }) { Text("取消") } },
         )
     }
     reference?.let { latest ->

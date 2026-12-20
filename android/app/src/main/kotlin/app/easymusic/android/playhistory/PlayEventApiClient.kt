@@ -125,6 +125,7 @@ class HttpPlayEventApiClient(
 
     private fun rejectedRows(status: Int, body: Map<String, Any?>, size: Int): Map<Int, String>? {
         val code = responseCode(status, body) ?: return null
+        if ((body["detail"] as? String).isNullOrBlank() || (body["requestId"] as? String).isNullOrBlank()) return null
         val expectedFieldCode = when (status to code) {
             400 to "validation_error" -> "invalid_format"
             400 to "unknown_track" -> "unknown_track"
@@ -138,9 +139,17 @@ class HttpPlayEventApiClient(
         for (error in errors) {
             val field = error as? Map<*, *> ?: return null
             if (field["code"] != expectedFieldCode) return null
+            if ((field["detail"] as? String).isNullOrBlank()) return null
             val name = field["field"] as? String ?: return null
             val match = ROW_FIELD.matchEntire(name) ?: return null
             val index = match.groupValues[1].toIntOrNull()?.takeIf { it in 0 until size } ?: return null
+            val expectedFields = when (code) {
+                "unknown_track" -> setOf("trackId")
+                "track_delisted" -> setOf("playedAt")
+                "event_conflict" -> setOf("")
+                else -> setOf("eventId", "trackId", "playedAt")
+            }
+            if (name.substringAfter('.', "") !in expectedFields) return null
             rows[index] = code
         }
         return rows
