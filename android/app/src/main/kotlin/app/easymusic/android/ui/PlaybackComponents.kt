@@ -11,13 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -26,12 +25,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -107,7 +109,7 @@ fun MiniPlayerBar(
                 }
                 Spacer(Modifier.height(2.dp))
                 val subtitle = when (state.status) {
-                    PlaybackStatus.LOADING -> "正在加载音频…"
+                    PlaybackStatus.LOADING -> if (state.playWhenReady) "正在加载音频…" else "正在加载 · 已暂停"
                     PlaybackStatus.AWAITING_FALLBACK_CONFIRM -> "等待确认超预算音质回退…"
                     PlaybackStatus.ERROR -> state.errorDetail ?: "播放失败"
                     PlaybackStatus.COMPLETED -> "${track.artist} · 已播完"
@@ -134,12 +136,6 @@ fun MiniPlayerBar(
             Spacer(Modifier.width(8.dp))
 
             when (state.status) {
-                PlaybackStatus.LOADING -> {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        strokeWidth = 2.dp,
-                    )
-                }
                 PlaybackStatus.ERROR, PlaybackStatus.COMPLETED -> {
                     OutlinedButton(
                         onClick = onRetry,
@@ -149,13 +145,14 @@ fun MiniPlayerBar(
                         Text(if (state.status == PlaybackStatus.COMPLETED) "重播" else "重试")
                     }
                 }
-                PlaybackStatus.PLAYING, PlaybackStatus.PAUSED -> {
+                PlaybackStatus.LOADING, PlaybackStatus.PLAYING, PlaybackStatus.PAUSED -> {
                     Button(
                         onClick = onTogglePlayPause,
                         modifier = Modifier.heightIn(min = 48.dp),
                         shape = RoundedCornerShape(12.dp),
                     ) {
-                        Text(if (state.status == PlaybackStatus.PLAYING) "暂停" else "播放")
+                        val willPlay = if (state.status == PlaybackStatus.LOADING) state.playWhenReady else state.status == PlaybackStatus.PLAYING
+                        Text(if (willPlay) "暂停" else "播放")
                     }
                 }
                 PlaybackStatus.AWAITING_FALLBACK_CONFIRM -> {
@@ -183,15 +180,20 @@ fun NowPlayingDialog(
     onDismiss: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onOpenQueue: () -> Unit,
     onRetry: () -> Unit,
     onStop: () -> Unit,
     onSelectQuality: (AudioQuality) -> Unit,
 ) {
     val track = state.track ?: return
-    var isDragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(0f) }
+    val itemId = state.queue.currentItem?.itemId
+    var isDragging by remember(itemId) { mutableStateOf(false) }
+    var dragFraction by remember(itemId) { mutableFloatStateOf(0f) }
 
     val durationMs = state.durationMs.coerceAtLeast(0L)
+    val canSeek = durationMs > 0L && state.status in setOf(PlaybackStatus.PLAYING, PlaybackStatus.PAUSED)
     val currentFraction = if (isDragging) {
         dragFraction
     } else if (durationMs > 0L) {
@@ -222,7 +224,7 @@ fun NowPlayingDialog(
             }
         },
         text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 // 实际交付音质与流信息
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -230,7 +232,7 @@ fun NowPlayingDialog(
                     color = MaterialTheme.colorScheme.secondaryContainer,
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
-                        val actualText = state.actualQualityDisplay() ?: "检测中…"
+                        val actualText = state.actualQualityDisplay() ?: if (state.status == PlaybackStatus.LOADING) "检测中…" else "待播放"
                         val requestedText = state.requestedQuality?.label ?: "-"
                         Text(
                             text = "实际档位：$actualText",
@@ -276,20 +278,23 @@ fun NowPlayingDialog(
                 Spacer(Modifier.height(12.dp))
 
                 // 进度条与拖动定位
-                Slider(
-                    value = currentFraction,
-                    onValueChange = { value ->
-                        isDragging = true
-                        dragFraction = value
-                    },
-                    onValueChangeFinished = {
-                        isDragging = false
-                        if (durationMs > 0L) {
-                            onSeekTo((dragFraction * durationMs).toLong())
-                        }
-                    },
-                    enabled = durationMs > 0L && (state.status == PlaybackStatus.PLAYING || state.status == PlaybackStatus.PAUSED),
-                )
+                key(itemId) {
+                    Slider(
+                        value = currentFraction,
+                        onValueChange = { value ->
+                            isDragging = true
+                            dragFraction = value
+                        },
+                        onValueChangeFinished = {
+                            if (canSeek && isDragging) {
+                                onSeekTo((dragFraction * durationMs).toLong())
+                            }
+                            isDragging = false
+                        },
+                        modifier = Modifier.semantics { contentDescription = "播放进度" },
+                        enabled = canSeek,
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -307,6 +312,27 @@ fun NowPlayingDialog(
                     )
                 }
 
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TextButton(
+                        onClick = onPrevious,
+                        enabled = state.canSkipPrevious,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("上一首") }
+                    TextButton(
+                        onClick = onNext,
+                        enabled = state.canSkipNext,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("下一首") }
+                    TextButton(
+                        onClick = { onSeekTo((state.positionMs + 10_000L).coerceAtMost(durationMs)) },
+                        enabled = canSeek && state.positionMs < durationMs,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("快进 10 秒") }
+                }
+
                 Spacer(Modifier.height(10.dp))
 
                 // 播放控制按钮行
@@ -314,7 +340,7 @@ fun NowPlayingDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (state.status == PlaybackStatus.PLAYING || state.status == PlaybackStatus.PAUSED) {
+                    if (state.status in setOf(PlaybackStatus.LOADING, PlaybackStatus.PLAYING, PlaybackStatus.PAUSED)) {
                         Button(
                             onClick = onTogglePlayPause,
                             modifier = Modifier
@@ -322,18 +348,18 @@ fun NowPlayingDialog(
                                 .heightIn(min = 48.dp),
                             shape = RoundedCornerShape(12.dp),
                         ) {
-                            Text(if (state.status == PlaybackStatus.PLAYING) "暂停" else "继续播放")
+                            val willPlay = if (state.status == PlaybackStatus.LOADING) state.playWhenReady else state.status == PlaybackStatus.PLAYING
+                            Text(if (willPlay) "暂停" else "继续播放")
                         }
                     } else {
                         Button(
                             onClick = onRetry,
-                            enabled = state.status != PlaybackStatus.LOADING,
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp),
                             shape = RoundedCornerShape(12.dp),
                         ) {
-                            Text(if (state.status == PlaybackStatus.LOADING) "加载中…" else "重新播放")
+                            Text("重新播放")
                         }
                     }
                     OutlinedButton(
@@ -394,6 +420,12 @@ fun NowPlayingDialog(
             ) {
                 Text("收起")
             }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onOpenQueue,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text("播放队列") }
         },
     )
 }

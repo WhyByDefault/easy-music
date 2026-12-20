@@ -30,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,8 +56,10 @@ import app.easymusic.android.session.SavedServerProfile
 import app.easymusic.android.session.SessionCoordinator
 import app.easymusic.android.ui.components.EasyMusicPrimaryButton
 import app.easymusic.android.ui.components.EasyMusicTextField
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -80,6 +83,7 @@ fun CatalogLibrarySection(
     playingTrackId: String?,
     onSnapshotChange: (ActiveSessionSnapshot) -> Unit,
     onPlayTrack: (tracks: List<MemberTrack>, startIndex: Int) -> Unit,
+    onEnqueueTrack: (track: MemberTrack, playNext: Boolean) -> Unit,
     onSwitchToAccountTab: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -116,6 +120,14 @@ fun CatalogLibrarySection(
 
     var activeJob by remember { mutableStateOf<Job?>(null) }
     var requestSeq by remember { mutableLongStateOf(0L) }
+    var playAllJob by remember { mutableStateOf<Job?>(null) }
+    var playAllError by remember { mutableStateOf<String?>(null) }
+
+    fun cancelPlayAll() {
+        playAllJob?.cancel()
+        playAllJob = null
+        playAllError = null
+    }
 
     fun currentFilter(): TrackFilter {
         val g = selectedGroup ?: return TrackFilter()
@@ -134,6 +146,7 @@ fun CatalogLibrarySection(
         cursor: String?,
         append: Boolean,
     ) {
+        cancelPlayAll()
         activeJob?.cancel()
         val seq = requestSeq + 1L
         requestSeq = seq
@@ -195,6 +208,7 @@ fun CatalogLibrarySection(
         append: Boolean,
         recordHistory: Boolean = true,
     ) {
+        cancelPlayAll()
         activeJob?.cancel()
         val seq = requestSeq + 1L
         requestSeq = seq
@@ -261,6 +275,7 @@ fun CatalogLibrarySection(
         append: Boolean,
         alsoLoadFolderTracks: Boolean = false,
     ) {
+        cancelPlayAll()
         activeJob?.cancel()
         val seq = requestSeq + 1L
         requestSeq = seq
@@ -377,8 +392,51 @@ fun CatalogLibrarySection(
         loadSearch(snapshot.epoch, active, trimmed, fuzzyEnabled, cursor = null, append = false)
     }
 
+    fun playAllTracks() {
+        if (playAllJob != null) {
+            cancelPlayAll()
+            return
+        }
+        val query = activeSearchQuery
+        val filter = currentFilter()
+        val fuzzy = fuzzyEnabled
+        val initialTracks = tracks
+        val initialCursor = trackNextCursor
+        playAllError = null
+        playAllJob = scope.launch(start = CoroutineStart.LAZY) {
+            // 仅将完整读取的结果交给播放器。取消、翻页失败或切后台时保留原队列。
+            val result = withContext(Dispatchers.IO) {
+                collectPlayableTracks(initialTracks, initialCursor) { cursor ->
+                    ensureActive()
+                    if (query.isNullOrBlank()) {
+                        catalogBrowser.loadTracksPage(snapshot.epoch, active, filter, cursor = cursor)
+                    } else {
+                        catalogBrowser.searchTracksPage(
+                            snapshot.epoch, active, query, fuzzy, cursor = cursor, recordHistory = false,
+                        )
+                    }
+                }
+            }
+            playAllJob = null
+            if (!coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+                onSnapshotChange(coordinator.currentSnapshot())
+                return@launch
+            }
+            when (result) {
+                is CatalogPageOutcome.Loaded -> onPlayTrack(result.items, 0)
+                is CatalogPageOutcome.Failure -> {
+                    playAllError = result.detail
+                    if (result.reauthRequired) onSnapshotChange(coordinator.currentSnapshot())
+                }
+                CatalogPageOutcome.StaleDiscarded -> Unit
+            }
+        }
+        playAllJob?.start()
+    }
+
     // 返回曲库时按保存的分类或查询重新读取，会话切换由外层重新建立页面状态。
     LaunchedEffect(snapshot.epoch, active.health) {
+        cancelPlayAll()
         activeJob?.cancel()
         requestSeq++
         isLoading = false
@@ -854,12 +912,41 @@ fun CatalogLibrarySection(
                         trackTotal != null -> "曲目（已加载 ${tracks.size} / $trackTotal 首）"
                         else -> "曲目（${tracks.size} 首）"
                     }
-                    Text(
-                        text = heading,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = heading,
+                            modifier = Modifier.weight(1f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (tracks.any { it.status != "unavailable" } || !trackNextCursor.isNullOrBlank()) {
+                            TextButton(
+                                onClick = ::playAllTracks,
+                                enabled = !isLoadingMore,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text(if (playAllJob == null) "播放全部" else "取消加载")
+                            }
+                        }
+                    }
+                    playAllError?.let {
+                        Text(
+                            text = it,
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 13.sp,
+                        )
+                    }
+                    if (playAllJob != null) {
+                        Text(
+                            text = "正在读取全部曲目…",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
 
                     if (tracks.isEmpty()) {
@@ -877,12 +964,27 @@ fun CatalogLibrarySection(
                         }
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            tracks.forEachIndexed { index, track ->
-                                CatalogTrackRow(
-                                    track = track,
-                                    isCurrentPlaying = track.id == playingTrackId,
-                                    onPlay = { onPlayTrack(tracks, index) },
-                                )
+                            tracks.forEach { track ->
+                                key(track.id) {
+                                    CatalogTrackRow(
+                                        track = track,
+                                        isCurrentPlaying = track.id == playingTrackId,
+                                        onPlay = {
+                                            cancelPlayAll()
+                                            val playable = tracks.filter { it.status != "unavailable" }
+                                            val index = playable.indexOfFirst { it.id == track.id }
+                                            if (index >= 0) onPlayTrack(playable, index)
+                                        },
+                                        onPlayNext = {
+                                            cancelPlayAll()
+                                            onEnqueueTrack(track, true)
+                                        },
+                                        onAppend = {
+                                            cancelPlayAll()
+                                            onEnqueueTrack(track, false)
+                                        },
+                                    )
+                                }
                             }
                         }
 
@@ -936,6 +1038,42 @@ fun CatalogLibrarySection(
                 }
             }
         }
+    }
+}
+
+private suspend fun collectPlayableTracks(
+    initialTracks: List<MemberTrack>,
+    initialCursor: String?,
+    nextPage: suspend (String) -> CatalogPageOutcome<MemberTrack>,
+): CatalogPageOutcome<MemberTrack> {
+    val tracks = initialTracks.associateByTo(LinkedHashMap()) { it.id }
+    val seenCursors = HashSet<String>()
+    var cursor = initialCursor
+    var reloaded = false
+    while (!cursor.isNullOrBlank()) {
+        if (!seenCursors.add(cursor)) {
+            return CatalogPageOutcome.Failure("后台返回了重复页，请重新播放全部")
+        }
+        when (val page = nextPage(cursor)) {
+            is CatalogPageOutcome.Loaded -> {
+                if (page.staleReloaded) {
+                    if (reloaded) return CatalogPageOutcome.Failure("曲库仍在更新，请稍后重试")
+                    reloaded = true
+                    tracks.clear()
+                    seenCursors.clear()
+                }
+                page.items.forEach { tracks.putIfAbsent(it.id, it) }
+                cursor = page.nextCursor
+            }
+            is CatalogPageOutcome.Failure -> return page
+            CatalogPageOutcome.StaleDiscarded -> return page
+        }
+    }
+    val playable = tracks.values.filter { it.status != "unavailable" }
+    return if (playable.isEmpty()) {
+        CatalogPageOutcome.Failure("当前结果没有可播放的曲目")
+    } else {
+        CatalogPageOutcome.Loaded(playable, nextCursor = null)
     }
 }
 
@@ -1004,6 +1142,8 @@ private fun CatalogTrackRow(
     track: MemberTrack,
     isCurrentPlaying: Boolean,
     onPlay: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAppend: () -> Unit,
 ) {
     val title = track.metadata.title.value
     val artist = track.metadata.artists?.value?.joinToString(" / ").orEmpty().ifBlank { "未知艺人" }
@@ -1079,6 +1219,12 @@ private fun CatalogTrackRow(
                 shape = RoundedCornerShape(10.dp),
             ) {
                 Text(if (isCurrentPlaying) "播放中" else "播放", fontSize = 12.sp)
+            }
+            if (!unavailable) {
+                PlaybackItemMenu(label = "$title，更多播放操作") { dismiss ->
+                    PlaybackMenuAction("下一首播放", dismiss, onPlayNext)
+                    PlaybackMenuAction("加入队列", dismiss, onAppend)
+                }
             }
         }
     }

@@ -24,6 +24,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,6 +59,7 @@ import app.easymusic.android.session.SessionCoordinator
 import app.easymusic.android.session.SessionHealth
 import app.easymusic.android.ui.components.EasyMusicPrimaryButton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -86,6 +89,7 @@ private data class PendingServerDeletion(
  * - 「曲库」承载多词检索、分类分页浏览、过期游标重读、本机搜索历史隔离与点击播放；
  * - 「我的」承载顶部账号卡、多后台切换、本机三类音质偏好、会话管理与精准数据清理。
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @Composable
 fun MultiServerWorkspaceScreen(
     prober: ServerProber,
@@ -99,9 +103,11 @@ fun MultiServerWorkspaceScreen(
 ) {
     val active = snapshot.activeServer ?: return
     val scope = rememberCoroutineScope()
+    val queueDispatcher = remember(playbackController) { Dispatchers.IO.limitedParallelism(1) }
 
     var currentTab by rememberSaveable { mutableStateOf(WorkspaceTab.LIBRARY) }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
+    val queueFeedback = remember(snapshot.epoch) { SnackbarHostState() }
 
     val catalogStateHolder = key(snapshot.epoch, active.instanceId, active.account.userId) {
         rememberSaveableStateHolder()
@@ -109,7 +115,11 @@ fun MultiServerWorkspaceScreen(
 
     // 在界面协程中读取最新状态，避免后台回调跨线程写入或迟到覆盖。
     var playbackState by remember(playbackController) { mutableStateOf(playbackController.currentState()) }
-    var showNowPlayingDialog by remember { mutableStateOf(false) }
+    var showNowPlayingDialog by remember(snapshot.epoch) { mutableStateOf(false) }
+    var showQueueSheet by remember(snapshot.epoch) { mutableStateOf(false) }
+    val currentPlayback = playbackState.takeIf {
+        it.partitionKey == active.partitionKey && !active.health.isLocalDataLocked
+    }
     val onLatestSnapshotChange by rememberUpdatedState(onSnapshotChange)
 
     DisposableEffect(playbackController) {
@@ -136,6 +146,19 @@ fun MultiServerWorkspaceScreen(
     val retryPlayback: () -> Unit = {
         scope.launch(Dispatchers.IO) {
             playbackController.retryCurrentTrack(snapshot.epoch, active)
+        }
+    }
+
+    val submitQueueAction: (PlaybackController.() -> Unit) -> Unit = { operation ->
+        scope.launch(queueDispatcher) {
+            if (coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+                playbackController.operation()
+            }
+        }
+    }
+    val toggleCurrentPlayback: () -> Unit = {
+        submitQueueAction {
+            if (currentState().playbackSeq == currentPlayback?.playbackSeq) togglePlayPause()
         }
     }
 
@@ -212,22 +235,43 @@ fun MultiServerWorkspaceScreen(
                             },
                             onSnapshotChange = onSnapshotChange,
                             onPlayTrack = { trackList, index ->
-                                val queueModels = trackList.map { PlaybackTrack.fromMemberTrack(it) }
-                                val targetModel = queueModels[index]
                                 val targetEpoch = snapshot.epoch
                                 val targetProfile = active
                                 scope.launch {
                                     withContext(Dispatchers.IO) {
+                                        val queueModels = trackList.map { PlaybackTrack.fromMemberTrack(it) }
                                         playbackController.playTrack(
                                             epoch = targetEpoch,
                                             profile = targetProfile,
-                                            track = targetModel,
+                                            track = queueModels[index],
                                             queueTracks = queueModels,
                                             startIndex = index,
                                         )
                                     }
                                     if (coordinator.isCurrent(targetEpoch, targetProfile.partitionKey)) {
                                         onSnapshotChange(coordinator.currentSnapshot())
+                                    }
+                                }
+                            },
+                            onEnqueueTrack = { track, playNext ->
+                                val trackModel = PlaybackTrack.fromMemberTrack(track)
+                                scope.launch {
+                                    val added = withContext(queueDispatcher) {
+                                        if (playNext) {
+                                            playbackController.enqueueNext(snapshot.epoch, active, trackModel)
+                                        } else {
+                                            playbackController.appendToQueue(snapshot.epoch, active, trackModel)
+                                        }
+                                    }
+                                    if (coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+                                        queueFeedback.currentSnackbarData?.dismiss()
+                                        queueFeedback.showSnackbar(
+                                            when {
+                                                !added -> "未能加入队列，请重试"
+                                                playNext -> "已设为下一首播放"
+                                                else -> "已加入播放队列"
+                                            },
+                                        )
                                     }
                                 }
                             },
@@ -417,7 +461,7 @@ fun MultiServerWorkspaceScreen(
                                 Spacer(Modifier.height(14.dp))
                             }
 
-                            // 当前分区队列摘要
+                            val queueItems = currentPlayback?.queue?.items.orEmpty()
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(14.dp),
@@ -425,23 +469,29 @@ fun MultiServerWorkspaceScreen(
                             ) {
                                 Column(modifier = Modifier.padding(14.dp)) {
                                     Text(
-                                        text = "当前分区队列（${snapshot.queue.items.size} 首）",
+                                        text = "播放队列 · ${queueItems.size} 首",
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     Spacer(Modifier.height(4.dp))
-                                    val queueSummary = if (snapshot.queue.items.isEmpty()) {
+                                    val queueSummary = if (queueItems.isEmpty()) {
                                         "暂无队列曲目，可在「曲库」播放或加入队列"
                                     } else {
-                                        snapshot.queue.items.take(8).joinToString(" · ") { it.title } +
-                                            if (snapshot.queue.items.size > 8) " 等 ${snapshot.queue.items.size} 首" else ""
+                                        queueItems.take(8).joinToString(" · ") { it.title } +
+                                            if (queueItems.size > 8) " 等 ${queueItems.size} 首" else ""
                                     }
                                     Text(
                                         text = queueSummary,
                                         fontSize = 13.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                    if (queueItems.isNotEmpty()) {
+                                        TextButton(
+                                            onClick = { showQueueSheet = true },
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) { Text("查看队列") }
+                                    }
                                 }
                             }
                         }
@@ -449,12 +499,14 @@ fun MultiServerWorkspaceScreen(
                 }
             }
 
+            SnackbarHost(hostState = queueFeedback)
+
             // 悬浮迷你播放条（常驻底部导航上方）
-            if (playbackState.track != null) {
+            if (currentPlayback?.track != null) {
                 MiniPlayerBar(
-                    state = playbackState,
+                    state = currentPlayback,
                     onExpand = { showNowPlayingDialog = true },
-                    onTogglePlayPause = { playbackController.togglePlayPause() },
+                    onTogglePlayPause = toggleCurrentPlayback,
                     onRetry = retryPlayback,
                 )
             }
@@ -495,17 +547,35 @@ fun MultiServerWorkspaceScreen(
         }
     }
 
-    // 基础播放控制弹层
-    if (showNowPlayingDialog && playbackState.track != null) {
+    // 队列从播放器打开时，关闭弹层即可返回同一曲目和进度。
+    val pendingFallback = currentPlayback?.pendingFallback
+    if (showQueueSheet && currentPlayback != null && pendingFallback == null) {
+        PlaybackQueueSheet(
+            state = currentPlayback,
+            epoch = snapshot.epoch,
+            submit = submitQueueAction,
+            onDismiss = { showQueueSheet = false },
+        )
+    }
+    if (showNowPlayingDialog && !showQueueSheet && currentPlayback?.track != null && pendingFallback == null) {
         NowPlayingDialog(
-            state = playbackState,
+            state = currentPlayback,
             serverSupportsTranscode = active.transcode,
             onDismiss = { showNowPlayingDialog = false },
-            onTogglePlayPause = { playbackController.togglePlayPause() },
-            onSeekTo = { posMs -> playbackController.seekTo(posMs) },
+            onTogglePlayPause = toggleCurrentPlayback,
+            onSeekTo = { posMs ->
+                submitQueueAction {
+                    seekTo(posMs, expectedSeq = currentPlayback.playbackSeq)
+                }
+            },
+            onPrevious = { submitQueueAction { skipPrevious(targetEpoch = snapshot.epoch) } },
+            onNext = { submitQueueAction { skipNext(targetEpoch = snapshot.epoch) } },
+            onOpenQueue = { showQueueSheet = true },
             onRetry = retryPlayback,
             onStop = {
-                playbackController.stop()
+                submitQueueAction {
+                    stop(expectedSeq = currentPlayback.playbackSeq)
+                }
                 showNowPlayingDialog = false
             },
             onSelectQuality = { quality ->
@@ -525,7 +595,6 @@ fun MultiServerWorkspaceScreen(
     }
 
     // 超预算音质回退确认弹窗（必须在超出流量预算前先获用户确认）
-    val pendingFallback = playbackState.pendingFallback
     if (pendingFallback != null) {
         QualityFallbackConfirmDialog(
             pending = pendingFallback,
