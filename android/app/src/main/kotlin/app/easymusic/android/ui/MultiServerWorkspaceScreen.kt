@@ -288,7 +288,7 @@ fun MultiServerWorkspaceScreen(
                                 val targetEpoch = snapshot.epoch
                                 val targetProfile = active
                                 scope.launch {
-                                    withContext(Dispatchers.IO) {
+                                    withContext(queueDispatcher) {
                                         val queueModels = trackList.map { PlaybackTrack.fromMemberTrack(it) }
                                         playbackController.playTrack(
                                             epoch = targetEpoch,
@@ -296,6 +296,7 @@ fun MultiServerWorkspaceScreen(
                                             track = queueModels[index],
                                             queueTracks = queueModels,
                                             startIndex = index,
+                                            asynchronous = true,
                                         )
                                     }
                                     if (coordinator.isCurrent(targetEpoch, targetProfile.partitionKey)) {
@@ -612,7 +613,7 @@ fun MultiServerWorkspaceScreen(
             canDownload = canDownload,
             onPlay = { track ->
                 showDownloads = false
-                submitQueueAction { playTrack(snapshot.epoch, active, track, localOnly = true) }
+                submitQueueAction { playTrack(snapshot.epoch, active, track, localOnly = true, asynchronous = true) }
             },
             onEnqueue = { track, next ->
                 submitQueueAction {
