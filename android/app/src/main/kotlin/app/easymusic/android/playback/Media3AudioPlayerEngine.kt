@@ -180,6 +180,7 @@ class Media3AudioPlayerEngine(
                     }
                 }
                 Player.STATE_ENDED -> onCompleted()
+                Player.STATE_IDLE, Player.STATE_BUFFERING -> Unit
             }
         }
 
