@@ -118,6 +118,12 @@ class PartitionStorage(
 
     fun downloadsDir(key: PartitionKey): File = File(partitionDir(key), "downloads")
 
+    internal fun downloadRecordsDir(key: PartitionKey): File = File(downloadsDir(key), DOWNLOAD_RECORDS_DIR)
+
+    internal fun clearPlaybackCache(key: PartitionKey): Boolean = synchronized(ioLock) {
+        deleteScopedDirectory(partitionDir(key), cacheDir(key))
+    }
+
     private fun queueFile(key: PartitionKey): File = File(partitionDir(key), "queue.json")
 
     private fun searchHistoryFile(key: PartitionKey): File = File(partitionDir(key), "search_history.json")
@@ -345,13 +351,18 @@ class PartitionStorage(
 
     private fun summarizePartitionDirectory(dir: File): PartitionUsageSummary {
         if (!dir.isDirectory) return PartitionUsageSummary()
-        val (dlCount, dlBytes) = measureDirFiles(File(dir, "downloads"))
+        val downloads = File(dir, "downloads")
+        val (_, dlBytes) = measureDirFiles(downloads)
+        val legacyCount = downloads.listFiles()?.count { it.isFile && it.name.endsWith(".dl") } ?: 0
+        val newCount = File(downloads, DOWNLOAD_RECORDS_DIR).listFiles()?.count {
+            it.isDirectory && File(it, "state.json").isFile
+        } ?: 0
         val (_, cacheBytes) = measureDirFiles(File(dir, "cache"))
         val pendingCount = countEnvelopeArray(File(dir, "pending_events.json"), "events")
         val queueCount = countEnvelopeArray(File(dir, "queue.json"), "items")
         val searchCount = countEnvelopeArray(File(dir, "search_history.json"), "queries")
         return PartitionUsageSummary(
-            downloadFileCount = dlCount,
+            downloadFileCount = legacyCount + newCount,
             downloadBytes = dlBytes,
             cacheBytes = cacheBytes,
             pendingEventCount = pendingCount,
@@ -413,6 +424,7 @@ class PartitionStorage(
     }
 
     private companion object {
+        const val DOWNLOAD_RECORDS_DIR = "tracks-v1"
         const val MAX_SEARCH_HISTORY = 30
     }
 }

@@ -790,6 +790,19 @@ class SessionCoordinator(
         return partitionStorage.readDownloadPayload(active.partitionKey, trackId)
     }
 
+    /** 本机下载写入和删除与会话选择串行，禁止旧账号的迟到结果发布。 */
+    internal fun <T> withActiveDownloadAccess(
+        epoch: Long,
+        profile: SavedServerProfile,
+        requireOnline: Boolean = false,
+        action: () -> T,
+    ): T? = synchronized(stateLock) {
+        if (!isCurrentLocked(epoch, profile.partitionKey)) return null
+        val active = profiles[profile.instanceId] ?: return null
+        if (!active.health.allowsOfflineDataAccess || requireOnline && !active.health.allowsProtectedNetwork) return null
+        action()
+    }
+
     /**
      * 读取当前活跃分区的本地播放缓存：SIGNED_OUT / LOCKED 严格锁定返回 null。
      */
