@@ -58,18 +58,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -146,7 +143,9 @@ import app.easymusic.android.session.SessionHealth
 import app.easymusic.android.ui.components.EasyMusicAccountCard
 import app.easymusic.android.ui.components.EasyMusicPrimaryButton
 import app.easymusic.android.ui.components.LocalCoverLoader
+import app.easymusic.android.ui.components.LocalPlaylistCoverLoader
 import app.easymusic.android.ui.components.PartitionCoverLoader
+import app.easymusic.android.ui.components.PartitionPlaylistCoverLoader
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -265,11 +264,13 @@ fun MultiServerWorkspaceScreen(
     var showBilingual by rememberSaveable { mutableStateOf(true) }
     var showDownloads by remember(snapshot.epoch) { mutableStateOf(false) }
     var showFavorites by remember(snapshot.epoch) { mutableStateOf(false) }
-    var showPlaylists by remember(snapshot.epoch) { mutableStateOf(false) }
-    var initialPlaylistId by remember(snapshot.epoch, active.partitionKey) { mutableStateOf<String?>(null) }
+    var mineRoute by remember(snapshot.epoch, active.partitionKey) { mutableStateOf<MineRoute>(MineRoute.Home) }
+    var minePreviousListTab by remember(snapshot.epoch, active.partitionKey) { mutableStateOf<PlaylistFilterTab?>(null) }
+    var addTrackToPlaylistTarget by remember(snapshot.epoch, active.partitionKey) { mutableStateOf<PlaybackTrack?>(null) }
+    var showCreatePlaylistDialog by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(false) }
+    var creatingPlaylistBusy by remember(snapshot.epoch, active.partitionKey) { mutableStateOf(false) }
     var showPlayHistory by remember(snapshot.epoch) { mutableStateOf(false) }
     var showSettingsSheet by remember(snapshot.epoch) { mutableStateOf(false) }
-    var playlistTrack by remember(snapshot.epoch) { mutableStateOf<PlaybackTrack?>(null) }
     var downloadTrack by remember(snapshot.epoch) { mutableStateOf<PlaybackTrack?>(null) }
     val currentPlayback = playbackState.takeIf {
         it.partitionKey == active.partitionKey && !active.health.isLocalDataLocked
@@ -495,8 +496,6 @@ fun MultiServerWorkspaceScreen(
     val playAsset: (AssetTrack) -> Unit = { asset ->
         val rowSource = "favorites".takeIf { showFavorites }
         showFavorites = false
-        showPlaylists = false
-        initialPlaylistId = null
         submitQueueAction {
             playTrack(
                 snapshot.epoch, active, PlaybackTrack(asset.trackId, asset.title, asset.artist), asynchronous = true,
@@ -828,7 +827,7 @@ fun MultiServerWorkspaceScreen(
         if (coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
             playlistsLoading = false
             when (result) {
-                is ScopedCallResult.Success -> personalPlaylists = result.value.items.filter { it.owned }.distinctBy { it.id }.take(5)
+                is ScopedCallResult.Success -> personalPlaylists = result.value.items.filter { it.owned || it.subscribed }.distinctBy { it.id }
                 is ScopedCallResult.Failure -> {
                     playlistsFailed = true
                     if (result.reauthRequired) onSnapshotChange(coordinator.currentSnapshot())
@@ -1018,6 +1017,18 @@ fun MultiServerWorkspaceScreen(
             },
         )
     }
+    val playlistCoverLoader = remember(snapshot.epoch, active.partitionKey, canDownload) {
+        PartitionPlaylistCoverLoader(
+            partitionKey = "${snapshot.epoch}|${active.partitionKey}",
+            canFetchOnline = canDownload,
+            remoteCoverFetch = { playlistId ->
+                (personalLibrary.cover(snapshot.epoch, active, playlistId) as? ScopedCallResult.Success)?.value
+            },
+            isStillCurrent = {
+                coordinator.isCurrent(snapshot.epoch, active.partitionKey)
+            },
+        )
+    }
 
     // 当前曲目真实封面（通过分区 LRU 加载器读取，优先离线封面；歌单/收藏等契约缺 coverId 时回退详情封面）
     val currentTrack = currentPlayback?.track
@@ -1120,8 +1131,9 @@ fun MultiServerWorkspaceScreen(
         }
     }
 
-    // 返回键分层收起：弹层 -> 播放队列 -> 播放器非封面页回封面页 -> 收起全屏播放器
-    BackHandler(enabled = activePlayerSheet != null || showQueueSheet || playerExpanded) {
+    // 返回键分层收起：弹层 -> 播放队列 -> 播放器非封面页回封面页 -> 收起全屏播放器 -> 我的子路由回退
+    val hasMineSubRoute = currentTab == WorkspaceTab.MINE && mineRoute != MineRoute.Home
+    BackHandler(enabled = activePlayerSheet != null || showQueueSheet || playerExpanded || hasMineSubRoute) {
         when {
             activePlayerSheet != null -> activePlayerSheet = null
             showQueueSheet -> showQueueSheet = false
@@ -1130,10 +1142,22 @@ fun MultiServerWorkspaceScreen(
                 else playerPagerState.animateScrollToPage(1)
             }
             playerExpanded -> collapsePlayer()
+            hasMineSubRoute -> when (mineRoute) {
+                is MineRoute.PlaylistDetailView -> {
+                    val prev = minePreviousListTab
+                    minePreviousListTab = null
+                    mineRoute = if (prev != null) MineRoute.PlaylistsList(prev) else MineRoute.Home
+                }
+                is MineRoute.PlaylistsList -> mineRoute = MineRoute.Home
+                MineRoute.Home -> Unit
+            }
         }
     }
 
-    CompositionLocalProvider(LocalCoverLoader provides coverLoader) {
+    CompositionLocalProvider(
+        LocalCoverLoader provides coverLoader,
+        LocalPlaylistCoverLoader provides playlistCoverLoader,
+    ) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -1155,13 +1179,22 @@ fun MultiServerWorkspaceScreen(
                 .statusBarsPadding()
                 .imePadding(),
         ) {
-            // 主滚动内容区域
+            // 主滚动内容区域（「曲库」与「我的」歌单列表/详情使用独立 Lazy 滚动和全宽布局）
+            val isMineFullHeight = currentTab == WorkspaceTab.MINE && mineRoute != MineRoute.Home
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .then(if (currentTab == WorkspaceTab.LIBRARY) Modifier else Modifier.verticalScroll(workspaceScroll))
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .then(
+                        when {
+                            currentTab == WorkspaceTab.LIBRARY || isMineFullHeight -> Modifier
+                            else -> Modifier.verticalScroll(workspaceScroll)
+                        },
+                    )
+                    .then(
+                        if (isMineFullHeight) Modifier
+                        else Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    ),
             ) {
                 val notice = feedbackMessage
                 if (favoritesLoadFailed) {
@@ -1253,13 +1286,13 @@ fun MultiServerWorkspaceScreen(
                         },
                         onToggleFavorite = toggleFavoriteTrack,
                         onAddToPlaylist = { track ->
-                            playlistTrack = track
-                            showPlaylists = true
+                            addTrackToPlaylistTarget = track
                         },
                         onOpenFavorites = if (canDownload && active.favorites) ({ showFavorites = true }) else null,
                         onOpenPlaylists = if (canDownload && active.playlists) ({
-                            playlistTrack = null
-                            showPlaylists = true
+                            currentTab = WorkspaceTab.MINE
+                            minePreviousListTab = null
+                            mineRoute = MineRoute.PlaylistsList()
                         }) else null,
                         onRetry = { homeRetry++ },
                         onOpenDownloads = { showDownloads = true },
@@ -1344,8 +1377,7 @@ fun MultiServerWorkspaceScreen(
                             } else null,
                             onAddToPlaylist = if (canDownload && active.playlists) {
                                 { track ->
-                                    playlistTrack = PlaybackTrack.fromMemberTrack(track)
-                                    showPlaylists = true
+                                    addTrackToPlaylistTarget = PlaybackTrack.fromMemberTrack(track)
                                 }
                             } else null,
                             onSwitchToAccountTab = { currentTab = WorkspaceTab.MINE },
@@ -1365,427 +1397,125 @@ fun MultiServerWorkspaceScreen(
                         )
                     }
                     WorkspaceTab.MINE -> {
-                        val mineColors = MaterialTheme.colorScheme
-                        val mineMuted = mineColors.onSurfaceVariant
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.nav_mine),
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = mineColors.onBackground,
-                                modifier = Modifier.weight(1f).semantics { heading() },
+                        when (val route = mineRoute) {
+                            MineRoute.Home -> MineScreen(
+                                displayName = active.account.displayName,
+                                isOffline = !canDownload,
+                                isReauthRequired = active.health == SessionHealth.REAUTH_REQUIRED,
+                                favoritesEnabled = active.favorites,
+                                favoritesLoaded = favoritesLoaded,
+                                favoritesCount = favoriteTrackIds.size,
+                                downloadsEnabled = localData,
+                                downloadsCount = completedDownloads.size,
+                                playlistsEnabled = active.playlists,
+                                playlists = personalPlaylists,
+                                playlistsLoading = playlistsLoading,
+                                playlistsFailed = playlistsFailed,
+                                onOpenFavorites = {
+                                    when {
+                                        !canDownload -> playerToast = context.getString(R.string.fix_multi_server_workspace_screen_25)
+                                        !active.favorites -> playerToast = context.getString(R.string.fix_multi_server_workspace_screen_1)
+                                        else -> showFavorites = true
+                                    }
+                                },
+                                onOpenDownloads = {
+                                    if (localData) showDownloads = true
+                                    else playerToast = context.getString(R.string.fix_multi_server_workspace_screen_27)
+                                },
+                                onOpenHistory = {
+                                    if (localData) showPlayHistory = true
+                                    else playerToast = context.getString(R.string.fix_multi_server_workspace_screen_27)
+                                },
+                                onOpenAllPlaylists = {
+                                    minePreviousListTab = null
+                                    mineRoute = MineRoute.PlaylistsList(PlaylistFilterTab.OWNED)
+                                },
+                                onOpenPlaylistDetail = { id ->
+                                    minePreviousListTab = null
+                                    mineRoute = MineRoute.PlaylistDetailView(id)
+                                },
+                                onCreatePlaylist = { showCreatePlaylistDialog = true },
+                                onOpenSettings = { showSettingsSheet = true },
+                                onReauthClick = { reloginMode = ReloginMode.RELOGIN },
+                                onRetryPlaylists = { playlistsRefreshSignal++ },
                             )
-                            if (!canDownload) {
-                                Text(context.getString(R.string.fix_multi_server_workspace_screen_20), color = mineMuted, fontSize = 13.sp)
-                            }
-                        }
-
-                        // 顶部当前账号与后台卡片（复用公共组件，遵循 M0-H 右侧同位置按钮规则）
-                        val healthLabel = when (active.health) {
-                            SessionHealth.ACTIVE -> context.getString(R.string.fix_multi_server_workspace_screen_21)
-                            SessionHealth.REAUTH_REQUIRED -> context.getString(R.string.fix_multi_server_workspace_screen_22)
-                            SessionHealth.SIGNED_OUT -> context.getString(R.string.fix_multi_server_workspace_screen_23)
-                            SessionHealth.LOCKED -> context.getString(R.string.fix_multi_server_workspace_screen_24)
-                        }
-                        EasyMusicAccountCard(
-                            displayName = active.account.displayName,
-                            subtitle = active.address.displayUrl,
-                            statusText = if (active.health == SessionHealth.ACTIVE) "" else healthLabel,
-                            isSignedIn = active.health == SessionHealth.ACTIVE,
-                            onLogoutClick = { showLogoutDialog = true },
-                            onSignInClick = { reloginMode = ReloginMode.RELOGIN },
-                        )
-
-                        // M0-H 3 图标快捷栏（我的收藏 / 离线下载 / 播放队列，横向 3 等分）
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 14.dp),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 56.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        when {
-                                            !canDownload -> playerToast = context.getString(R.string.fix_multi_server_workspace_screen_25)
-                                            !active.favorites -> playerToast = context.getString(R.string.fix_multi_server_workspace_screen_1)
-                                            else -> showFavorites = true
+                            is MineRoute.PlaylistsList -> PlaylistsListScreen(
+                                library = personalLibrary,
+                                epoch = snapshot.epoch,
+                                profile = active,
+                                initialTab = route.initialTab,
+                                isOffline = !canDownload,
+                                onBack = { mineRoute = MineRoute.Home },
+                                onCreatePlaylist = { showCreatePlaylistDialog = true },
+                                onOpenDetail = { id ->
+                                    minePreviousListTab = route.initialTab
+                                    mineRoute = MineRoute.PlaylistDetailView(id)
+                                },
+                                onReauthRequired = { onSnapshotChange(coordinator.currentSnapshot()) },
+                                refreshSignal = playlistsRefreshSignal,
+                            )
+                            is MineRoute.PlaylistDetailView -> PlaylistDetailScreen(
+                                library = personalLibrary,
+                                epoch = snapshot.epoch,
+                                profile = active,
+                                playlistId = route.playlistId,
+                                queueTracks = currentPlayback?.queue?.items.orEmpty().map {
+                                    PlaybackTrack(it.trackId, it.title, it.artist, it.album, it.coverId)
+                                },
+                                currentTrackId = currentPlayback?.track?.trackId,
+                                isPlaying = currentPlayback?.status == PlaybackStatus.PLAYING,
+                                favoriteTrackIds = favoriteTrackIds,
+                                canFavorite = canDownload && active.favorites && favoritesLoaded,
+                                favoriteBusyIds = favoriteBusyIds,
+                                downloadedTrackIds = completeIds,
+                                isOffline = !canDownload,
+                                isDarkTheme = isDarkTheme,
+                                reduceMotion = reduceMotion,
+                                onBack = {
+                                    val prev = minePreviousListTab
+                                    minePreviousListTab = null
+                                    mineRoute = if (prev != null) MineRoute.PlaylistsList(prev) else MineRoute.Home
+                                },
+                                onDeleted = {
+                                    val prev = minePreviousListTab
+                                    minePreviousListTab = null
+                                    mineRoute = if (prev != null) MineRoute.PlaylistsList(prev) else MineRoute.Home
+                                },
+                                onPlayTracks = { id, assets, startIndex, shuffle ->
+                                    val tracks = assets.map { PlaybackTrack(it.trackId, it.title, it.artist) }
+                                    submitQueueAction {
+                                        if (shuffle) {
+                                            setShuffle(true, targetEpoch = snapshot.epoch)
                                         }
+                                        playTrack(
+                                            snapshot.epoch,
+                                            active,
+                                            tracks[startIndex],
+                                            queueTracks = tracks,
+                                            startIndex = startIndex,
+                                            asynchronous = true,
+                                            rowSource = "playlist:$id",
+                                        )
                                     }
-                                    .padding(vertical = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Favorite,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
-                                    tint = mineColors.onBackground,
-                                )
-                                Text(context.getString(R.string.fix_multi_server_workspace_screen_26), modifier = Modifier.padding(top = 6.dp), fontSize = 13.sp, color = mineColors.onBackground)
-                            }
-
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 56.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        if (localData) showDownloads = true
-                                        else playerToast = context.getString(R.string.fix_multi_server_workspace_screen_27)
-                                    }
-                                    .padding(vertical = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.download),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
-                                    tint = mineColors.onBackground,
-                                )
-                                Text(context.getString(R.string.fix_multi_server_workspace_screen_28), modifier = Modifier.padding(top = 6.dp), fontSize = 13.sp, color = mineColors.onBackground)
-                            }
-
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 56.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        if (currentPlayback != null) showQueueSheet = true
-                                        else playerToast = context.getString(R.string.fix_multi_server_workspace_screen_29)
-                                    }
-                                    .padding(vertical = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.playlist_play_round),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
-                                    tint = mineColors.onBackground,
-                                )
-                                Text(context.getString(R.string.fix_multi_server_workspace_screen_30), modifier = Modifier.padding(top = 6.dp), fontSize = 13.sp, color = mineColors.onBackground)
-                            }
-                        }
-
-                        // 「我的歌单」封面行列表（含管理与公开歌单订阅入口）
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = context.getString(R.string.fix_multi_server_workspace_screen_31),
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = mineColors.onBackground,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (canDownload && active.playlists) {
-                                TextButton(
-                                    onClick = {
-                                        playlistTrack = null
-                                        showPlaylists = true
-                                    },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Text(context.getString(R.string.fix_multi_server_workspace_screen_32), fontSize = 13.sp)
-                                }
-                            }
-                        }
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            color = mineColors.surface,
-                        ) {
-                            when {
-                                !canDownload -> {
-                                    Text(
-                                        text = context.getString(R.string.fix_multi_server_workspace_screen_33),
-                                        modifier = Modifier.padding(16.dp),
-                                        fontSize = 13.sp,
-                                        color = mineMuted,
-                                    )
-                                }
-                                !active.playlists -> {
-                                    Text(
-                                        text = context.getString(R.string.player_playlist_disabled),
-                                        modifier = Modifier.padding(16.dp),
-                                        fontSize = 13.sp,
-                                        color = mineMuted,
-                                    )
-                                }
-                                playlistsFailed -> HomeLoadFailure(stringResource(R.string.mine_playlists_failed)) {
-                                    playlistsRefreshSignal++
-                                }
-                                playlistsLoading && personalPlaylists.isEmpty() -> {
-                                    Text(stringResource(R.string.mine_loading), Modifier.padding(16.dp), color = mineMuted)
-                                }
-                                personalPlaylists.isEmpty() -> {
-                                    ListItem(
-                                        leadingContent = {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(48.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(mineColors.surfaceVariant),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Icon(painterResource(R.drawable.playlist_play_round), null, tint = mineMuted)
-                                            }
-                                        },
-                                        headlineContent = { Text(context.getString(R.string.fix_multi_server_workspace_screen_34)) },
-                                        supportingContent = { Text(context.getString(R.string.fix_multi_server_workspace_screen_35), fontSize = 12.sp) },
-                                        trailingContent = { Text("›", color = mineMuted) },
-                                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                        modifier = Modifier.clickable {
-                                            playlistTrack = null
-                                            showPlaylists = true
-                                        },
-                                    )
-                                }
-                                else -> {
-                                    Column {
-                                        personalPlaylists.forEachIndexed { idx, playlist ->
-                                            if (idx > 0) HorizontalDivider(color = mineColors.outlineVariant)
-                                            ListItem(
-                                                leadingContent = {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(48.dp)
-                                                            .clip(RoundedCornerShape(8.dp))
-                                                            .background(mineColors.surfaceVariant),
-                                                        contentAlignment = Alignment.Center,
-                                                    ) {
-                                                        Icon(painterResource(R.drawable.playlist_play_round), null, tint = mineMuted)
-                                                    }
-                                                },
-                                                headlineContent = {
-                                                    Text(playlist.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                },
-                                                trailingContent = {
-                                                    Text(stringResource(if (playlist.public) R.string.a11y_public else R.string.a11y_private), color = mineMuted)
-                                                },
-                                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-                                                modifier = Modifier.clickable {
-                                                    playlistTrack = null
-                                                    initialPlaylistId = playlist.id
-                                                    showPlaylists = true
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 「最近播放」3 列圆角方形封面卡片（绑定真实播放历史）
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = context.getString(R.string.fix_multi_server_workspace_screen_36),
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = mineColors.onBackground,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (localData) {
-                                TextButton(
-                                    onClick = { showPlayHistory = true },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) {
-                                    Text(context.getString(R.string.fix_multi_server_workspace_screen_37), fontSize = 13.sp)
-                                }
-                            }
-                        }
-                        when {
-                            canDownload && historyFailed -> HomeLoadFailure(stringResource(R.string.home_history_failed)) { homeRetry++ }
-                            !canDownload || recentHistoryTracks.isEmpty() -> Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                color = mineColors.surface,
-                            ) {
-                                Text(
-                                    stringResource(
-                                        when {
-                                            !canDownload -> R.string.mine_history_offline
-                                            historyLoading -> R.string.mine_loading
-                                            else -> R.string.mine_history_empty
-                                        },
-                                    ),
-                                    modifier = Modifier.padding(16.dp),
-                                    fontSize = 13.sp,
-                                    color = mineMuted,
-                                )
-                            }
-                            else -> RecentTrackGallery(recentHistoryTracks, false, completeIds) { index ->
-                                val tracks = recentHistoryTracks
-                                val track = tracks[index]
-                                if ((!canDownload || currentPlayback?.networkAvailable == false) && track.trackId !in completeIds) {
+                                },
+                                onToggleFavorite = toggleFavoriteTrack,
+                                onAddTrackToOtherPlaylist = { track -> addTrackToPlaylistTarget = track },
+                                onGoToLibrary = { currentTab = WorkspaceTab.LIBRARY },
+                                onShowMessage = { msg -> playerToast = msg },
+                                onShowUndoRemove = { msg, onUndo ->
                                     scope.launch {
                                         queueFeedback.currentSnackbarData?.dismiss()
-                                        val result = queueFeedback.showSnackbar(
-                                            message = context.getString(R.string.home_status_offline_unplayable),
-                                            actionLabel = if (localData) context.getString(R.string.home_open_downloads) else null,
+                                        val res = queueFeedback.showSnackbar(
+                                            message = msg,
+                                            actionLabel = context.getString(R.string.playlist_detail_undo),
                                             duration = SnackbarDuration.Short,
                                         )
-                                        if (result == SnackbarResult.ActionPerformed && localData) showDownloads = true
+                                        if (res == SnackbarResult.ActionPerformed) onUndo()
                                     }
-                                    return@RecentTrackGallery
-                                }
-                                submitQueueAction {
-                                    playTrack(
-                                        epoch = snapshot.epoch,
-                                        profile = active,
-                                        track = track,
-                                        queueTracks = tracks,
-                                        startIndex = index,
-                                        asynchronous = true,
-                                        rowSource = "home:recent",
-                                    )
-                                }
-                            }
-                        }
-
-                        // 「设置」收敛为单入口（对齐 account2.png），外观/多后台/音质/会话管理收进二级弹层
-                        Spacer(Modifier.height(16.dp))
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showSettingsSheet = true },
-                            shape = RoundedCornerShape(14.dp),
-                            color = mineColors.surface,
-                        ) {
-                            ListItem(
-                                headlineContent = {
-                                    Text(
-                                        context.getString(R.string.fix_multi_server_workspace_screen_38),
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = mineColors.onSurface,
-                                    )
                                 },
-                                supportingContent = {
-                                    Text(
-                                        context.getString(R.string.fix_multi_server_workspace_screen_39, (snapshot.servers.size).toString()),
-                                        fontSize = 12.sp,
-                                        color = mineMuted,
-                                    )
-                                },
-                                trailingContent = { Text("›", fontSize = 18.sp, color = mineMuted) },
-                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                onPlaylistChanged = { playlistsRefreshSignal++ },
+                                onReauthRequired = { onSnapshotChange(coordinator.currentSnapshot()) },
                             )
-                        }
-
-                        Spacer(Modifier.height(14.dp))
-
-                        // 锁定态 / 待重登态提示（安全异常状态始终在主屏显式可见）
-                        if (active.health.isLocalDataLocked) {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.errorContainer,
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp)) {
-                                    Text(
-                                        text = if (active.health == SessionHealth.SIGNED_OUT) {
-                                            context.getString(R.string.fix_multi_server_workspace_screen_40)
-                                        } else {
-                                            context.getString(R.string.fix_multi_server_workspace_screen_8)
-                                        },
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = if (active.credentialCleanupFailed) {
-                                            context.getString(R.string.fix_multi_server_workspace_screen_41)
-                                        } else {
-                                            context.getString(R.string.fix_multi_server_workspace_screen_42, (active.account.username).toString())
-                                        },
-                                        fontSize = 13.sp,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                    )
-                                    Spacer(Modifier.height(12.dp))
-                                    if (active.credentialCleanupFailed) TextButton(onClick = { showLogoutDialog = true }) { Text(context.getString(R.string.fix_multi_server_workspace_screen_11)) }
-                                    EasyMusicPrimaryButton(
-                                        text = context.getString(R.string.fix_multi_server_workspace_screen_43),
-                                        onClick = { reloginMode = ReloginMode.RELOGIN },
-                                    )
-                                }
-                            }
-                        } else {
-                            if (active.health == SessionHealth.REAUTH_REQUIRED) {
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer,
-                                ) {
-                                    Column(modifier = Modifier.padding(16.dp)) {
-                                        Text(
-                                            text = context.getString(R.string.fix_multi_server_workspace_screen_44),
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onErrorContainer,
-                                        )
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(
-                                            text = context.getString(R.string.fix_multi_server_workspace_screen_45),
-                                            fontSize = 13.sp,
-                                            color = MaterialTheme.colorScheme.onErrorContainer,
-                                        )
-                                        Spacer(Modifier.height(12.dp))
-                                        EasyMusicPrimaryButton(
-                                            text = context.getString(R.string.fix_multi_server_workspace_screen_43),
-                                            onClick = { reloginMode = ReloginMode.RELOGIN },
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(14.dp))
-                            }
-
-                            val queueItems = currentPlayback?.queue?.items.orEmpty()
-                            Surface(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp)) {
-                                    Text(
-                                        text = context.getString(R.string.fix_multi_server_workspace_screen_46, (queueItems.size).toString()),
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Spacer(Modifier.height(4.dp))
-                                    val queueSummary = if (queueItems.isEmpty()) {
-                                        context.getString(R.string.fix_multi_server_workspace_screen_47)
-                                    } else {
-                                        queueItems.take(8).joinToString(" · ") { it.title } +
-                                            if (queueItems.size > 8) context.getString(R.string.fix_multi_server_workspace_screen_48, (queueItems.size).toString()) else ""
-                                    }
-                                    Text(
-                                        text = queueSummary,
-                                        fontSize = 13.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    if (queueItems.isNotEmpty()) {
-                                        TextButton(
-                                            onClick = { showQueueSheet = true },
-                                            modifier = Modifier.heightIn(min = 48.dp),
-                                        ) { Text(context.getString(R.string.fix_multi_server_workspace_screen_49)) }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -1984,10 +1714,7 @@ fun MultiServerWorkspaceScreen(
                 when {
                     !canDownload -> playerToast = context.getString(R.string.player_playlist_connect)
                     !active.playlists -> playerToast = context.getString(R.string.player_playlist_disabled)
-                    else -> {
-                        playlistTrack = activeTrack
-                        showPlaylists = true
-                    }
+                    else -> addTrackToPlaylistTarget = activeTrack
                 }
             },
             audioEffectState = audioEffectState,
@@ -2065,12 +1792,37 @@ fun MultiServerWorkspaceScreen(
                     .padding(bottom = 24.dp),
             ) {
                 Text(
-                    text = context.getString(R.string.fix_multi_server_workspace_screen_38),
+                    text = stringResource(R.string.mine_account_and_settings),
                     fontSize = 20.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
+                // 当前账号与服务器地址收敛至「账号与设置」弹层（ADR 0012）
+                EasyMusicAccountCard(
+                    displayName = active.account.displayName,
+                    subtitle = stringResource(
+                        R.string.playlist_settings_current_account,
+                        active.account.username,
+                        active.address.displayUrl,
+                    ),
+                    statusText = when (active.health) {
+                        SessionHealth.ACTIVE -> ""
+                        SessionHealth.REAUTH_REQUIRED -> context.getString(R.string.fix_multi_server_workspace_screen_22)
+                        SessionHealth.SIGNED_OUT -> context.getString(R.string.fix_multi_server_workspace_screen_23)
+                        SessionHealth.LOCKED -> context.getString(R.string.fix_multi_server_workspace_screen_24)
+                    },
+                    isSignedIn = active.health == SessionHealth.ACTIVE,
+                    onLogoutClick = {
+                        showSettingsSheet = false
+                        showLogoutDialog = true
+                    },
+                    onSignInClick = {
+                        showSettingsSheet = false
+                        reloginMode = ReloginMode.RELOGIN
+                    },
+                )
+                Spacer(Modifier.height(14.dp))
                 ThemePreferenceSection(themePreference, onThemeChange)
 
                 Spacer(Modifier.height(14.dp))
@@ -2306,34 +2058,55 @@ fun MultiServerWorkspaceScreen(
             onGoToLibrary = { currentTab = WorkspaceTab.LIBRARY },
         )
     }
-    if (showPlaylists && canDownload && active.playlists) {
-        PlaylistsSheet(
-            library = personalLibrary,
-            epoch = snapshot.epoch,
-            profile = active,
-            trackToAdd = playlistTrack,
-            initialPlaylistId = initialPlaylistId,
-            queueTracks = currentPlayback?.queue?.items.orEmpty().map { PlaybackTrack(it.trackId, it.title, it.artist, it.album, it.coverId) },
-            onPlay = { id, assets, index ->
-                val tracks = assets.map { PlaybackTrack(it.trackId, it.title, it.artist) }
-                showPlaylists = false
-                initialPlaylistId = null
-                playlistsRefreshSignal++
-                submitQueueAction {
-                    playTrack(
-                        snapshot.epoch, active, tracks[index], queueTracks = tracks, startIndex = index,
-                        asynchronous = true, rowSource = "playlist:$id",
-                    )
+    addTrackToPlaylistTarget?.let { target ->
+        if (canDownload && active.playlists) {
+            CompositionLocalProvider(LocalPlaylistCoverLoader provides playlistCoverLoader) {
+                AddToPlaylistSheet(
+                    library = personalLibrary,
+                    epoch = snapshot.epoch,
+                    profile = active,
+                    track = target,
+                    onAdded = { msg ->
+                        playerToast = msg
+                        playlistsRefreshSignal++
+                    },
+                    onReauthRequired = { onSnapshotChange(coordinator.currentSnapshot()) },
+                    onDismiss = { addTrackToPlaylistTarget = null },
+                )
+            }
+        }
+    }
+    if (showCreatePlaylistDialog && canDownload && active.playlists) {
+        CreatePlaylistDialog(
+            busy = creatingPlaylistBusy,
+            onDismiss = { showCreatePlaylistDialog = false },
+            onCreate = { title, desc ->
+                if (creatingPlaylistBusy) return@CreatePlaylistDialog
+                creatingPlaylistBusy = true
+                scope.launch {
+                    try {
+                        when (val res = withContext(Dispatchers.IO) {
+                            personalLibrary.create(snapshot.epoch, active, title, desc)
+                        }) {
+                            is ScopedCallResult.Success -> {
+                                showCreatePlaylistDialog = false
+                                playlistsRefreshSignal++
+                                currentTab = WorkspaceTab.MINE
+                                minePreviousListTab = null
+                                mineRoute = MineRoute.PlaylistDetailView(res.value.playlist.id)
+                            }
+                            is ScopedCallResult.Failure -> {
+                                playerToast = res.error.detail
+                                if (res.reauthRequired) onSnapshotChange(coordinator.currentSnapshot())
+                            }
+                            ScopedCallResult.StaleDiscarded -> Unit
+                        }
+                    } finally {
+                        creatingPlaylistBusy = false
+                    }
                 }
             },
-            isOffline = !canDownload,
-            downloadedTrackIds = completeIds,
-            onGoToLibrary = { currentTab = WorkspaceTab.LIBRARY },
-        ) {
-            showPlaylists = false
-            initialPlaylistId = null
-            playlistsRefreshSignal++
-        }
+        )
     }
     if (showFavorites && canDownload && active.favorites) {
         FavoritesSheet(
@@ -2451,10 +2224,7 @@ fun MultiServerWorkspaceScreen(
                 when {
                     !canDownload -> playerToast = context.getString(R.string.player_playlist_connect)
                     !active.playlists -> playerToast = context.getString(R.string.player_playlist_disabled)
-                    else -> {
-                        playlistTrack = activeTrack
-                        showPlaylists = true
-                    }
+                    else -> addTrackToPlaylistTarget = activeTrack
                 }
             },
             onOpenQueue = { showQueueSheet = true },
