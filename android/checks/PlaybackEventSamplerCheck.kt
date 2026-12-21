@@ -46,7 +46,9 @@ private fun checkNetworkAvailabilityTracker() {
     val steady = checkNotNull(online.onCapabilitiesChanged("cell"))
     check(!steady.networkChanged && steady.availabilityChanged == null)
     val switched = online.onAvailable("wifi-2")
-    check(switched.networkChanged && switched.availabilityChanged == null)
+    check(switched.networkChanged && switched.availabilityChanged == true)
+    check(online.onAvailable("wifi-2").availabilityChanged == null)
+    check(online.onLost("cell") == null)
 
     val offline = NetworkAvailabilityTracker<String>(null)
     val firstOnline = offline.onAvailable("wifi")

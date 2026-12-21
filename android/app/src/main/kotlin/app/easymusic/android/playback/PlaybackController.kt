@@ -768,9 +768,11 @@ class PlaybackController(
         val probe = synchronized(stateLock) {
             val scope = activeScopeLocked(epoch)?.takeIf { it.partition == profile.partitionKey } ?: return
             if (state.track == null) return
+            val replay = quality == null && state.status == PlaybackStatus.COMPLETED
+            val queue = if (replay) state.queue.selectItem(checkNotNull(state.queue.currentItem).itemId) else state.queue
             beginPlaybackLocked(
-                scope, state.queue, quality ?: state.requestedQuality,
-                playWhenReady = state.playWhenReady,
+                scope, queue, quality ?: state.requestedQuality,
+                playWhenReady = replay || state.playWhenReady,
             )
         }
         runProbe(probe)

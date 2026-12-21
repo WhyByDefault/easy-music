@@ -147,6 +147,7 @@ import app.easymusic.android.ui.components.EasyMusicAccountCard
 import app.easymusic.android.ui.components.EasyMusicPrimaryButton
 import app.easymusic.android.ui.components.LocalCoverLoader
 import app.easymusic.android.ui.components.PartitionCoverLoader
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
@@ -860,7 +861,11 @@ fun MultiServerWorkspaceScreen(
             return@LaunchedEffect
         }
         val result = withContext(Dispatchers.IO) {
-            loadRecentTracks(playEvents, catalogBrowser, snapshot.epoch, active)
+            loadRecentTracks(
+                loadHistory = { cursor -> playEvents.loadHistory(snapshot.epoch, active, limit = 24, cursor = cursor) },
+                loadTrack = { id -> catalogBrowser.loadTrackDetail(snapshot.epoch, active, id) },
+                checkActive = { ensureActive() },
+            )
         }
         if (coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
             historyLoading = false

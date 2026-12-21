@@ -1,8 +1,8 @@
 # 路线图与验收
 
-**当前活跃阶段** `P2` · 通用 Android 客户端准备中。维护者接受性能与环境证据偏差后批准 P1 结项，详见 [P1 最终裁决](../development/p1-decision.md#维护者最终结项决定)。[P2 规格](../specs/p2.md)与[任务索引](../tasks/p2/README.md)与 [P2 里程碑](https://github.com/yongchangsong/easy-music/milestone/3)已建立，从全 App 可点击原型开始。
+**当前活跃阶段** 无。P2 已按维护者裁决结项，见 [P2 收尾联合复验](../development/p2-final-acceptance.md#维护者最终结项决定)。P3 处于规划状态。
 
-[P0 技术验证](../tasks/p0/README.md)已结项，选定[纯 Go SQLite 驱动](../adr/0008-sqlite-driver.md)。[P0-12 决策报告](../development/p0-decision.md)批准有条件进入 P1，列明了分页预算、初期验收基线和后续环境补验要求。P1 已按维护者接受风险结项，P2 进入准备，P3–P6 仍在规划中。
+[P0 技术验证](../tasks/p0/README.md)已结项，选定[纯 Go SQLite 驱动](../adr/0008-sqlite-driver.md)。[P0-12 决策报告](../development/p0-decision.md)批准有条件进入 P1，列明了分页预算、初期验收基线和后续环境补验要求。P1 已按维护者接受风险结项，P2 已结项，P3–P6 仍在规划中。
 
 维护者依据结项裁决确认切换后，仅在本页更新当前活跃阶段和对应里程碑。任务进度由 GitHub Issues 记录，规格与任务索引保留范围、依赖和[验收要求](../agents/testing.md)。其他入口引用本页，无需随任务状态变化而修改。
 

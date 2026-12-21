@@ -184,7 +184,7 @@ internal class NetworkAvailabilityTracker<T>(
     fun onAvailable(network: T): Update {
         val networkChanged = defaultNetwork != network
         defaultNetwork = network
-        val availabilityChanged = if (!available) {
+        val availabilityChanged = if (!available || networkChanged) {
             available = true
             true
         } else {

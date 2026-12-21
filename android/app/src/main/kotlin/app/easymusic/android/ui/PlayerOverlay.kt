@@ -860,9 +860,12 @@ private fun PlayerCoverPage(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val shortLargeText = maxHeight < 700.dp && fontScale >= 1.4f
         val veryShort = maxHeight < 680.dp && fontScale < 1.4f
         val compact = maxHeight < 700.dp || fontScale >= 1.4f
         val maxCover = when {
+            // 短屏大字优先为歌词、进度及五键播控留出高度。
+            shortLargeText -> if (fontScale >= 1.8f) 112.dp else 156.dp
             veryShort -> 196.dp
             compact -> 256.dp
             else -> (maxWidth - 48.dp).coerceAtMost(356.dp)
@@ -876,7 +879,7 @@ private fun PlayerCoverPage(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.height(when {
-                veryShort -> 48.dp
+                veryShort || shortLargeText -> 48.dp
                 compact -> 54.dp
                 else -> 72.dp
             }))
@@ -942,7 +945,7 @@ private fun PlayerCoverPage(
             if (!compact) {
                 Spacer(Modifier.weight(1f))
             } else {
-                Spacer(Modifier.height(if (veryShort) 12.dp else 18.dp))
+                Spacer(Modifier.height(if (veryShort || shortLargeText) 12.dp else 18.dp))
             }
 
             // 曲目信息、音质轻徽标、固定高度双行歌词微胶囊、工具行、触感进度条与 5 键播控
@@ -2151,7 +2154,7 @@ internal fun VinylMissingCoverPlaceholder(
     } else {
         0f
     }
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(
@@ -2161,13 +2164,15 @@ internal fun VinylMissingCoverPlaceholder(
             ),
         contentAlignment = Alignment.Center,
     ) {
+        val coverWidth = maxWidth
+        val compact = coverWidth < 180.dp
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 18.dp),
         ) {
             Canvas(
                 modifier = Modifier
-                    .size(164.dp)
+                    .size(if (compact) coverWidth * 0.55f else 164.dp)
                     .graphicsLayer { rotationZ = angle },
             ) {
                 val c = center
@@ -2186,12 +2191,16 @@ internal fun VinylMissingCoverPlaceholder(
                     center = c,
                 )
             }
-            Text(
-                text = stringResource(R.string.a11y_no_cover),
-                fontSize = 11.5.sp,
-                letterSpacing = 1.sp,
-                color = Color.White.copy(alpha = 0.52f),
-            )
+            if (coverWidth >= 100.dp) {
+                Text(
+                    text = stringResource(R.string.a11y_no_cover),
+                    fontSize = 11.5.sp,
+                    letterSpacing = 1.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = Color.White.copy(alpha = 0.52f),
+                )
+            }
         }
     }
 }

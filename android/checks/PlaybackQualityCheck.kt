@@ -585,6 +585,18 @@ fun main() {
             controller.awaitStatus(PlaybackStatus.PLAYING)
             check(controller.currentState().queue.currentItem?.itemId != itemId)
         }
+        regression("队列自然结束后浮岛重播从头起播") {
+            controller.playTrack(epoch, beta, track1, overrideQuality = AudioQuality.ORIGINAL)
+            controller.setRepeatMode(QueueRepeatMode.OFF)
+            val item = controller.currentState().queue.currentItem
+            engine.complete()
+            controller.awaitStatus(PlaybackStatus.COMPLETED)
+            check(!controller.currentState().playWhenReady)
+            controller.retryCurrentTrack(epoch, beta)
+            controller.awaitStatus(PlaybackStatus.PLAYING)
+            check(controller.currentState().queue.currentItem == item)
+            check(engine.preparedSources.last().startPositionMs == 0L)
+        }
         regression("播完当前后暂停，定时停止可取消，清空后旧回调无效") {
             controller.stopAfterCurrentTrack()
             check(controller.currentState().sleepTimer?.minutes == null && controller.currentState().sleepTimer != null)

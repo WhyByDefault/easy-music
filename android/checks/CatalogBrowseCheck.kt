@@ -21,6 +21,8 @@ import app.easymusic.android.session.ApiError
 import app.easymusic.android.session.LoginOutcome
 import app.easymusic.android.session.SessionApiClient
 import app.easymusic.android.session.SessionCoordinator
+import app.easymusic.android.session.ScopedCallResult
+import app.easymusic.android.ui.loadRecentTracks
 import java.nio.file.Files
 import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
@@ -273,7 +275,39 @@ private class FakeCatalogApiClient : CatalogApiClient {
     }
 }
 
+private fun checkRecentTracksRecovery() {
+    val track = testTrack("a".repeat(64), "最近播放")
+    val record = PlayEventRecord("event-1", track.id, "2026-12-20T00:00:00Z", "2026-12-20T00:00:01Z")
+    val page = PlayEventPage(listOf(record, record.copy(eventId = "event-2")), null, 2)
+    var failureStatus: Int? = 503
+    var detailCalls = 0
+    fun load() = loadRecentTracks(
+        loadHistory = { ScopedCallResult.Success(page) },
+        loadTrack = {
+            detailCalls++
+            val status = failureStatus
+            if (status == null) ScopedCallResult.Success(track)
+            else ScopedCallResult.Failure(ApiError.HttpFailure(status, "fixture", "测试故障"))
+        },
+        checkActive = {},
+    )
+    repeat(2) {
+        val result = load()
+        check(result is ScopedCallResult.Failure && (result.error as ApiError.HttpFailure).status == 503)
+    }
+    check(detailCalls == 2)
+    failureStatus = null
+    val recovered = load() as ScopedCallResult.Success
+    check(recovered.value.single().trackId == track.id && detailCalls == 3)
+    failureStatus = 404
+    check((load() as ScopedCallResult.Success).value.isEmpty())
+    failureStatus = 410
+    check((load() as ScopedCallResult.Success).value.isEmpty())
+    println("最近播放详情持续 503、恢复、去重和明确缺失检查通过")
+}
+
 fun main() {
+    checkRecentTracksRecovery()
     val rootDir = Files.createTempDirectory("em-p205-catalog-check-").toFile()
     try {
         val sink = CatalogRecordingSink()

@@ -121,6 +121,7 @@ cp android/contract/Wire.kt \
     android/checks/CatalogBrowseCheck.kt \
     android/checks/LyricsCheck.kt \
     android/app/src/main/kotlin/app/easymusic/android/ui/HomeSelection.kt \
+    android/app/src/main/kotlin/app/easymusic/android/ui/RecentTracks.kt \
     android/checks/HomeSelectionCheck.kt \
     android/checks/PlaybackQualityCheck.kt \
     android/checks/PlayEventOutboxCheck.kt \

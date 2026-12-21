@@ -8,7 +8,7 @@
 - **复现**　[源码、归档命令与真机矩阵](../../../prototypes/m0-h/README.md) · [固定清单](../../../prototypes/m0-h/archive.json)。运行 `./scripts/local.sh --prototype`。双后台、队列恢复、离线状态均使用合成数据。正式认证、音频、设备能力及完整 A13 须另验。时间主题和四时段风景已确认延期，见[增量规格](../../specs/p2-h-refinement.md)。
 - **接手**　依赖图中下一项为 [#33](https://github.com/yongchangsong/easy-music/issues/33)。先核对本地提交、工作树和任务实际状态，不重复实施。交接不授予启动后续开发的权限。
 
-[Android 设计收敛与正式接入任务](design-convergence.md)列出共享浮岛、首页、曲库、跨页回归与最终联合验收的顺序。
+[Android 设计收敛与正式接入任务](design-convergence.md)列出共享浮岛、首页、曲库、跨页回归与最终联合验收的顺序。[收尾联合复验记录](../../development/p2-final-acceptance.md)记录当前候选、实际证据及维护者结项裁决。P2 已按该裁决结项。
 
 ## 任务与依赖
 
