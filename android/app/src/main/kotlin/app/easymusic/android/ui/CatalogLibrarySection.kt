@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -334,7 +335,7 @@ internal fun CatalogLibrarySection(
 
     if (!online) {
         Column(modifier.fillMaxWidth()) {
-            WorkspaceSearchTopBar(true, onOpenDownloads, onOpenDownloads, downloadsAvailable)
+            WorkspaceSearchTopBar(true, onOpenDownloads)
             if (!active.health.allowsProtectedNetwork) {
                 Text(context.getString(R.string.fix_catalog_library_section_3), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = onSwitchToAccountTab) { Text(context.getString(R.string.fix_catalog_library_section_2)) }
@@ -388,9 +389,6 @@ internal fun CatalogLibrarySection(
                     if (page.query != null) back()
                 }) { Icon(Icons.Default.Close, stringResource(R.string.download_search_clear), tint = colors.onSurfaceVariant) }
             }
-            if (downloadsAvailable) IconButton(onClick = onOpenDownloads) {
-                Icon(painterResource(R.drawable.download), stringResource(R.string.home_open_downloads), modifier = Modifier.size(24.dp))
-            }
         }
         if (searchFocused || page.query != null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -428,7 +426,12 @@ internal fun CatalogLibrarySection(
                 }
                 Box {
                     val extra = page.tab == CatalogBrowseTab.GENRES || page.tab == CatalogBrowseTab.FOLDERS
-                    LibraryCategory(if (extra) groupLabel(requireNotNull(page.tab.groupKind)) else stringResource(R.string.lib_more_filters), extra) { showFilters = true }
+                    val filterLabel = if (extra) {
+                        groupLabel(requireNotNull(page.tab.groupKind)) + " ▾"
+                    } else {
+                        stringResource(R.string.lib_more_filters) + " ▾"
+                    }
+                    LibraryCategory(filterLabel, extra) { showFilters = true }
                     DropdownMenu(showFilters, { showFilters = false }) {
                         listOf(CatalogBrowseTab.GENRES, CatalogBrowseTab.FOLDERS).forEach { tab ->
                             DropdownMenuItem(text = { Text(groupLabel(requireNotNull(tab.groupKind))) }, onClick = {
@@ -456,7 +459,11 @@ internal fun CatalogLibrarySection(
                 Spacer(Modifier.width(12.dp))
                 Text(stringResource(R.string.lib_loading_catalog))
             }
-        } else LazyColumn(state = page.scroll, modifier = Modifier.weight(1f).fillMaxWidth()) {
+        } else LazyColumn(
+            state = page.scroll,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
             page.notice?.let { notice -> item("notice") { Text(notice, color = colors.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) } }
             if (page.albums.isNotEmpty()) item("album-shelf") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -485,9 +492,13 @@ internal fun CatalogLibrarySection(
                     Text(album.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
                     val artists = album.albumArtists.orEmpty().ifEmpty { page.tracks.flatMap { it.metadata.artists?.value.orEmpty() }.distinct() }.joinToString(" / ")
                     if (artists.isNotBlank()) Text(artists, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
-                    val order = if (page.tracks.isEmpty() || page.tracks.any { (it.metadata.track?.value ?: 0) <= 0 })
-                        stringResource(R.string.lib_album_order_unknown) else stringResource(R.string.lib_album_order)
-                    Text(stringResource(R.string.lib_count, page.trackTotal ?: album.trackCount) + " · " + order, color = colors.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
+                    val hasTrackNumbers = page.tracks.isNotEmpty() && page.tracks.all { (it.metadata.track?.value ?: 0) > 0 }
+                    val albumMeta = if (hasTrackNumbers) {
+                        stringResource(R.string.lib_count, page.trackTotal ?: album.trackCount) + " · " + stringResource(R.string.lib_album_order)
+                    } else {
+                        stringResource(R.string.lib_count, page.trackTotal ?: album.trackCount)
+                    }
+                    Text(albumMeta, color = colors.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
                 }
             }
             if (page.showsGroups) {
@@ -617,13 +628,15 @@ private fun albumPreview(state: CatalogLibraryState, album: MemberCatalogGroup, 
 private fun AlbumSleeve(track: MemberTrack?, side: Dp) {
     val cover = rememberTrackCover(track?.id, track?.metadata?.cover?.value, maxSidePx = 512)
     Box(Modifier.width(side * 1.21f).height(side), contentAlignment = Alignment.CenterStart) {
-        Canvas(Modifier.align(Alignment.CenterEnd).size(side * .94f)) {
-            val radius = size.minDimension / 2
-            val ink = Color(0xFF131519)
-            val light = Color(0xFF494B50)
-            drawCircle(Brush.sweepGradient(listOf(ink, light, ink, ink, light, ink, ink)))
-            repeat(13) { drawCircle(Color.White.copy(alpha = .12f), radius * (.48f + .04f * it), style = Stroke(.38.dp.toPx())) }
-            drawCircle(Color.Black.copy(alpha = .2f), style = Stroke(1.dp.toPx()))
+        if (cover != null) {
+            Canvas(Modifier.align(Alignment.CenterEnd).size(side * .94f)) {
+                val radius = size.minDimension / 2
+                val ink = Color(0xFF131519)
+                val light = Color(0xFF494B50)
+                drawCircle(Brush.sweepGradient(listOf(ink, light, ink, ink, light, ink, ink)))
+                repeat(13) { drawCircle(Color.White.copy(alpha = .12f), radius * (.48f + .04f * it), style = Stroke(.38.dp.toPx())) }
+                drawCircle(Color.Black.copy(alpha = .2f), style = Stroke(1.dp.toPx()))
+            }
         }
         TrackCoverThumbnail(cover, Modifier.shadow(2.dp, RoundedCornerShape(12.dp)), size = side, cornerRadius = 12.dp)
     }
@@ -640,7 +653,14 @@ private fun AlbumGridTile(album: MemberCatalogGroup, track: MemberTrack?, modifi
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
             TrackCoverThumbnail(cover, size = maxWidth, cornerRadius = 12.dp)
         }
-        Text(album.name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+        Text(
+            album.name,
+            fontWeight = FontWeight.SemiBold,
+            minLines = 2,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 8.dp),
+        )
         val artists = albumArtistsLabel(album, track)
         Text(listOf(artists, stringResource(R.string.lib_count, album.trackCount)).filter { it.isNotBlank() }.joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
@@ -690,10 +710,12 @@ private fun CatalogGroupRow(
                         if (artists.isNotBlank()) context.getString(R.string.fix_catalog_library_section_5, (artists).toString(), (group.trackCount).toString()) else context.getString(R.string.fix_catalog_library_section_6, (group.trackCount).toString())
                     }
                     CatalogGroupKind.FOLDER -> {
-                        val alias = group.sourceAlias.orEmpty()
                         val rel = group.relativePath.orEmpty()
-                        val pathLabel = if (rel.isBlank()) context.getString(R.string.fix_catalog_library_section_7, (alias).toString()) else "$alias/$rel"
-                        context.getString(R.string.fix_catalog_library_section_8, (pathLabel).toString(), (group.trackCount).toString())
+                        if (rel.isBlank()) {
+                            context.getString(R.string.fix_catalog_library_section_6, (group.trackCount).toString())
+                        } else {
+                            context.getString(R.string.fix_catalog_library_section_8, rel, (group.trackCount).toString())
+                        }
                     }
                     else -> context.getString(R.string.fix_catalog_library_section_6, (group.trackCount).toString())
                 }

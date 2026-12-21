@@ -301,17 +301,13 @@ internal fun DownloadsSheet(
                                     },
                                 )
                             }
-                            Text(
-                                text = stringResource(
-                                    if (canDownload) {
-                                        R.string.download_summary_online_hint
-                                    } else {
-                                        R.string.download_summary_offline_hint
-                                    },
-                                ),
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            if (!canDownload) {
+                                Text(
+                                    text = stringResource(R.string.download_summary_offline_hint),
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                         TextButton(
                             onClick = onClearCache,
@@ -364,14 +360,14 @@ internal fun DownloadsSheet(
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = stringResource(
-                                    if (entries.isEmpty()) R.string.download_empty_body else R.string.download_no_match_body,
-                                ),
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            if (entries.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = stringResource(R.string.download_no_match_body),
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             if (entries.isNotEmpty() && trimmedQuery.isNotEmpty()) {
                                 Spacer(Modifier.height(8.dp))
                                 TextButton(

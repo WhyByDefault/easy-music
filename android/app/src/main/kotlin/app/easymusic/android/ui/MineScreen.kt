@@ -87,14 +87,19 @@ internal fun MineScreen(
     val canCreatePlaylist = canBrowsePlaylists
 
     Column(modifier = modifier.fillMaxWidth()) {
-        // 方向二无文字顶栏：左侧留白，右侧「＋」（或离线胶囊）+ 小圆头像
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 52.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Spacer(Modifier.weight(1f))
+            Text(
+                text = stringResource(R.string.nav_mine),
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.onBackground,
+                modifier = Modifier.weight(1f).semantics { heading() },
+            )
 
             if (isOffline) {
                 Surface(
@@ -119,18 +124,6 @@ internal fun MineScreen(
                             color = colors.onSurfaceVariant,
                         )
                     }
-                }
-            } else if (canCreatePlaylist) {
-                IconButton(
-                    onClick = onCreatePlaylist,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_add),
-                        contentDescription = stringResource(R.string.a11y_playlist_create),
-                        modifier = Modifier.size(24.dp),
-                        tint = colors.onBackground,
-                    )
                 }
             }
 
@@ -325,26 +318,32 @@ internal fun MineScreen(
                 )
             }
             playlists.isEmpty() -> {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 26.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surface,
                 ) {
-                    Box(modifier = Modifier.size(72.dp).clip(RoundedCornerShape(16.dp))) {
-                        EmeraldVinylPlaceholder(modifier = Modifier.fillMaxSize())
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = stringResource(R.string.mine_playlists_empty_short),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.onSurface,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = onCreatePlaylist,
-                        shape = RoundedCornerShape(24.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp, horizontal = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text(stringResource(R.string.a11y_playlist_create))
+                        Box(modifier = Modifier.size(64.dp).clip(RoundedCornerShape(14.dp))) {
+                            EmeraldVinylPlaceholder(modifier = Modifier.fillMaxSize())
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = stringResource(R.string.mine_playlists_empty_short),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.onSurface,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Button(
+                            onClick = onCreatePlaylist,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(stringResource(R.string.a11y_playlist_create))
+                        }
                     }
                 }
             }

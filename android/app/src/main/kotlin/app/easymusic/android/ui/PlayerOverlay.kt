@@ -607,6 +607,8 @@ internal fun FullscreenPlayerOverlay(
                         onRetryPlayback = onRetryPlayback,
                         onOpenTools = { onOpenSheet(PlayerBottomSheet.LYRIC_TOOLS) },
                         onOpenStyle = { onOpenSheet(PlayerBottomSheet.LYRIC_STYLE) },
+                        onPrevious = onPrevious,
+                        onNext = onNext,
                         reduceMotion = reduceMotion,
                     )
                 }
@@ -1085,7 +1087,7 @@ private fun PlayerCoverPage(
                                 modifier = Modifier.size(48.dp),
                             ) {
                                 val effectActive = audioEffectState.active
-                                val effectText = if (audioEffectState.preset == AudioEffectPreset.OFF || !audioEffectState.supported) "Off" else "On"
+                                val effectText = if (audioEffectState.preset == AudioEffectPreset.OFF || !audioEffectState.supported) "关闭" else "开启"
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center,
@@ -1548,6 +1550,8 @@ private fun PlayerLyricsPage(
     onRetryPlayback: () -> Unit,
     onOpenTools: () -> Unit,
     onOpenStyle: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
     reduceMotion: Boolean,
 ) {
     val track = playback.track ?: return
@@ -1841,6 +1845,16 @@ private fun PlayerLyricsPage(
 
                 Spacer(Modifier.weight(1f))
 
+                CompositionLocalProvider(LocalContentColor provides lyricInk) {
+                    PlayerMediaIconButton(
+                        iconRes = R.drawable.fast_rewind_round,
+                        contentDescription = stringResource(R.string.a11y_previous),
+                        iconSizeDp = 24,
+                        reduceMotion = reduceMotion,
+                        onClick = onPrevious,
+                    )
+                }
+
                 Surface(
                     color = accent,
                     contentColor = if (lightLyrics) Color.White else OnBrandEmeraldDark,
@@ -1858,6 +1872,16 @@ private fun PlayerLyricsPage(
                         reduceMotion = reduceMotion,
                         modifier = Modifier.size(52.dp),
                         onClick = if (isError) onRetryPlayback else onTogglePlayPause,
+                    )
+                }
+
+                CompositionLocalProvider(LocalContentColor provides lyricInk) {
+                    PlayerMediaIconButton(
+                        iconRes = R.drawable.fast_forward_round,
+                        contentDescription = stringResource(R.string.a11y_next),
+                        iconSizeDp = 24,
+                        reduceMotion = reduceMotion,
+                        onClick = onNext,
                     )
                 }
             }

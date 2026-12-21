@@ -324,7 +324,7 @@ internal fun PlayerModalSheets(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 58.dp)
+                                    .heightIn(min = 48.dp)
                                     .selectable(selected = mode == currentMode, role = Role.RadioButton) {
                                         onSelectListeningMode(mode)
                                         onDismiss()
@@ -332,14 +332,12 @@ internal fun PlayerModalSheets(
                                     .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(stringResource(mode.labelRes), fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                    Text(
-                                        stringResource(mode.descriptionRes),
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                                Text(
+                                    stringResource(mode.labelRes),
+                                    modifier = Modifier.weight(1f),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
                                 RadioButton(selected = mode == currentMode, onClick = null)
                             }
                         }

@@ -404,18 +404,19 @@ internal fun PlaylistsListScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.onSurface,
                             )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = stringResource(
-                                    when (selectedTab) {
-                                        PlaylistFilterTab.OWNED -> R.string.playlist_empty_owned_body
-                                        PlaylistFilterTab.SUBSCRIBED -> R.string.playlist_empty_subscribed_body
-                                        PlaylistFilterTab.PUBLIC -> R.string.a11y_playlist_empty_public_help
-                                    },
-                                ),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onSurfaceVariant,
-                            )
+                            val emptyBodyRes = when (selectedTab) {
+                                PlaylistFilterTab.OWNED -> null
+                                PlaylistFilterTab.SUBSCRIBED -> R.string.playlist_empty_subscribed_body
+                                PlaylistFilterTab.PUBLIC -> R.string.a11y_playlist_empty_public_help
+                            }
+                            if (emptyBodyRes != null) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = stringResource(emptyBodyRes),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
                             Spacer(Modifier.height(14.dp))
                             when (selectedTab) {
                                 PlaylistFilterTab.OWNED -> Button(

@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.easymusic.android.session.ScopedCallResult
 import app.easymusic.android.ui.components.EasyMusicTrackRow
+import app.easymusic.android.ui.components.rememberTrackCover
 import kotlinx.coroutines.launch
 
 /** 展示当前账号的在线收藏。调用方切换账号时关闭面板。 */
@@ -58,6 +59,8 @@ internal fun FavoritesSheet(
     isOffline: Boolean = false,
     downloadedTrackIds: Set<String> = emptySet(),
     onGoToLibrary: (() -> Unit)? = null,
+    resolveCoverId: (trackId: String) -> String? = { null },
+    onPlayAll: ((List<AssetTrack>) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -112,12 +115,21 @@ internal fun FavoritesSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = stringResource(R.string.a11y_my_favorites),
+                        text = stringResource(R.string.mine_dir_favorites),
                         modifier = Modifier.weight(1f).semantics { heading() },
                         fontSize = 22.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
+                    if (onPlayAll != null) {
+                        val playable = tracks.filter { it.status == "active" && (!isOffline || it.trackId in downloadedTrackIds) }
+                        if (playable.isNotEmpty()) {
+                            TextButton(
+                                onClick = { onPlayAll(playable) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text(stringResource(R.string.lib_play_all)) }
+                        }
+                    }
                     TextButton(
                         onClick = onDismiss,
                         modifier = Modifier.heightIn(min = 48.dp),
@@ -184,6 +196,7 @@ internal fun FavoritesSheet(
                 EasyMusicTrackRow(
                     title = track.title,
                     subtitle = subtitle.ifBlank { context.getString(R.string.fix_favorites_sheet_7) },
+                    cover = rememberTrackCover(track.trackId, resolveCoverId(track.trackId), maxSidePx = 256),
                     onClick = { if (!unavailable) onPlay(track) },
                     isUnavailable = unavailable,
                 ) {

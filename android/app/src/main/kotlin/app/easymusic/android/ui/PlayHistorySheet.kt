@@ -42,12 +42,40 @@ import app.easymusic.android.playhistory.PlayEventCoordinator
 import app.easymusic.android.session.SavedServerProfile
 import app.easymusic.android.session.ScopedCallResult
 import app.easymusic.android.ui.components.EasyMusicTrackRow
+import app.easymusic.android.ui.components.rememberTrackCover
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
-private data class HistoryRow(val record: PlayEventRecord, val title: String)
+private data class HistoryRow(
+    val record: PlayEventRecord,
+    val title: String,
+    val artist: String,
+    val coverId: String?,
+)
+
+private val historyTimeFmt = DateTimeFormatter.ofPattern("HH:mm")
+private val historyDateTimeFmt = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+private val historyYearDateTimeFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
+private fun formatPlayedAt(raw: String): String {
+    val instant = runCatching { Instant.parse(raw) }.getOrNull() ?: return raw
+    val zone = ZoneId.systemDefault()
+    val local = instant.atZone(zone)
+    val today = LocalDate.now(zone)
+    val date = local.toLocalDate()
+    return when {
+        date == today -> "今天 ${local.format(historyTimeFmt)}"
+        date == today.minusDays(1) -> "昨天 ${local.format(historyTimeFmt)}"
+        date.year == today.year -> local.format(historyDateTimeFmt)
+        else -> local.format(historyYearDateTimeFmt)
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,13 +108,20 @@ internal fun PlayHistorySheet(
                 val page = withContext(Dispatchers.IO) { playEvents.loadHistory(epoch, profile, limit = 20, cursor = next) }
                 when (page) {
                     is ScopedCallResult.Success -> {
-                        val titles = withContext(Dispatchers.IO) {
+                        val details = withContext(Dispatchers.IO) {
                             page.value.items.map { it.trackId }.distinct().associateWith { trackId ->
-                                (catalog.loadTrackDetail(epoch, profile, trackId) as? ScopedCallResult.Success)
-                                    ?.value?.metadata?.title?.value.orEmpty()
+                                (catalog.loadTrackDetail(epoch, profile, trackId) as? ScopedCallResult.Success)?.value
                             }
                         }
-                        val incoming = page.value.items.map { HistoryRow(it, titles[it.trackId].orEmpty()) }
+                        val incoming = page.value.items.map { record ->
+                            val track = details[record.trackId]
+                            HistoryRow(
+                                record = record,
+                                title = track?.metadata?.title?.value.orEmpty(),
+                                artist = track?.metadata?.artists?.value?.joinToString(" / ").orEmpty(),
+                                coverId = track?.metadata?.cover?.value,
+                            )
+                        }
                         rows = if (next == null) incoming else (rows + incoming).distinctBy { it.record.eventId }
                         cursor = page.value.nextCursor
                         error = null
@@ -170,11 +205,13 @@ internal fun PlayHistorySheet(
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
-                            Text(
-                                text = if (online) context.getString(R.string.fix_play_history_sheet_3) else context.getString(R.string.fix_play_history_sheet_4),
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            if (!online) {
+                                Text(
+                                    text = context.getString(R.string.fix_play_history_sheet_4),
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                         TextButton(
                             enabled = online && !syncing && pending > 0,
@@ -234,12 +271,14 @@ internal fun PlayHistorySheet(
                     isDownloaded -> context.getString(R.string.fix_play_history_sheet_12)
                     else -> ""
                 }
-                val subtitle = listOf(row.record.playedAt, availability)
+                val timeLabel = formatPlayedAt(row.record.playedAt)
+                val subtitle = listOf(row.artist, timeLabel, availability)
                     .filter(String::isNotBlank)
                     .joinToString(" · ")
                 EasyMusicTrackRow(
                     title = row.title.ifBlank { context.getString(R.string.fix_play_history_sheet_13) },
                     subtitle = subtitle,
+                    cover = rememberTrackCover(row.record.trackId, row.coverId, maxSidePx = 256),
                     onClick = {},
                     isUnavailable = row.title.isBlank() || (!online && !isDownloaded),
                 )

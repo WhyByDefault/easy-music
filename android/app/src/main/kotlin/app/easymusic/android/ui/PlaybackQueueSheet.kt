@@ -5,31 +5,43 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.Role
 import app.easymusic.android.R
 import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import app.easymusic.android.ui.components.rememberTrackCover
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -141,39 +153,56 @@ fun PlaybackQueueSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = queue.shuffle,
-                        enabled = queue.items.isNotEmpty(),
-                        onClick = { submit { setShuffle(!queue.shuffle, targetEpoch = epoch) } },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        label = { Text(stringResource(R.string.a11y_shuffle)) },
-                    )
+                val currentMode = ListeningModeOption.fromQueue(queue.shuffle, queue.repeatMode)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     QueueOptionsButton(
-                        label = queue.repeatMode.displayLabel(),
+                        label = stringResource(currentMode.labelRes),
                         enabled = queue.items.isNotEmpty(),
                     ) { dismiss ->
-                        for (mode in QueueRepeatMode.entries) {
+                        for (mode in ListeningModeOption.entries) {
                             PlaybackMenuAction(
-                                label = mode.displayLabel(),
+                                label = stringResource(mode.labelRes),
                                 dismiss = dismiss,
-                                onSelect = { submit { setRepeatMode(mode, targetEpoch = epoch) } },
-                                enabled = mode != queue.repeatMode,
+                                onSelect = {
+                                    submit {
+                                        setShuffle(mode.shuffle, targetEpoch = epoch)
+                                        setRepeatMode(mode.repeatMode, targetEpoch = epoch)
+                                    }
+                                },
+                                enabled = mode != currentMode,
                             )
                         }
                     }
-                }
-                QueueOptionsButton(label = timerLabel, enabled = current != null || timer != null) { dismiss ->
-                    for (minutes in listOf(15, 30, 60)) {
-                        PlaybackMenuAction(stringResource(R.string.player_timer_minutes, minutes), dismiss, { submit { setSleepTimer(minutes, targetEpoch = epoch) } })
+                    QueueOptionsButton(label = timerLabel, enabled = current != null || timer != null) { dismiss ->
+                        for (minutes in listOf(15, 30, 60)) {
+                            PlaybackMenuAction(stringResource(R.string.player_timer_minutes, minutes), dismiss, { submit { setSleepTimer(minutes, targetEpoch = epoch) } })
+                        }
+                        PlaybackMenuAction(stringResource(R.string.player_timer_end_short), dismiss, { submit { stopAfterCurrentTrack(targetEpoch = epoch) } })
+                        PlaybackMenuAction(
+                            label = stringResource(R.string.player_timer_cancel),
+                            dismiss = dismiss,
+                            onSelect = { submit { setSleepTimer(null, targetEpoch = epoch) } },
+                            enabled = timer != null,
+                        )
                     }
-                    PlaybackMenuAction(stringResource(R.string.player_timer_end_short), dismiss, { submit { stopAfterCurrentTrack(targetEpoch = epoch) } })
-                    PlaybackMenuAction(
-                        label = stringResource(R.string.player_timer_cancel),
-                        dismiss = dismiss,
-                        onSelect = { submit { setSleepTimer(null, targetEpoch = epoch) } },
-                        enabled = timer != null,
-                    )
+                    if (state.canUndoQueueMove) {
+                        TextButton(
+                            onClick = { submit { undoQueueMove(targetEpoch = epoch) } },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text(stringResource(R.string.a11y_queue_undo)) }
+                    }
+                    if (queue.items.isNotEmpty()) {
+                        TextButton(
+                            onClick = { confirmClear = true },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text(stringResource(R.string.a11y_clear_queue)) }
+                    }
                 }
 
                 if (queue.items.isEmpty()) {
@@ -183,17 +212,6 @@ fun PlaybackQueueSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    Row {
-                        TextButton(
-                            onClick = { submit { undoQueueMove(targetEpoch = epoch) } },
-                            enabled = state.canUndoQueueMove,
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text(stringResource(R.string.a11y_queue_undo)) }
-                        TextButton(
-                            onClick = { confirmClear = true },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text(stringResource(R.string.a11y_clear_queue)) }
-                    }
                     HorizontalDivider()
                 }
             }
@@ -210,10 +228,43 @@ fun PlaybackQueueSheet(
                     unavailable -> MaterialTheme.colorScheme.onSurfaceVariant
                     else -> MaterialTheme.colorScheme.onSurface
                 }
+                val cover = rememberTrackCover(item.trackId, item.coverId, maxSidePx = 128)
                 Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                            else androidx.compose.ui.graphics.Color.Transparent,
+                        )
+                        .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (cover != null) {
+                            Image(
+                                bitmap = cover,
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop,
+                            )
+                        } else {
+                            Icon(
+                                painter = painterResource(R.drawable.album_light),
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
                     Column(
                         modifier = Modifier
                             .weight(1f)

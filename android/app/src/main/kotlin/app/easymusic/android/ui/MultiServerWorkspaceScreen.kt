@@ -1791,20 +1791,31 @@ fun MultiServerWorkspaceScreen(
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 24.dp),
             ) {
-                Text(
-                    text = stringResource(R.string.mine_account_and_settings),
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(bottom = 12.dp),
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.mine_account_and_settings),
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { showSettingsSheet = false },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text(stringResource(R.string.a11y_close)) }
+                }
                 // 当前账号与服务器地址收敛至「账号与设置」弹层（ADR 0012）
                 EasyMusicAccountCard(
                     displayName = active.account.displayName,
                     subtitle = stringResource(
                         R.string.playlist_settings_current_account,
                         active.account.username,
-                        active.address.displayUrl,
+                        active.address.host,
                     ),
                     statusText = when (active.health) {
                         SessionHealth.ACTIVE -> ""
@@ -2109,34 +2120,63 @@ fun MultiServerWorkspaceScreen(
         )
     }
     if (showFavorites && canDownload && active.favorites) {
-        FavoritesSheet(
-            load = { cursor -> withContext(Dispatchers.IO) { personalLibrary.favorites(snapshot.epoch, active, cursor) } },
-            remove = { trackId ->
-                val result = withContext(Dispatchers.IO) { personalLibrary.setFavorite(snapshot.epoch, active, trackId, false) }
-                if (result is ScopedCallResult.Success && coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
-                    favoriteTrackIds = favoriteTrackIds - trackId
-                }
-                result
-            },
-            onPlay = playAsset,
-            onDismiss = { showFavorites = false },
-            isOffline = !canDownload,
-            downloadedTrackIds = completeIds,
-            onGoToLibrary = { currentTab = WorkspaceTab.LIBRARY },
-        )
+        CompositionLocalProvider(LocalCoverLoader provides coverLoader) {
+            FavoritesSheet(
+                load = { cursor -> withContext(Dispatchers.IO) { personalLibrary.favorites(snapshot.epoch, active, cursor) } },
+                remove = { trackId ->
+                    val result = withContext(Dispatchers.IO) { personalLibrary.setFavorite(snapshot.epoch, active, trackId, false) }
+                    if (result is ScopedCallResult.Success && coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
+                        favoriteTrackIds = favoriteTrackIds - trackId
+                    }
+                    result
+                },
+                onPlay = playAsset,
+                onDismiss = { showFavorites = false },
+                isOffline = !canDownload,
+                downloadedTrackIds = completeIds,
+                onGoToLibrary = { currentTab = WorkspaceTab.LIBRARY },
+                resolveCoverId = { trackId -> homeCatalogTracks.firstOrNull { it.trackId == trackId }?.coverId },
+                onPlayAll = { assets ->
+                    showFavorites = false
+                    val queueTracks = assets.map { asset ->
+                        PlaybackTrack(
+                            trackId = asset.trackId,
+                            title = asset.title,
+                            artist = asset.artist,
+                            coverId = homeCatalogTracks.firstOrNull { it.trackId == asset.trackId }?.coverId,
+                        )
+                    }
+                    if (queueTracks.isNotEmpty()) {
+                        submitQueueAction {
+                            playTrack(
+                                snapshot.epoch,
+                                active,
+                                queueTracks.first(),
+                                queueTracks = queueTracks,
+                                startIndex = 0,
+                                asynchronous = true,
+                                rowSource = "favorites",
+                            )
+                        }
+                    }
+                },
+            )
+        }
     }
     if (showPlayHistory && localData) {
-        PlayHistorySheet(
-            playEvents = playEvents,
-            catalog = catalogBrowser,
-            epoch = snapshot.epoch,
-            profile = active,
-            online = canDownload,
-            onRequestSync = onRequestHistorySync,
-            onDismiss = { showPlayHistory = false },
-            downloadedTrackIds = completeIds,
-            onGoToLibrary = { currentTab = WorkspaceTab.LIBRARY },
-        )
+        CompositionLocalProvider(LocalCoverLoader provides coverLoader) {
+            PlayHistorySheet(
+                playEvents = playEvents,
+                catalog = catalogBrowser,
+                epoch = snapshot.epoch,
+                profile = active,
+                online = canDownload,
+                onRequestSync = onRequestHistorySync,
+                onDismiss = { showPlayHistory = false },
+                downloadedTrackIds = completeIds,
+                onGoToLibrary = { currentTab = WorkspaceTab.LIBRARY },
+            )
+        }
     }
     downloadTrack?.let { track ->
         if (canDownload) {
@@ -2156,15 +2196,17 @@ fun MultiServerWorkspaceScreen(
     // 队列从播放器打开时，关闭弹层即可返回同一曲目和进度。
     val pendingFallback = currentPlayback?.pendingFallback
     if (showQueueSheet && currentPlayback != null && pendingFallback == null) {
-        PlaybackQueueSheet(
-            state = currentPlayback,
-            epoch = snapshot.epoch,
-            submit = submitQueueAction,
-            onDismiss = { showQueueSheet = false },
-            offlineTrackIds = completeIds.takeIf { !canDownload || !currentPlayback.networkAvailable },
-            downloadedTrackIds = completeIds,
-            onOpenDownloads = if (localData) ({ showDownloads = true }) else null,
-        )
+        CompositionLocalProvider(LocalCoverLoader provides coverLoader) {
+            PlaybackQueueSheet(
+                state = currentPlayback,
+                epoch = snapshot.epoch,
+                submit = submitQueueAction,
+                onDismiss = { showQueueSheet = false },
+                offlineTrackIds = completeIds.takeIf { !canDownload || !currentPlayback.networkAvailable },
+                downloadedTrackIds = completeIds,
+                onOpenDownloads = if (localData) ({ showDownloads = true }) else null,
+            )
+        }
     }
 
     val currentSheet = activePlayerSheet

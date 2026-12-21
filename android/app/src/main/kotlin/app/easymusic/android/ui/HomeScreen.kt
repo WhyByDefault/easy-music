@@ -54,14 +54,12 @@ import app.easymusic.android.ui.components.EasyMusicTrackRow
 import app.easymusic.android.ui.components.rememberTrackCover
 
 /**
- * 首页与曲库共用的 M0-H 顶栏：搜索胶囊 + 离线标识（离线态显示）+ 右侧离线下载入口。
+ * 首页与曲库共用的 M0-H 顶栏：搜索胶囊 + 离线标识（离线态显示）。
  */
 @Composable
 internal fun WorkspaceSearchTopBar(
     isOffline: Boolean,
     onSearchClick: () -> Unit,
-    onOpenDownloads: () -> Unit,
-    downloadsAvailable: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -104,19 +102,6 @@ internal fun WorkspaceSearchTopBar(
                 fontWeight = FontWeight.Medium,
             )
         }
-        if (downloadsAvailable) {
-            IconButton(
-                onClick = onOpenDownloads,
-                modifier = Modifier.size(48.dp),
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.download),
-                    contentDescription = stringResource(R.string.home_open_downloads),
-                    modifier = Modifier.size(24.dp),
-                    tint = colors.onBackground,
-                )
-            }
-        }
     }
 }
 
@@ -155,22 +140,7 @@ internal fun HomeScreen(
         homeCatalogSelection(catalogTracks, recentTracks, currentId)
     }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        WorkspaceSearchTopBar(isOffline, onSearchClick, onOpenDownloads, downloadsAvailable)
-        Text(accountLabel, style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (onOpenFavorites != null || onOpenPlaylists != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                onOpenFavorites?.let {
-                    OutlinedButton(it, Modifier.weight(1f).heightIn(min = 48.dp)) {
-                        Text(stringResource(R.string.home_favorites))
-                    }
-                }
-                onOpenPlaylists?.let {
-                    OutlinedButton(it, Modifier.weight(1f).heightIn(min = 48.dp)) {
-                        Text(stringResource(R.string.home_playlists))
-                    }
-                }
-            }
-        }
+        WorkspaceSearchTopBar(isOffline, onSearchClick)
         if (catalogFailed || historyFailed) {
             HomeLoadFailure(
                 label = stringResource(
@@ -201,7 +171,7 @@ internal fun HomeScreen(
                     }
                     EasyMusicTrackRow(
                         title = track.title,
-                        subtitle = listOf(track.artist, status).filter { it.isNotBlank() }.joinToString(" · "),
+                        subtitle = listOf(cleanArtistLabel(track.artist), status).filter { it.isNotBlank() }.joinToString(" · "),
                         cover = rememberTrackCover(track.trackId, track.coverId, maxSidePx = 256),
                         onClick = { onPlayTrack(selection, index, "catalog") },
                         isCurrentPlaying = playing,
@@ -297,7 +267,7 @@ internal fun RecentTrackGallery(
                     }
                     Text(track.title, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        if (isOffline && track.trackId !in completeIds) stringResource(R.string.home_status_offline_unplayable) else track.artist,
+                        if (isOffline && track.trackId !in completeIds) stringResource(R.string.home_status_offline_unplayable) else cleanArtistLabel(track.artist),
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
@@ -306,3 +276,6 @@ internal fun RecentTrackGallery(
         }
     }
 }
+
+private fun cleanArtistLabel(raw: String): String =
+    raw.split("/").map(String::trim).filter { it.isNotEmpty() && it != "-" }.joinToString(" / ").ifBlank { raw.trim() }

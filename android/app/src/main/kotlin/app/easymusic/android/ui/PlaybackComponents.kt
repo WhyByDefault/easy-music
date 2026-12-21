@@ -277,16 +277,14 @@ fun QualityPreferencesCard(
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = if (serverSupportsTranscode) {
-                    context.getString(R.string.fix_playback_components_8)
-                } else {
-                    context.getString(R.string.fix_playback_components_9)
-                },
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (!serverSupportsTranscode) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = context.getString(R.string.fix_playback_components_9),
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Spacer(Modifier.height(10.dp))
 
             QualityRowSelector(
