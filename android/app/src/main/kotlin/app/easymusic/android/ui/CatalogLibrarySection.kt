@@ -1,16 +1,30 @@
 package app.easymusic.android.ui
 
 import app.easymusic.android.R
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.unit.Dp
+import app.easymusic.android.catalog.collectPlayableTracks
+import app.easymusic.android.catalog.collectRootFolders
+import app.easymusic.android.playback.PlaybackTrack
+import app.easymusic.android.ui.components.TrackCoverThumbnail
 import MemberCatalogGroup
 import MemberTrack
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +46,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -47,11 +60,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,7 +90,6 @@ import app.easymusic.android.catalog.mergeTrackPages
 import app.easymusic.android.session.ActiveSessionSnapshot
 import app.easymusic.android.session.SavedServerProfile
 import app.easymusic.android.session.SessionCoordinator
-import app.easymusic.android.ui.components.EasyMusicPrimaryButton
 import app.easymusic.android.ui.components.EasyMusicTrackRow
 import app.easymusic.android.ui.components.rememberTrackCover
 import kotlinx.coroutines.CoroutineStart
@@ -89,1146 +99,550 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class SelectedGroupContext(
-    val kind: CatalogGroupKind,
-    val group: MemberCatalogGroup,
-)
+private const val CATALOG_PAGE_SIZE = 12
 
-/**
- * 正式曲库浏览与搜索页面（P2-05）：
- * - 支持曲目、艺人、专辑、流派、文件夹五类浏览与分组下钻（含文件夹子目录）；
- * - 支持多词搜索、模糊匹配开关（单 4 字符词可用）、本机分区搜索历史与隔离清空；
- * - 支持游标分页加载更多、过期游标自动从第 1 页重读并提示，以及点击曲目立即播放。
- */
 @Composable
-fun CatalogLibrarySection(
+internal fun CatalogLibrarySection(
+    state: CatalogLibraryState,
     coordinator: SessionCoordinator,
     catalogBrowser: CatalogBrowser,
     snapshot: ActiveSessionSnapshot,
     active: SavedServerProfile,
     playingTrackId: String?,
     onSnapshotChange: (ActiveSessionSnapshot) -> Unit,
-    onPlayTrack: (tracks: List<MemberTrack>, startIndex: Int) -> Unit,
-    onEnqueueTrack: (track: MemberTrack, playNext: Boolean) -> Unit,
+    onPlayTrack: (List<MemberTrack>, Int, String, Boolean) -> Unit,
+    onUnplayableTrack: ((MemberTrack) -> Unit)? = null,
+    onEnqueueTrack: (MemberTrack, Boolean) -> Unit,
     onDownloadTrack: ((MemberTrack) -> Unit)?,
     onFavoriteTrack: ((MemberTrack) -> Unit)?,
     onAddToPlaylist: ((MemberTrack) -> Unit)?,
     onSwitchToAccountTab: () -> Unit,
     modifier: Modifier = Modifier,
-    isOffline: Boolean = false,
-    downloadedTrackIds: Set<String> = emptySet(),
-    downloadsAvailable: Boolean = false,
-    onOpenDownloads: () -> Unit = {},
-    focusSearchSignal: Int = 0,
-    favoriteTrackIds: Set<String> = emptySet(),
-    favoriteBusyIds: Set<String> = emptySet(),
+    isOffline: Boolean,
+    downloadedTracks: List<PlaybackTrack>,
+    onPlayOffline: (List<PlaybackTrack>, Int, Boolean) -> Unit,
+    downloadsAvailable: Boolean,
+    onOpenDownloads: () -> Unit,
+    focusSearchSignal: Int,
+    favoriteTrackIds: Set<String>,
+    favoriteBusyIds: Set<String>,
+    allowBack: Boolean,
+    reduceMotion: Boolean,
 ) {
+    val context = LocalContext.current
+    val page = state.page
     val scope = rememberCoroutineScope()
-    val searchFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(focusSearchSignal) {
-        if (focusSearchSignal > 0) {
-            runCatching { searchFocusRequester.requestFocus() }
-        }
-    }
-
-    var selectedTab by rememberSaveable(active.instanceId, active.account.userId) {
-        mutableStateOf(CatalogBrowseTab.TRACKS)
-    }
-    var searchInput by rememberSaveable(active.instanceId, active.account.userId) { mutableStateOf("") }
-    var activeSearchQuery by rememberSaveable(active.instanceId, active.account.userId) { mutableStateOf<String?>(null) }
-    var fuzzyEnabled by rememberSaveable(active.instanceId, active.account.userId) { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val focusRequester = remember { FocusRequester() }
     var searchFocused by remember { mutableStateOf(false) }
-    var showMoreFilters by remember { mutableStateOf(false) }
+    var showFilters by remember { mutableStateOf(false) }
+    var activeJob by remember(page) { mutableStateOf<Job?>(null) }
+    var playJob by remember(page) { mutableStateOf<Job?>(null) }
+    val online = !isOffline && active.health.allowsProtectedNetwork
 
-    var selectedGroup by remember(active.instanceId, active.account.userId) {
-        mutableStateOf<SelectedGroupContext?>(null)
+    fun cancelPlay() {
+        playJob?.cancel()
+        playJob = null
+        page.playFailure = null
     }
-    var folderStack by remember(active.instanceId, active.account.userId) {
-        mutableStateOf<List<MemberCatalogGroup>>(emptyList())
-    }
-
-    // 曲目列表状态
-    var tracks by remember { mutableStateOf<List<MemberTrack>>(emptyList()) }
-    var trackNextCursor by remember { mutableStateOf<String?>(null) }
-    var trackTotal by remember { mutableStateOf<Long?>(null) }
-
-    // 分组列表状态（艺人/专辑/流派/文件夹或子文件夹）
-    var groups by remember { mutableStateOf<List<MemberCatalogGroup>>(emptyList()) }
-    var groupNextCursor by remember { mutableStateOf<String?>(null) }
-    var groupTotal by remember { mutableStateOf<Long?>(null) }
-
-    var isLoading by remember { mutableStateOf(false) }
-    var isLoadingMore by remember { mutableStateOf(false) }
-    var errorDetail by remember { mutableStateOf<String?>(null) }
-    var noticeBanner by remember { mutableStateOf<String?>(null) }
-
-    var activeJob by remember { mutableStateOf<Job?>(null) }
-    var requestSeq by remember { mutableLongStateOf(0L) }
-    var playAllJob by remember { mutableStateOf<Job?>(null) }
-    var playAllError by remember { mutableStateOf<String?>(null) }
-
-    fun cancelPlayAll() {
-        playAllJob?.cancel()
-        playAllJob = null
-        playAllError = null
-    }
-
-    fun currentFilter(): TrackFilter {
-        val g = selectedGroup ?: return TrackFilter()
-        return when (g.kind) {
-            CatalogGroupKind.ARTIST -> TrackFilter(artistId = g.group.id)
-            CatalogGroupKind.ALBUM -> TrackFilter(albumId = g.group.id)
-            CatalogGroupKind.GENRE -> TrackFilter(genreId = g.group.id)
-            CatalogGroupKind.FOLDER -> TrackFilter(folderId = g.group.id)
-        }
-    }
-
-    fun loadTracks(
-        epoch: Long,
-        profile: SavedServerProfile,
-        filter: TrackFilter,
-        cursor: String?,
-        append: Boolean,
-    ) {
-        cancelPlayAll()
+    fun cancelRequests() {
         activeJob?.cancel()
-        val seq = requestSeq + 1L
-        requestSeq = seq
-        isLoading = !append
-        isLoadingMore = append
-        if (!append) {
-            tracks = emptyList()
-            trackNextCursor = null
-            trackTotal = null
-            noticeBanner = null
+        activeJob = null
+        page.loading = false
+        cancelPlay()
+    }
+    DisposableEffect(page, online) {
+        onDispose { cancelRequests() }
+    }
+    fun accept(outcome: CatalogPageOutcome<*>) {
+        if (outcome is CatalogPageOutcome.Failure && outcome.reauthRequired) onSnapshotChange(coordinator.currentSnapshot())
+    }
+
+    fun load(appendTracks: Boolean = false, appendGroups: Boolean = false, recordHistory: Boolean = page.recordHistory) {
+        if (!online) return
+        cancelRequests()
+        page.loading = true
+        if (!appendTracks && !appendGroups) page.notice = null
+        val epoch = snapshot.epoch
+        activeJob = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                // 子目录与目录树曲目独立分页；一方失败仍保留另一方结果。
+                if (page.showsGroups && !appendTracks) {
+                    val kind = page.groupKind ?: requireNotNull(page.tab.groupKind)
+                    val outcome = withContext(Dispatchers.IO) {
+                        if (kind == CatalogGroupKind.FOLDER && page.group == null) {
+                            collectRootFolders { cursor ->
+                                ensureActive()
+                                catalogBrowser.loadGroupsPage(epoch, active, kind, limit = 100, cursor = cursor)
+                            }
+                        } else {
+                            catalogBrowser.loadGroupsPage(epoch, active, kind,
+                                parentId = page.group?.id, limit = CATALOG_PAGE_SIZE, cursor = if (appendGroups) page.groupCursor else null)
+                        }
+                    }
+                    if (!coordinator.isCurrent(epoch, active.partitionKey)) return@launch
+                    when (outcome) {
+                        is CatalogPageOutcome.Loaded -> {
+                            page.groups = if (appendGroups && !outcome.staleReloaded)
+                                (page.groups + outcome.items).distinctBy { it.id } else outcome.items
+                            page.groupCursor = outcome.nextCursor
+                            page.groupTotal = outcome.total
+                            page.groupFailure = null
+                            page.notice = outcome.notice
+                        }
+                        is CatalogPageOutcome.Failure -> page.groupFailure = outcome.detail
+                        CatalogPageOutcome.StaleDiscarded -> return@launch
+                    }
+                    accept(outcome)
+                }
+                if (page.showsTracks && !appendGroups) {
+                    val outcome = withContext(Dispatchers.IO) {
+                        val cursor = if (appendTracks) page.trackCursor else null
+                        if (page.query == null) catalogBrowser.loadTracksPage(epoch, active, page.filter, limit = CATALOG_PAGE_SIZE, cursor = cursor)
+                        else catalogBrowser.searchTracksPage(epoch, active, page.query, page.fuzzy, limit = CATALOG_PAGE_SIZE, cursor = cursor, recordHistory = recordHistory)
+                    }
+                    if (!coordinator.isCurrent(epoch, active.partitionKey)) return@launch
+                    when (outcome) {
+                        is CatalogPageOutcome.Loaded -> {
+                            page.tracks = if (appendTracks && !outcome.staleReloaded)
+                                mergeTrackPages(page.tracks, outcome.items) else outcome.items
+                            page.trackCursor = outcome.nextCursor
+                            page.trackTotal = outcome.total
+                            page.trackFailure = null
+                            page.notice = outcome.notice ?: page.notice
+                            if (recordHistory && page.query != null) {
+                                page.recordHistory = false
+                                onSnapshotChange(coordinator.currentSnapshot())
+                            }
+                        }
+                        is CatalogPageOutcome.Failure -> page.trackFailure = outcome.detail
+                        CatalogPageOutcome.StaleDiscarded -> return@launch
+                    }
+                    accept(outcome)
+                }
+                if (!appendTracks && !appendGroups && page.group == null && page.query == null &&
+                    page.tab == CatalogBrowseTab.TRACKS && page.trackFailure == null) {
+                    val albums = withContext(Dispatchers.IO) {
+                        catalogBrowser.loadGroupsPage(epoch, active, CatalogGroupKind.ALBUM, limit = 6)
+                    }
+                    if (!coordinator.isCurrent(epoch, active.partitionKey)) return@launch
+                    if (albums is CatalogPageOutcome.Loaded) page.albums = albums.items.distinctBy { it.id }
+                    accept(albums)
+                }
+                page.initialized = true
+            } finally {
+                if (activeJob === coroutineContext[Job]) {
+                    page.loading = false
+                    activeJob = null
+                }
+            }
         }
-        errorDetail = null
-        activeJob = scope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                catalogBrowser.loadTracksPage(
-                    epoch = epoch,
-                    profile = profile,
-                    filter = filter,
-                    limit = CatalogBrowser.DEFAULT_PAGE_LIMIT,
-                    cursor = cursor,
-                )
-            }
-            if (requestSeq != seq) return@launch
-            isLoading = false
-            isLoadingMore = false
-            if (!coordinator.isCurrent(epoch, profile.partitionKey)) {
-                onSnapshotChange(coordinator.currentSnapshot())
-                return@launch
-            }
-            when (outcome) {
-                is CatalogPageOutcome.StaleDiscarded -> Unit
-                is CatalogPageOutcome.Loaded -> {
-                    tracks = if (append && !outcome.staleReloaded) {
-                        mergeTrackPages(tracks, outcome.items)
-                    } else {
-                        outcome.items
-                    }
-                    trackNextCursor = outcome.nextCursor
-                    trackTotal = outcome.total
-                    noticeBanner = outcome.notice
-                    errorDetail = null
-                }
-                is CatalogPageOutcome.Failure -> {
-                    errorDetail = outcome.detail
-                    if (outcome.reauthRequired) {
-                        onSnapshotChange(coordinator.currentSnapshot())
-                    }
-                }
-            }
+        activeJob?.start()
+    }
+    LaunchedEffect(page, online) {
+        if (!online) {
+            if (!state.wasOffline) state.invalidateOnline()
+            state.wasOffline = true
+        } else {
+            state.wasOffline = false
+            if (!page.initialized) load()
+        }
+    }
+    LaunchedEffect(focusSearchSignal, online) {
+        if (online && focusSearchSignal > state.consumedFocusSignal) {
+            state.consumedFocusSignal = focusSearchSignal
+            focusRequester.requestFocus()
         }
     }
 
-    fun loadSearch(
-        epoch: Long,
-        profile: SavedServerProfile,
-        rawQuery: String,
-        fuzzy: Boolean,
-        cursor: String?,
-        append: Boolean,
-        recordHistory: Boolean = true,
-    ) {
-        cancelPlayAll()
-        activeJob?.cancel()
-        val seq = requestSeq + 1L
-        requestSeq = seq
-        isLoading = !append
-        isLoadingMore = append
-        if (!append) {
-            tracks = emptyList()
-            trackNextCursor = null
-            trackTotal = null
-            noticeBanner = null
-        }
-        errorDetail = null
-        activeJob = scope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                catalogBrowser.searchTracksPage(
-                    epoch = epoch,
-                    profile = profile,
-                    rawQuery = rawQuery,
-                    fuzzy = fuzzy,
-                    limit = CatalogBrowser.DEFAULT_PAGE_LIMIT,
-                    cursor = cursor,
-                    recordHistory = recordHistory,
-                )
-            }
-            if (requestSeq != seq) return@launch
-            isLoading = false
-            isLoadingMore = false
-            if (!coordinator.isCurrent(epoch, profile.partitionKey)) {
-                onSnapshotChange(coordinator.currentSnapshot())
-                return@launch
-            }
-            when (outcome) {
-                is CatalogPageOutcome.StaleDiscarded -> Unit
-                is CatalogPageOutcome.Loaded -> {
-                    tracks = if (append && !outcome.staleReloaded) {
-                        mergeTrackPages(tracks, outcome.items)
-                    } else {
-                        outcome.items
-                    }
-                    trackNextCursor = outcome.nextCursor
-                    trackTotal = null
-                    noticeBanner = outcome.notice
-                    errorDetail = null
-                    if (!append) {
-                        onSnapshotChange(coordinator.currentSnapshot())
-                    }
-                }
-                is CatalogPageOutcome.Failure -> {
-                    errorDetail = outcome.detail
-                    if (outcome.reauthRequired) {
-                        onSnapshotChange(coordinator.currentSnapshot())
-                    }
-                }
-            }
-        }
+    fun navigate(action: () -> Unit) {
+        focusManager.clearFocus()
+        cancelRequests()
+        action()
     }
-
-    fun loadGroups(
-        epoch: Long,
-        profile: SavedServerProfile,
-        kind: CatalogGroupKind,
-        parentId: String?,
-        cursor: String?,
-        append: Boolean,
-        alsoLoadFolderTracks: Boolean = false,
-    ) {
-        cancelPlayAll()
-        activeJob?.cancel()
-        val seq = requestSeq + 1L
-        requestSeq = seq
-        isLoading = !append
-        isLoadingMore = append
-        if (!append) {
-            groups = emptyList()
-            groupNextCursor = null
-            groupTotal = null
-            tracks = emptyList()
-            trackNextCursor = null
-            trackTotal = null
-            noticeBanner = null
-        }
-        errorDetail = null
-        activeJob = scope.launch {
-            val (groupOutcome, folderTracksOutcome) = withContext(Dispatchers.IO) {
-                if (alsoLoadFolderTracks && parentId != null) {
-                    catalogBrowser.loadFolderPage(epoch, profile, parentId)
-                } else {
-                    catalogBrowser.loadGroupsPage(epoch, profile, kind, parentId, cursor = cursor) to null
-                }
-            }
-            if (requestSeq != seq) return@launch
-            isLoading = false
-            isLoadingMore = false
-            if (!coordinator.isCurrent(epoch, profile.partitionKey)) {
-                onSnapshotChange(coordinator.currentSnapshot())
-                return@launch
-            }
-            when (groupOutcome) {
-                is CatalogPageOutcome.StaleDiscarded -> Unit
-                is CatalogPageOutcome.Loaded -> {
-                    groups = if (append && !groupOutcome.staleReloaded) {
-                        val seen = groups.map { it.id }.toHashSet()
-                        groups + groupOutcome.items.filter { seen.add(it.id) }
-                    } else {
-                        groupOutcome.items
-                    }
-                    groupNextCursor = groupOutcome.nextCursor
-                    groupTotal = groupOutcome.total
-                    noticeBanner = groupOutcome.notice
-                    errorDetail = null
-                }
-                is CatalogPageOutcome.Failure -> {
-                    errorDetail = groupOutcome.detail
-                    if (groupOutcome.reauthRequired) {
-                        onSnapshotChange(coordinator.currentSnapshot())
-                    }
-                }
-            }
-            when (folderTracksOutcome) {
-                is CatalogPageOutcome.Loaded -> {
-                    tracks = folderTracksOutcome.items
-                    trackNextCursor = folderTracksOutcome.nextCursor
-                    trackTotal = folderTracksOutcome.total
-                    if (noticeBanner == null) noticeBanner = folderTracksOutcome.notice
-                }
-                is CatalogPageOutcome.Failure -> {
-                    errorDetail = folderTracksOutcome.detail
-                    if (folderTracksOutcome.reauthRequired) onSnapshotChange(coordinator.currentSnapshot())
-                }
-                CatalogPageOutcome.StaleDiscarded, null -> Unit
-            }
-        }
-    }
-
-    fun reloadCurrentView(recordSearchHistory: Boolean = true) {
-        if (!active.health.allowsProtectedNetwork) return
-        val q = activeSearchQuery
-        if (!q.isNullOrBlank()) {
-            loadSearch(
-                snapshot.epoch, active, q, fuzzyEnabled, cursor = null, append = false,
-                recordHistory = recordSearchHistory,
-            )
+    fun back() = navigate { state.back() }
+    fun submitSearch(raw: String, fuzzy: Boolean = state.fuzzyEnabled) {
+        val query = raw.trim()
+        if (query.isEmpty()) {
+            if (page.query != null) back()
             return
         }
-        val grp = selectedGroup
-        if (grp != null) {
-            if (grp.kind == CatalogGroupKind.FOLDER) {
-                loadGroups(
-                    epoch = snapshot.epoch,
-                    profile = active,
-                    kind = CatalogGroupKind.FOLDER,
-                    parentId = grp.group.id,
-                    cursor = null,
-                    append = false,
-                    alsoLoadFolderTracks = true,
-                )
-            } else {
-                loadTracks(snapshot.epoch, active, currentFilter(), cursor = null, append = false)
-            }
-            return
-        }
-        when (selectedTab) {
-            CatalogBrowseTab.TRACKS -> loadTracks(snapshot.epoch, active, TrackFilter(), cursor = null, append = false)
-            CatalogBrowseTab.ARTISTS -> loadGroups(snapshot.epoch, active, CatalogGroupKind.ARTIST, null, null, false)
-            CatalogBrowseTab.ALBUMS -> loadGroups(snapshot.epoch, active, CatalogGroupKind.ALBUM, null, null, false)
-            CatalogBrowseTab.GENRES -> loadGroups(snapshot.epoch, active, CatalogGroupKind.GENRE, null, null, false)
-            CatalogBrowseTab.FOLDERS -> loadGroups(snapshot.epoch, active, CatalogGroupKind.FOLDER, null, null, false)
+        navigate {
+            state.searchInput = query
+            state.fuzzyEnabled = fuzzy
+            state.search(query, fuzzy).recordHistory = true
         }
     }
 
-    fun submitSearch(raw: String) {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) {
-            activeSearchQuery = null
-            reloadCurrentView()
+    fun play(target: MemberTrack? = null) {
+        if (!online || page.loading || page.trackFailure != null) return
+        if (playJob != null && target == null) {
+            cancelPlay()
             return
         }
-        activeSearchQuery = trimmed
-        selectedGroup = null
-        folderStack = emptyList()
-        loadSearch(snapshot.epoch, active, trimmed, fuzzyEnabled, cursor = null, append = false)
-    }
-
-    fun playAllTracks() {
-        if (playAllJob != null) {
-            cancelPlayAll()
+        cancelPlay()
+        if (target != null && target.status != "active") {
+            page.playFailure = context.getString(R.string.fix_catalog_library_section_0)
+            onUnplayableTrack?.invoke(target)
             return
         }
-        val query = activeSearchQuery
-        val filter = currentFilter()
-        val fuzzy = fuzzyEnabled
-        val initialTracks = tracks
-        val initialCursor = trackNextCursor
-        playAllError = null
-        playAllJob = scope.launch(start = CoroutineStart.LAZY) {
-            // 仅将完整读取的结果交给播放器。取消、翻页失败或切后台时保留原队列。
+        val visible = page.tracks.filter { it.status == "active" }
+        if (target != null && (!page.isAlbum || page.trackCursor == null)) {
+            val index = visible.indexOfFirst { it.id == target.id }
+            if (index >= 0) onPlayTrack(visible, index, page.source, false)
+            return
+        }
+        val initial = page.tracks
+        val cursor = page.trackCursor
+        playJob = scope.launch(start = CoroutineStart.LAZY) {
             val result = withContext(Dispatchers.IO) {
-                collectPlayableTracks(initialTracks, initialCursor) { cursor ->
+                collectPlayableTracks(initial, cursor) { next ->
                     ensureActive()
-                    if (query.isNullOrBlank()) {
-                        catalogBrowser.loadTracksPage(snapshot.epoch, active, filter, cursor = cursor)
-                    } else {
-                        catalogBrowser.searchTracksPage(
-                            snapshot.epoch, active, query, fuzzy, cursor = cursor, recordHistory = false,
-                        )
-                    }
+                    if (page.query == null) catalogBrowser.loadTracksPage(snapshot.epoch, active, page.filter, limit = CATALOG_PAGE_SIZE, cursor = next)
+                    else catalogBrowser.searchTracksPage(snapshot.epoch, active, page.query, page.fuzzy, limit = CATALOG_PAGE_SIZE, cursor = next, recordHistory = false)
                 }
             }
-            playAllJob = null
-            if (!coordinator.isCurrent(snapshot.epoch, active.partitionKey)) {
-                onSnapshotChange(coordinator.currentSnapshot())
-                return@launch
-            }
+            playJob = null
+            if (!coordinator.isCurrent(snapshot.epoch, active.partitionKey)) return@launch
             when (result) {
-                is CatalogPageOutcome.Loaded -> onPlayTrack(result.items, 0)
+                is CatalogPageOutcome.Loaded -> {
+                    val index = if (target == null) 0 else result.items.indexOfFirst { it.id == target.id }
+                    if (index >= 0) onPlayTrack(result.items, index, page.source, target == null)
+                    else page.playFailure = context.getString(R.string.fix_catalog_library_section_0)
+                }
                 is CatalogPageOutcome.Failure -> {
-                    playAllError = result.detail
-                    if (result.reauthRequired) onSnapshotChange(coordinator.currentSnapshot())
+                    page.playFailure = result.detail
+                    accept(result)
                 }
                 CatalogPageOutcome.StaleDiscarded -> Unit
             }
         }
-        playAllJob?.start()
+        playJob?.start()
     }
 
-    // 返回曲库时按保存的分类或查询重新读取，会话切换由外层重新建立页面状态。
-    LaunchedEffect(snapshot.epoch, active.health) {
-        cancelPlayAll()
-        activeJob?.cancel()
-        requestSeq++
-        isLoading = false
-        isLoadingMore = false
-        reloadCurrentView(recordSearchHistory = false)
+    BackHandler(enabled = allowBack && online && (state.canGoBack || searchFocused)) {
+        if (searchFocused) focusManager.clearFocus() else back()
     }
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        if (!active.health.allowsProtectedNetwork) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.errorContainer,
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = if (active.health.isLocalDataLocked) {
-                            "当前账号已退出或锁定，无法浏览曲库"
-                        } else {
-                            "当前会话待重新登录，在线曲库已暂停"
-                        },
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "请前往「我的」重新登录服务器或切换其他已登录后台。",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    EasyMusicPrimaryButton(
-                        text = "前往「我的」登录",
-                        onClick = onSwitchToAccountTab,
-                    )
-                }
-            }
-            return
+    if (active.health.isLocalDataLocked) {
+        Column(modifier.fillMaxWidth()) {
+            Text(context.getString(R.string.fix_catalog_library_section_1))
+            OutlinedButton(onClick = onSwitchToAccountTab) { Text(context.getString(R.string.fix_catalog_library_section_2)) }
         }
+        return
+    }
 
-        val colors = MaterialTheme.colorScheme
-        val muted = colors.onSurfaceVariant
-
-        // M0-H 单条搜索胶囊 + 离线标识 + 下载入口（去除双层搜索框与冗余账号白卡）
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(colors.onBackground.copy(alpha = 0.055f))
-                    .padding(start = 16.dp, end = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = null,
-                    tint = muted,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (searchInput.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.home_search_hint),
-                            fontSize = 15.sp,
-                            color = muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+    if (!online) {
+        Column(modifier.fillMaxWidth()) {
+            WorkspaceSearchTopBar(true, onOpenDownloads, onOpenDownloads, downloadsAvailable)
+            if (!active.health.allowsProtectedNetwork) {
+                Text(context.getString(R.string.fix_catalog_library_section_3), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = onSwitchToAccountTab) { Text(context.getString(R.string.fix_catalog_library_section_2)) }
+            }
+            LibraryHeading(stringResource(R.string.lib_tab_downloaded), Modifier.padding(top = 10.dp))
+            if (downloadedTracks.isEmpty()) {
+                Text(stringResource(R.string.home_offline_empty), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 16.dp))
+                if (downloadsAvailable) OutlinedButton(onOpenDownloads) { Text(stringResource(R.string.home_open_downloads)) }
+            } else {
+                TextButton(onClick = { onPlayOffline(downloadedTracks, 0, true) }) { Text(stringResource(R.string.lib_play_all)) }
+                LazyColumn(state = state.offlineScroll) {
+                    items(downloadedTracks, key = { it.trackId }) { track ->
+                        EasyMusicTrackRow(
+                            title = track.title,
+                            subtitle = track.artist + " · " + stringResource(R.string.home_status_downloaded),
+                            cover = rememberTrackCover(track.trackId, track.coverId),
+                            isCurrentPlaying = playingTrackId == track.trackId,
+                            onClick = { onPlayOffline(downloadedTracks, downloadedTracks.indexOf(track), false) },
                         )
                     }
+                }
+            }
+        }
+        return
+    }
+
+    val colors = MaterialTheme.colorScheme
+    Column(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp))
+                    .background(colors.onBackground.copy(alpha = .055f)).padding(start = 16.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Search, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (state.searchInput.isEmpty()) Text(stringResource(R.string.home_search_hint), color = colors.onSurfaceVariant, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     BasicTextField(
-                        value = searchInput,
-                        onValueChange = { searchInput = it },
+                        state.searchInput, { state.searchInput = it },
+                        modifier = Modifier.fillMaxWidth().focusRequester(focusRequester).onFocusChanged { searchFocused = it.isFocused },
+                        textStyle = TextStyle(color = colors.onBackground, fontSize = 15.sp),
                         singleLine = true,
-                        textStyle = TextStyle(
-                            color = colors.onBackground,
-                            fontSize = 15.sp,
-                        ),
                         cursorBrush = SolidColor(colors.primary),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { submitSearch(searchInput) }),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(searchFocusRequester)
-                            .onFocusChanged { searchFocused = it.isFocused },
+                        keyboardActions = KeyboardActions(onSearch = { submitSearch(state.searchInput) }),
                     )
                 }
-                if (searchInput.isNotEmpty() || !activeSearchQuery.isNullOrBlank()) {
-                    IconButton(
-                        onClick = {
-                            searchInput = ""
-                            activeSearchQuery = null
-                            fuzzyEnabled = false
-                            reloadCurrentView()
-                        },
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = stringResource(R.string.download_search_clear),
-                            tint = muted,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
+                if (state.searchInput.isNotEmpty() || page.query != null) IconButton(onClick = {
+                    state.searchInput = ""
+                    if (page.query != null) back()
+                }) { Icon(Icons.Default.Close, stringResource(R.string.download_search_clear), tint = colors.onSurfaceVariant) }
             }
-            if (isOffline) {
-                Text(
-                    text = stringResource(R.string.home_offline_label),
-                    modifier = Modifier.padding(start = 10.dp),
-                    color = muted,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            if (downloadsAvailable) {
-                IconButton(
-                    onClick = onOpenDownloads,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.download),
-                        contentDescription = stringResource(R.string.home_open_downloads),
-                        modifier = Modifier.size(24.dp),
-                        tint = colors.onBackground,
-                    )
-                }
+            if (downloadsAvailable) IconButton(onClick = onOpenDownloads) {
+                Icon(painterResource(R.drawable.download), stringResource(R.string.home_open_downloads), modifier = Modifier.size(24.dp))
             }
         }
-
-        // 搜索聚焦或激活搜索时才展开近似匹配与搜索历史，保持默认 Browse 界面与 lib.png 一致
-        val showSearchExtras = searchFocused || !activeSearchQuery.isNullOrBlank()
-        if (showSearchExtras) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val fuzzySupported = CatalogQueryValidator.supportsFuzzy(searchInput)
-                OutlinedButton(
-                    onClick = {
-                        val nextFuzzy = !fuzzyEnabled
-                        fuzzyEnabled = nextFuzzy
-                        val q = activeSearchQuery
-                        if (!q.isNullOrBlank()) {
-                            loadSearch(snapshot.epoch, active, q, nextFuzzy, cursor = null, append = false)
-                        }
-                    },
-                    enabled = fuzzySupported || fuzzyEnabled,
-                    modifier = Modifier.heightIn(min = 40.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(
-                        1.dp,
-                        if (fuzzyEnabled) colors.primary else colors.outlineVariant,
-                    ),
-                ) {
-                    Text(
-                        text = if (fuzzyEnabled) "近似匹配：开" else "近似匹配：关",
-                        fontSize = 12.sp,
-                        color = if (fuzzyEnabled) colors.primary else muted,
-                    )
-                }
+        if (searchFocused || page.query != null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(
-                    onClick = { submitSearch(searchInput) },
-                    modifier = Modifier.heightIn(min = 40.dp),
-                ) {
-                    Text("搜索", fontSize = 13.sp)
-                }
-                if (!activeSearchQuery.isNullOrBlank() || searchInput.isNotEmpty()) {
-                    TextButton(
-                        onClick = {
-                            searchInput = ""
-                            activeSearchQuery = null
-                            fuzzyEnabled = false
-                            reloadCurrentView()
-                        },
-                        modifier = Modifier.heightIn(min = 40.dp),
-                    ) {
-                        Text("退出搜索", fontSize = 13.sp)
-                    }
-                }
+                    onClick = {
+                        state.fuzzyEnabled = !state.fuzzyEnabled
+                        if (page.query != null) submitSearch(state.searchInput)
+                    },
+                    enabled = CatalogQueryValidator.supportsFuzzy(state.searchInput) || state.fuzzyEnabled,
+                    modifier = Modifier.weight(1f),
+                ) { Text(stringResource(if (state.fuzzyEnabled) R.string.lib_fuzzy_on else R.string.lib_fuzzy_off)) }
+                TextButton(onClick = { submitSearch(state.searchInput) }) { Text(stringResource(R.string.lib_search_label)) }
+                if (page.query != null) TextButton(onClick = ::back) { Text(stringResource(R.string.lib_exit_search)) }
             }
-
-            if (snapshot.searchHistory.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "搜索历史",
-                        fontSize = 12.sp,
-                        color = muted,
-                    )
-                    TextButton(
-                        onClick = { onSnapshotChange(coordinator.clearActiveSearchHistory()) },
-                        modifier = Modifier.heightIn(min = 40.dp),
-                    ) {
-                        Text("清空历史", fontSize = 12.sp)
-                    }
+            if (searchFocused && snapshot.searchHistory.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.lib_history), Modifier.weight(1f), color = colors.onSurfaceVariant)
+                    TextButton(onClick = { onSnapshotChange(coordinator.clearActiveSearchHistory()) }) { Text(stringResource(R.string.lib_clear_history)) }
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for (term in snapshot.searchHistory) {
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .clickable {
-                                    searchInput = term
-                                    submitSearch(term)
-                                },
-                            shape = RoundedCornerShape(18.dp),
-                            color = colors.surfaceVariant,
-                        ) {
-                            Text(
-                                term,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                fontSize = 13.sp,
-                                color = colors.onSurface,
-                            )
-                        }
-                    }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    snapshot.searchHistory.forEach { term -> TextButton(onClick = { submitSearch(term) }) { Text(term) } }
                 }
             }
         }
-
-        // 轻量胶囊分类导航栏（对齐 lib.png：歌曲 / 歌手 / 已下载；专辑/流派/文件夹收进「筛选」）
-        if (activeSearchQuery.isNullOrBlank()) {
-            Spacer(Modifier.height(6.dp))
+        if (page.group == null && page.query == null) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                val primaryTabs = listOf(
-                    Triple(stringResource(R.string.lib_tab_tracks), selectedTab == CatalogBrowseTab.TRACKS && selectedGroup == null) {
-                        selectedTab = CatalogBrowseTab.TRACKS
-                        selectedGroup = null
-                        folderStack = emptyList()
-                        loadTracks(snapshot.epoch, active, TrackFilter(), null, false)
-                    },
-                    Triple(stringResource(R.string.lib_tab_artists), selectedTab == CatalogBrowseTab.ARTISTS) {
-                        selectedTab = CatalogBrowseTab.ARTISTS
-                        selectedGroup = null
-                        folderStack = emptyList()
-                        loadGroups(snapshot.epoch, active, CatalogGroupKind.ARTIST, null, null, false)
-                    },
-                )
-                primaryTabs.forEach { (label, selected, onClick) ->
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(50))
-                            .selectable(
-                                selected = selected,
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                role = Role.Tab,
-                                onClick = onClick,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (selected) colors.secondaryContainer else Color.Transparent)
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 15.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (selected) colors.onSecondaryContainer else muted,
-                                maxLines = 1,
-                            )
-                        }
-                    }
+                val tabs = listOf(CatalogBrowseTab.TRACKS to stringResource(R.string.lib_tab_tracks),
+                    CatalogBrowseTab.ARTISTS to stringResource(R.string.lib_tab_artists),
+                    CatalogBrowseTab.ALBUMS to stringResource(R.string.lib_tab_albums))
+                for ((tab, title) in tabs) {
+                    LibraryCategory(title, page.tab == tab) { if (page.tab != tab) navigate { state.select(tab) } }
                 }
-                if (downloadsAvailable) {
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(50))
-                            .clickable(role = Role.Button, onClick = onOpenDownloads),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.lib_tab_downloaded),
-                                fontSize = 15.sp,
-                                color = muted,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-                val isExtraSelected = selectedTab in listOf(
-                    CatalogBrowseTab.ALBUMS,
-                    CatalogBrowseTab.GENRES,
-                    CatalogBrowseTab.FOLDERS,
-                )
                 Box {
-                    TextButton(
-                        onClick = { showMoreFilters = true },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(
-                            text = if (isExtraSelected) selectedTab.label else stringResource(R.string.lib_more_filters),
-                            fontSize = 14.sp,
-                            color = if (isExtraSelected) colors.primary else muted,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showMoreFilters,
-                        onDismissRequest = { showMoreFilters = false },
-                    ) {
-                        listOf(
-                            CatalogBrowseTab.ALBUMS to CatalogGroupKind.ALBUM,
-                            CatalogBrowseTab.GENRES to CatalogGroupKind.GENRE,
-                            CatalogBrowseTab.FOLDERS to CatalogGroupKind.FOLDER,
-                        ).forEach { (tab, kind) ->
-                            DropdownMenuItem(
-                                text = { Text(tab.label) },
-                                onClick = {
-                                    showMoreFilters = false
-                                    selectedTab = tab
-                                    selectedGroup = null
-                                    folderStack = emptyList()
-                                    loadGroups(snapshot.epoch, active, kind, null, null, false)
-                                },
-                            )
+                    val extra = page.tab == CatalogBrowseTab.GENRES || page.tab == CatalogBrowseTab.FOLDERS
+                    LibraryCategory(if (extra) groupLabel(requireNotNull(page.tab.groupKind)) else stringResource(R.string.lib_more_filters), extra) { showFilters = true }
+                    DropdownMenu(showFilters, { showFilters = false }) {
+                        listOf(CatalogBrowseTab.GENRES, CatalogBrowseTab.FOLDERS).forEach { tab ->
+                            DropdownMenuItem(text = { Text(groupLabel(requireNotNull(tab.groupKind))) }, onClick = {
+                                showFilters = false
+                                if (page.tab != tab) navigate { state.select(tab) }
+                            })
                         }
+                        if (downloadsAvailable) DropdownMenuItem(text = { Text(stringResource(R.string.lib_tab_downloaded)) }, onClick = {
+                            showFilters = false
+                            onOpenDownloads()
+                        })
                     }
                 }
+            }
+        } else if (page.group != null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = ::back) { Text(stringResource(R.string.lib_back_parent)) }
+                if (!page.isAlbum) Text(page.group.name, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
 
-        // 分组下钻返回栏
-        val drill = selectedGroup
-        if (activeSearchQuery.isNullOrBlank() && drill != null) {
-            Spacer(Modifier.height(10.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${drill.kind.label}：${drill.group.name}",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val subPath = drill.group.relativePath?.takeIf { it.isNotBlank() }
-                        Text(
-                            text = if (subPath != null) "${drill.group.sourceAlias.orEmpty()}/$subPath · ${drill.group.trackCount} 首"
-                            else "共 ${drill.group.trackCount} 首曲目",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(
-                        onClick = {
-                            if (drill.kind == CatalogGroupKind.FOLDER && folderStack.size > 1) {
-                                val nextStack = folderStack.dropLast(1)
-                                val parent = nextStack.last()
-                                folderStack = nextStack
-                                selectedGroup = SelectedGroupContext(CatalogGroupKind.FOLDER, parent)
-                                loadGroups(
-                                    epoch = snapshot.epoch,
-                                    profile = active,
-                                    kind = CatalogGroupKind.FOLDER,
-                                    parentId = parent.id,
-                                    cursor = null,
-                                    append = false,
-                                    alsoLoadFolderTracks = true,
-                                )
-                            } else {
-                                selectedGroup = null
-                                folderStack = emptyList()
-                                loadGroups(snapshot.epoch, active, drill.kind, null, null, false)
-                            }
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text("返回上级")
-                    }
-                }
+        if (!page.initialized) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 28.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(12.dp))
+                Text(stringResource(R.string.lib_loading_catalog))
             }
-        }
-
-        // 过期游标自动重读 / 搜索截断等提示条
-        val banner = noticeBanner
-        if (!banner.isNullOrBlank()) {
-            Spacer(Modifier.height(10.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = banner,
-                        modifier = Modifier.weight(1f),
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    )
-                    TextButton(
-                        onClick = { noticeBanner = null },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text("关闭")
-                    }
+        } else LazyColumn(state = page.scroll, modifier = Modifier.weight(1f).fillMaxWidth()) {
+            page.notice?.let { notice -> item("notice") { Text(notice, color = colors.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) } }
+            if (page.albums.isNotEmpty()) item("album-shelf") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    LibraryHeading(stringResource(R.string.lib_browse_albums), Modifier.weight(1f))
+                    TextButton(onClick = { navigate { state.select(CatalogBrowseTab.ALBUMS) } }) { Text(stringResource(R.string.lib_tab_albums) + " ›") }
                 }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        // 主内容区：加载态 / 错误态 / 分组列表 / 曲目列表
-        when {
-            isLoading -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 24.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text("正在加载曲库…", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            errorDetail != null -> {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text(
-                            text = errorDetail.orEmpty(),
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        EasyMusicPrimaryButton(
-                            text = "重试",
-                            onClick = { reloadCurrentView() },
-                        )
-                    }
-                }
-            }
-            else -> {
-                val showGroupList = activeSearchQuery.isNullOrBlank() &&
-                    (selectedTab != CatalogBrowseTab.TRACKS && (selectedGroup == null || selectedGroup?.kind == CatalogGroupKind.FOLDER))
-
-                if (showGroupList && groups.isNotEmpty()) {
-                    val kind = when (selectedTab) {
-                        CatalogBrowseTab.ARTISTS -> CatalogGroupKind.ARTIST
-                        CatalogBrowseTab.ALBUMS -> CatalogGroupKind.ALBUM
-                        CatalogBrowseTab.GENRES -> CatalogGroupKind.GENRE
-                        CatalogBrowseTab.FOLDERS -> CatalogGroupKind.FOLDER
-                        CatalogBrowseTab.TRACKS -> CatalogGroupKind.ARTIST
-                    }
-                    val sectionHeading = if (selectedGroup?.kind == CatalogGroupKind.FOLDER) {
-                        "子文件夹（${groups.size}）"
-                    } else {
-                        val totalText = groupTotal?.let { " / 共 $it" }.orEmpty()
-                        "${kind.label}（已加载 ${groups.size}$totalText）"
-                    }
-                    Text(
-                        text = sectionHeading,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (group in groups) {
-                            CatalogGroupRow(
-                                group = group,
-                                kind = kind,
-                                onClick = {
-                                    if (kind == CatalogGroupKind.FOLDER) {
-                                        folderStack = folderStack + group
-                                        selectedGroup = SelectedGroupContext(CatalogGroupKind.FOLDER, group)
-                                        loadGroups(
-                                            epoch = snapshot.epoch,
-                                            profile = active,
-                                            kind = CatalogGroupKind.FOLDER,
-                                            parentId = group.id,
-                                            cursor = null,
-                                            append = false,
-                                            alsoLoadFolderTracks = true,
-                                        )
-                                    } else {
-                                        selectedGroup = SelectedGroupContext(kind, group)
-                                        val filter = when (kind) {
-                                            CatalogGroupKind.ARTIST -> TrackFilter(artistId = group.id)
-                                            CatalogGroupKind.ALBUM -> TrackFilter(albumId = group.id)
-                                            CatalogGroupKind.GENRE -> TrackFilter(genreId = group.id)
-                                            CatalogGroupKind.FOLDER -> TrackFilter(folderId = group.id)
-                                        }
-                                        loadTracks(snapshot.epoch, active, filter, cursor = null, append = false)
-                                    }
-                                },
-                            )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    items(page.albums, key = { it.id }) { album ->
+                        val preview = albumPreview(state, album, catalogBrowser, snapshot, active)
+                        Column(Modifier.width(132.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) {
+                            navigate { state.open(CatalogGroupKind.ALBUM, album) }
+                        }) {
+                            AlbumSleeve(preview, 108.dp)
+                            Text(album.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
+                            Text(albumArtistsLabel(album, preview).ifBlank { stringResource(R.string.lib_count, album.trackCount) }, color = colors.onSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    if (!groupNextCursor.isNullOrBlank()) {
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = {
-                                loadGroups(
-                                    epoch = snapshot.epoch,
-                                    profile = active,
-                                    kind = kind,
-                                    parentId = selectedGroup?.group?.id,
-                                    cursor = groupNextCursor,
-                                    append = true,
-                                )
-                            },
-                            enabled = !isLoadingMore,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text(if (isLoadingMore) "正在加载更多…" else "加载更多${kind.label}")
-                        }
-                    }
-                    if (selectedGroup?.kind == CatalogGroupKind.FOLDER) {
-                        Spacer(Modifier.height(14.dp))
-                    }
                 }
-
-                val showTrackList = !activeSearchQuery.isNullOrBlank() ||
-                    selectedTab == CatalogBrowseTab.TRACKS ||
-                    selectedGroup != null
-
-                if (showTrackList) {
-                    val heading = when {
-                        !activeSearchQuery.isNullOrBlank() -> "搜索「$activeSearchQuery」（已加载 ${tracks.size} 首）"
-                        trackTotal != null -> "曲目（已加载 ${tracks.size} / $trackTotal 首）"
-                        else -> "曲目（${tracks.size} 首）"
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = heading,
-                            modifier = Modifier.weight(1f),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (tracks.any { it.status != "unavailable" } || !trackNextCursor.isNullOrBlank()) {
-                            TextButton(
-                                onClick = ::playAllTracks,
-                                enabled = !isLoadingMore,
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) {
-                                Text(if (playAllJob == null) "播放全部" else "取消加载")
-                            }
-                        }
-                    }
-                    playAllError?.let {
-                        Text(
-                            text = it,
-                            color = MaterialTheme.colorScheme.error,
-                            fontSize = 13.sp,
-                        )
-                    }
-                    if (playAllJob != null) {
-                        Text(
-                            text = "正在读取全部曲目…",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.sp,
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-
-                    if (tracks.isEmpty()) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                        ) {
-                            Text(
-                                text = if (!activeSearchQuery.isNullOrBlank()) "未找到匹配曲目，可调整关键词重试" else "当前视图暂无曲目",
-                                modifier = Modifier.padding(16.dp),
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            tracks.forEach { track ->
-                                key(track.id) {
-                                    CatalogTrackRow(
-                                        track = track,
-                                        isCurrentPlaying = track.id == playingTrackId,
-                                        isOffline = isOffline,
-                                        isDownloaded = track.id in downloadedTrackIds,
-                                        onPlay = {
-                                            cancelPlayAll()
-                                            val playable = tracks.filter { it.status != "unavailable" }
-                                            val index = playable.indexOfFirst { it.id == track.id }
-                                            if (index >= 0) onPlayTrack(playable, index)
-                                        },
-                                        onPlayNext = {
-                                            cancelPlayAll()
-                                            onEnqueueTrack(track, true)
-                                        },
-                                        onAppend = {
-                                            cancelPlayAll()
-                                            onEnqueueTrack(track, false)
-                                        },
-                                        onDownload = onDownloadTrack?.let { download -> { download(track) } },
-                                        isFavorite = track.id in favoriteTrackIds,
-                                        favoriteBusy = track.id in favoriteBusyIds,
-                                        onFavorite = onFavoriteTrack?.let { favorite -> { favorite(track) } },
-                                        onPlaylist = onAddToPlaylist?.let { playlist -> { playlist(track) } },
-                                    )
+                Spacer(Modifier.height(12.dp))
+            }
+            if (page.isAlbum) item("album-header") {
+                val album = requireNotNull(page.group)
+                val preview = page.tracks.firstOrNull { !it.metadata.cover?.value.isNullOrBlank() } ?: state.albumPreviews[album.id]
+                Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    AlbumSleeve(preview, 144.dp)
+                    Text(album.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
+                    val artists = album.albumArtists.orEmpty().ifEmpty { page.tracks.flatMap { it.metadata.artists?.value.orEmpty() }.distinct() }.joinToString(" / ")
+                    if (artists.isNotBlank()) Text(artists, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
+                    val order = if (page.tracks.isEmpty() || page.tracks.any { (it.metadata.track?.value ?: 0) <= 0 })
+                        stringResource(R.string.lib_album_order_unknown) else stringResource(R.string.lib_album_order)
+                    Text(stringResource(R.string.lib_count, page.trackTotal ?: album.trackCount) + " · " + order, color = colors.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
+                }
+            }
+            if (page.showsGroups) {
+                val kind = page.groupKind ?: requireNotNull(page.tab.groupKind)
+                if (page.groupFailure != null) item("group-failure") { HomeLoadFailure(page.groupFailure.orEmpty()) { load() } }
+                if (page.groups.isNotEmpty()) item("group-heading") {
+                    LibraryHeading(if (page.groupKind == CatalogGroupKind.FOLDER) stringResource(R.string.lib_subfolders) else groupLabel(kind) + " · " + (page.groupTotal ?: page.groups.size), Modifier.padding(vertical = 8.dp))
+                }
+                if (kind == CatalogGroupKind.ALBUM) {
+                    items(page.groups.chunked(2), key = { row -> "albums:" + row.first().id }) { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            row.forEach { album ->
+                                key(album.id) {
+                                    val preview = albumPreview(state, album, catalogBrowser, snapshot, active)
+                                    AlbumGridTile(album, preview, Modifier.weight(1f)) { navigate { state.open(kind, album) } }
                                 }
                             }
+                            if (row.size == 1) Spacer(Modifier.weight(1f))
                         }
-
-                        if (!trackNextCursor.isNullOrBlank()) {
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedButton(
-                                onClick = {
-                                    val q = activeSearchQuery
-                                    if (!q.isNullOrBlank()) {
-                                        loadSearch(
-                                            epoch = snapshot.epoch,
-                                            profile = active,
-                                            rawQuery = q,
-                                            fuzzy = fuzzyEnabled,
-                                            cursor = trackNextCursor,
-                                            append = true,
-                                        )
-                                    } else {
-                                        loadTracks(
-                                            epoch = snapshot.epoch,
-                                            profile = active,
-                                            filter = currentFilter(),
-                                            cursor = trackNextCursor,
-                                            append = true,
-                                        )
-                                    }
-                                },
-                                enabled = !isLoadingMore,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Text(if (isLoadingMore) "正在加载更多…" else "加载更多曲目")
+                    }
+                } else {
+                    items(page.groups, key = { "group:" + it.id }) { group ->
+                        CatalogGroupRow(group, kind) { navigate { state.open(kind, group) } }
+                    }
+                }
+                if (page.groupCursor != null) item("more-groups") { CatalogMoreButton(page.loading) { load(appendGroups = true) } }
+                if (!page.showsTracks && page.initialized && page.groups.isEmpty() && page.groupFailure == null) item("group-empty") {
+                    Text(stringResource(R.string.lib_empty_group), color = colors.onSurfaceVariant, modifier = Modifier.padding(vertical = 20.dp))
+                }
+            }
+            if (page.showsTracks) {
+                item("tracks-toolbar") {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        val title = when {
+                            page.query != null -> stringResource(R.string.lib_search_results, page.query)
+                            page.isAlbum -> stringResource(R.string.lib_album_tracks)
+                            page.groupKind == CatalogGroupKind.FOLDER -> stringResource(R.string.lib_folder_tracks)
+                            else -> stringResource(R.string.lib_tab_tracks)
+                        }
+                        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                            LibraryHeading(title)
+                            val count = page.trackTotal?.let { stringResource(R.string.lib_loaded_count, page.tracks.size, it) }
+                                ?: stringResource(R.string.lib_count, page.tracks.size)
+                            Text(count, fontSize = 12.sp, color = colors.onSurfaceVariant)
+                        }
+                        if (page.tracks.any { it.status == "active" } || page.trackCursor != null) {
+                            TextButton(onClick = { play() }, enabled = !page.loading && page.trackFailure == null) {
+                                Text(stringResource(if (playJob == null) R.string.lib_play_all else R.string.lib_cancel_loading))
                             }
                         }
                     }
-                } else if (groups.isEmpty()) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                    ) {
-                        Text(
-                            text = "当前分类暂无内容",
-                            modifier = Modifier.padding(16.dp),
-                            fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    if (playJob != null) Text(stringResource(R.string.lib_loading_all), color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    page.playFailure?.let { Text(it, color = colors.error, fontSize = 13.sp) }
                 }
+                if (page.trackFailure != null) item("tracks-failure") { HomeLoadFailure(page.trackFailure.orEmpty()) { load() } }
+                if (page.initialized && page.tracks.isEmpty() && page.trackFailure == null) item("tracks-empty") {
+                    Text(stringResource(if (page.query != null) R.string.lib_empty_search else R.string.lib_empty_tracks), color = colors.onSurfaceVariant, modifier = Modifier.padding(vertical = 16.dp))
+                }
+                items(page.tracks, key = { "track:" + it.id }) { track ->
+                    CatalogTrackRow(
+                        track = track, inAlbum = page.isAlbum, isCurrentPlaying = track.id == playingTrackId,
+                        isDownloaded = downloadedTracks.any { it.trackId == track.id },
+                        onPlay = { play(track) },
+                        onPlayNext = { cancelPlay(); onEnqueueTrack(track, true) },
+                        onAppend = { cancelPlay(); onEnqueueTrack(track, false) },
+                        onDownload = onDownloadTrack?.let { action -> { action(track) } },
+                        isFavorite = track.id in favoriteTrackIds, favoriteBusy = track.id in favoriteBusyIds,
+                        onFavorite = onFavoriteTrack?.let { action -> { action(track) } },
+                        onPlaylist = onAddToPlaylist?.let { action -> { action(track) } },
+                        reduceMotion = reduceMotion,
+                    )
+                }
+                if (page.trackCursor != null) item("more-tracks") { CatalogMoreButton(page.loading) { load(appendTracks = true) } }
             }
+            item("bottom-space") { Spacer(Modifier.height(12.dp)) }
         }
     }
 }
 
-private suspend fun collectPlayableTracks(
-    initialTracks: List<MemberTrack>,
-    initialCursor: String?,
-    nextPage: suspend (String) -> CatalogPageOutcome<MemberTrack>,
-): CatalogPageOutcome<MemberTrack> {
-    val tracks = initialTracks.associateByTo(LinkedHashMap()) { it.id }
-    val seenCursors = HashSet<String>()
-    var cursor = initialCursor
-    var reloaded = false
-    while (!cursor.isNullOrBlank()) {
-        if (!seenCursors.add(cursor)) {
-            return CatalogPageOutcome.Failure("后台返回了重复页，请重新播放全部")
+@Composable
+private fun groupLabel(kind: CatalogGroupKind): String = stringResource(
+    when (kind) {
+        CatalogGroupKind.ARTIST -> R.string.lib_tab_artists
+        CatalogGroupKind.ALBUM -> R.string.lib_tab_albums
+        CatalogGroupKind.GENRE -> R.string.lib_genres
+        CatalogGroupKind.FOLDER -> R.string.lib_folders
+    },
+)
+
+@Composable
+private fun LibraryHeading(text: String, modifier: Modifier = Modifier) {
+    Text(text, modifier.semantics { heading() }, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+}
+
+@Composable
+private fun LibraryCategory(title: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(50)).selectable(selected, role = Role.Tab, onClick = onClick).padding(horizontal = 3.dp), contentAlignment = Alignment.Center) {
+        Text(title, Modifier.clip(RoundedCornerShape(50)).background(if (selected) colors.primaryContainer else Color.Transparent)
+            .padding(horizontal = 12.dp, vertical = 8.dp), maxLines = 1, fontSize = 15.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun CatalogMoreButton(loading: Boolean, onClick: () -> Unit) {
+    OutlinedButton(onClick, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), enabled = !loading) { Text(stringResource(if (loading) R.string.lib_loading_more else R.string.lib_more)) }
+}
+
+/** 分组契约没有封面字段，仅为可见专辑有界读取代表曲目；按服务端专辑 ID 缓存。 */
+@Composable
+private fun albumPreview(state: CatalogLibraryState, album: MemberCatalogGroup, browser: CatalogBrowser, snapshot: ActiveSessionSnapshot, active: SavedServerProfile): MemberTrack? {
+    LaunchedEffect(album.id, snapshot.epoch) {
+        if (state.albumPreviews.containsKey(album.id)) return@LaunchedEffect
+        val outcome = withContext(Dispatchers.IO) {
+            browser.loadTracksPage(snapshot.epoch, active, TrackFilter(albumId = album.id), limit = 6)
         }
-        when (val page = nextPage(cursor)) {
-            is CatalogPageOutcome.Loaded -> {
-                if (page.staleReloaded) {
-                    if (reloaded) return CatalogPageOutcome.Failure("曲库仍在更新，请稍后重试")
-                    reloaded = true
-                    tracks.clear()
-                    seenCursors.clear()
-                }
-                page.items.forEach { tracks.putIfAbsent(it.id, it) }
-                cursor = page.nextCursor
-            }
-            is CatalogPageOutcome.Failure -> return page
-            CatalogPageOutcome.StaleDiscarded -> return page
+        if (outcome is CatalogPageOutcome.Loaded) {
+            if (state.albumPreviews.size >= 96) state.albumPreviews.keys.firstOrNull()?.let { state.albumPreviews.remove(it) }
+            state.albumPreviews[album.id] = outcome.items.firstOrNull { !it.metadata.cover?.value.isNullOrBlank() } ?: outcome.items.firstOrNull()
         }
     }
-    val playable = tracks.values.filter { it.status != "unavailable" }
-    return if (playable.isEmpty()) {
-        CatalogPageOutcome.Failure("当前结果没有可播放的曲目")
-    } else {
-        CatalogPageOutcome.Loaded(playable, nextCursor = null)
+    return state.albumPreviews[album.id]
+}
+
+@Composable
+private fun AlbumSleeve(track: MemberTrack?, side: Dp) {
+    val cover = rememberTrackCover(track?.id, track?.metadata?.cover?.value, maxSidePx = 512)
+    Box(Modifier.width(side * 1.21f).height(side), contentAlignment = Alignment.CenterStart) {
+        Canvas(Modifier.align(Alignment.CenterEnd).size(side * .94f)) {
+            val radius = size.minDimension / 2
+            val ink = Color(0xFF131519)
+            val light = Color(0xFF494B50)
+            drawCircle(Brush.sweepGradient(listOf(ink, light, ink, ink, light, ink, ink)))
+            repeat(13) { drawCircle(Color.White.copy(alpha = .12f), radius * (.48f + .04f * it), style = Stroke(.38.dp.toPx())) }
+            drawCircle(Color.Black.copy(alpha = .2f), style = Stroke(1.dp.toPx()))
+        }
+        TrackCoverThumbnail(cover, Modifier.shadow(2.dp, RoundedCornerShape(12.dp)), size = side, cornerRadius = 12.dp)
+    }
+}
+
+private fun albumArtistsLabel(album: MemberCatalogGroup, track: MemberTrack?): String =
+    album.albumArtists.orEmpty().ifEmpty { track?.metadata?.albumArtists?.value.orEmpty() }
+        .ifEmpty { track?.metadata?.artists?.value.orEmpty() }.joinToString(" / ")
+
+@Composable
+private fun AlbumGridTile(album: MemberCatalogGroup, track: MemberTrack?, modifier: Modifier, onClick: () -> Unit) {
+    val cover = rememberTrackCover(track?.id, track?.metadata?.cover?.value, maxSidePx = 384)
+    Column(modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onClick).padding(bottom = 14.dp)) {
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+            TrackCoverThumbnail(cover, size = maxWidth, cornerRadius = 12.dp)
+        }
+        Text(album.name, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+        val artists = albumArtistsLabel(album, track)
+        Text(listOf(artists, stringResource(R.string.lib_count, album.trackCount)).filter { it.isNotBlank() }.joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1238,24 +652,32 @@ private fun CatalogGroupRow(
     kind: CatalogGroupKind,
     onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = Color.Transparent,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Icon(
+                painter = painterResource(if (kind == CatalogGroupKind.FOLDER) R.drawable.lib_folder else if (kind == CatalogGroupKind.ARTIST) R.drawable.person_light else R.drawable.album_light),
+                contentDescription = null,
+                modifier = Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = group.name.ifBlank { group.sourceAlias ?: "根目录" },
+                    text = group.name.ifBlank { group.sourceAlias ?: context.getString(R.string.fix_catalog_library_section_4) },
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -1265,15 +687,15 @@ private fun CatalogGroupRow(
                 val subtitle = when (kind) {
                     CatalogGroupKind.ALBUM -> {
                         val artists = group.albumArtists?.joinToString(" / ").orEmpty()
-                        if (artists.isNotBlank()) "$artists · ${group.trackCount} 首" else "${group.trackCount} 首"
+                        if (artists.isNotBlank()) context.getString(R.string.fix_catalog_library_section_5, (artists).toString(), (group.trackCount).toString()) else context.getString(R.string.fix_catalog_library_section_6, (group.trackCount).toString())
                     }
                     CatalogGroupKind.FOLDER -> {
                         val alias = group.sourceAlias.orEmpty()
                         val rel = group.relativePath.orEmpty()
-                        val pathLabel = if (rel.isBlank()) "$alias（根目录）" else "$alias/$rel"
-                        "$pathLabel · ${group.trackCount} 首"
+                        val pathLabel = if (rel.isBlank()) context.getString(R.string.fix_catalog_library_section_7, (alias).toString()) else "$alias/$rel"
+                        context.getString(R.string.fix_catalog_library_section_8, (pathLabel).toString(), (group.trackCount).toString())
                     }
-                    else -> "${group.trackCount} 首"
+                    else -> context.getString(R.string.fix_catalog_library_section_6, (group.trackCount).toString())
                 }
                 Text(
                     text = subtitle,
@@ -1284,7 +706,7 @@ private fun CatalogGroupRow(
                 )
             }
             Text(
-                text = "进入",
+                text = "›",
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -1296,7 +718,7 @@ private fun CatalogGroupRow(
 private fun CatalogTrackRow(
     track: MemberTrack,
     isCurrentPlaying: Boolean,
-    isOffline: Boolean,
+    inAlbum: Boolean,
     isDownloaded: Boolean,
     onPlay: () -> Unit,
     onPlayNext: () -> Unit,
@@ -1306,21 +728,29 @@ private fun CatalogTrackRow(
     isFavorite: Boolean,
     favoriteBusy: Boolean,
     onPlaylist: (() -> Unit)?,
+    reduceMotion: Boolean,
 ) {
+    val context = LocalContext.current
     val title = track.metadata.title.value
-    val artist = track.metadata.artists?.value?.joinToString(" / ").orEmpty().ifBlank { "未知艺人" }
+    val artist = track.metadata.artists?.value?.joinToString(" / ").orEmpty().ifBlank { context.getString(R.string.fix_catalog_library_section_9) }
     val album = track.metadata.album?.value?.takeIf { it.isNotBlank() }
-    val unavailable = track.status == "unavailable" || (isOffline && !isDownloaded)
+    val unavailable = track.status != "active"
     val cover = rememberTrackCover(track.id, track.metadata.cover?.value, maxSidePx = 256)
     var showLongPressMenu by remember { mutableStateOf(false) }
+    val discNumber = track.metadata.disc?.value?.takeIf { it > 0 }
+    val trackNumber = track.metadata.track?.value?.takeIf { it > 0 }
+    val discLabel = discNumber?.let { stringResource(R.string.lib_disc_number, it) }
+    val trackLabel = trackNumber?.let { stringResource(R.string.lib_track_number, it) }
     val metaLine = buildList {
+        if (inAlbum) {
+            discLabel?.let { add(it) }
+            trackLabel?.let { add(it) }
+        }
         add(artist)
-        if (album != null) add(album)
+        if (!inAlbum && album != null) add(album)
         when {
-            track.status == "unavailable" -> add("暂不可用")
-            isOffline && isDownloaded -> add("可离线播放")
-            isOffline -> add("离线不可播")
-            isDownloaded -> add("已离线")
+            unavailable -> add(context.getString(R.string.fix_catalog_library_section_10))
+            isDownloaded -> add(context.getString(R.string.fix_catalog_library_section_11))
         }
     }.joinToString(" · ")
 
@@ -1340,8 +770,8 @@ private fun CatalogTrackRow(
                     isFavorite = isFavorite,
                     enabled = !favoriteBusy,
                     onClick = onFavorite,
-                    reduceMotion = true,
-                    favoriteTint = Color(0xFF00C878),
+                    reduceMotion = reduceMotion,
+                    favoriteTint = MaterialTheme.colorScheme.primary,
                 )
             }
             if (!unavailable && onPlaylist != null) {
@@ -1364,7 +794,7 @@ private fun CatalogTrackRow(
             ) {
                 PlaybackMenuAction(stringResource(R.string.a11y_next_in_queue), { showLongPressMenu = false }, onPlayNext)
                 PlaybackMenuAction(stringResource(R.string.a11y_append_queue), { showLongPressMenu = false }, onAppend)
-                if (onDownload != null) PlaybackMenuAction("下载", { showLongPressMenu = false }, onDownload)
+                if (onDownload != null) PlaybackMenuAction(context.getString(R.string.fix_catalog_library_section_12), { showLongPressMenu = false }, onDownload)
                 if (onPlaylist != null) PlaybackMenuAction(stringResource(R.string.a11y_add_playlist, title), { showLongPressMenu = false }, onPlaylist)
             }
         }

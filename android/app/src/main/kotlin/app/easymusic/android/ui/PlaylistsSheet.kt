@@ -81,8 +81,9 @@ internal fun PlaylistsSheet(
     epoch: Long,
     profile: SavedServerProfile,
     trackToAdd: PlaybackTrack?,
+    initialPlaylistId: String? = null,
     queueTracks: List<PlaybackTrack>,
-    onPlay: (AssetTrack) -> Unit,
+    onPlay: (playlistId: String, tracks: List<AssetTrack>, index: Int) -> Unit,
     isOffline: Boolean = false,
     downloadedTrackIds: Set<String> = emptySet(),
     onGoToLibrary: (() -> Unit)? = null,
@@ -122,9 +123,9 @@ internal fun PlaylistsSheet(
         is ScopedCallResult.Success -> result.value
         is ScopedCallResult.Failure -> {
             error = if (result.error.code == "playlist_version_conflict") {
-                "歌单已有更新，已保留当前编辑。请查看最新版本。"
+                context.getString(R.string.fix_playlists_sheet_0)
             } else if (result.error.code == "playlist_track_unavailable") {
-                "部分曲目已不可添加，请调整待保存曲目后重试。"
+                context.getString(R.string.fix_playlists_sheet_1)
             } else result.error.detail
             null
         }
@@ -151,7 +152,20 @@ internal fun PlaylistsSheet(
         draft = draft?.copy(trackIds = tracks.map(AssetTrack::trackId))
     }
 
-    LaunchedEffect(Unit) { submit { loadPage() } }
+    var openingPlaylistId by remember(initialPlaylistId) { mutableStateOf(initialPlaylistId) }
+
+    suspend fun openInitialView() {
+        val id = openingPlaylistId
+        if (id == null) {
+            loadPage()
+        } else {
+            val loaded = read(withContext(Dispatchers.IO) { library.playlist(epoch, profile, id) }) ?: return
+            update(loaded)
+            openingPlaylistId = null
+        }
+    }
+
+    LaunchedEffect(initialPlaylistId) { submit { openInitialView() } }
     val summary = detail?.playlist
     LaunchedEffect(summary?.id, summary?.version, summary?.hasCover) {
         cover = null
@@ -180,7 +194,7 @@ internal fun PlaylistsSheet(
                 }.getOrNull()
             }
             if (image == null) {
-                error = "请选择不超过 4 MB 的 PNG 或 JPEG 图片"
+                error = context.getString(R.string.fix_playlists_sheet_2)
             } else {
                 read(withContext(Dispatchers.IO) { library.setCover(epoch, profile, item.id, item.version, image.first, image.second) })
                     ?.let { update(it, draft?.copy(version = it.playlist.version), draftTracks) }
@@ -244,11 +258,17 @@ internal fun PlaylistsSheet(
                 error?.let {
                     Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
                 }
+                if (error != null && current == null && rows.isEmpty() && !busy) {
+                    TextButton(onClick = { submit { openInitialView() } }) {
+                        Text(stringResource(R.string.home_reload))
+                    }
+                }
                 if (busy) {
                     Text(stringResource(R.string.a11y_processing), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
+            if (openingPlaylistId != null) return@LazyColumn
             if (current == null || edit == null) {
                 item {
                     Row(
@@ -366,7 +386,7 @@ internal fun PlaylistsSheet(
                                 )
                                 val badge = buildList {
                                     add(if (item.public) publicLabel else privateLabel)
-                                    if (item.subscribed) add("已订阅")
+                                    if (item.subscribed) add(context.getString(R.string.fix_playlists_sheet_3))
                                 }.joinToString(" · ")
                                 Text(
                                     text = badge,
@@ -404,7 +424,7 @@ internal fun PlaylistsSheet(
                             cover?.let {
                                 Image(
                                     bitmap = it,
-                                    contentDescription = "歌单封面",
+                                    contentDescription = context.getString(R.string.fix_playlists_sheet_4),
                                     modifier = Modifier
                                         .size(80.dp)
                                         .clip(RoundedCornerShape(10.dp)),
@@ -458,7 +478,7 @@ internal fun PlaylistsSheet(
                                             enabled = !busy,
                                             onClick = { chooseQueueTracks = true },
                                             modifier = Modifier.heightIn(min = 48.dp),
-                                        ) { Text("从播放队列添加") }
+                                        ) { Text(context.getString(R.string.fix_playlists_sheet_5)) }
                                     }
                                     TextButton(
                                         enabled = !busy,
@@ -466,12 +486,12 @@ internal fun PlaylistsSheet(
                                             submit { reference = read(withContext(Dispatchers.IO) { library.playlist(epoch, profile, item.id) }) }
                                         },
                                         modifier = Modifier.heightIn(min = 48.dp),
-                                    ) { Text("查看最新版本") }
+                                    ) { Text(context.getString(R.string.fix_playlists_sheet_6)) }
                                     TextButton(
                                         enabled = !busy,
                                         onClick = { coverPicker.launch(arrayOf("image/png", "image/jpeg")) },
                                         modifier = Modifier.heightIn(min = 48.dp),
-                                    ) { Text("更换封面") }
+                                    ) { Text(context.getString(R.string.fix_playlists_sheet_7)) }
                                     if (item.hasCover) {
                                         TextButton(
                                             enabled = !busy,
@@ -482,13 +502,13 @@ internal fun PlaylistsSheet(
                                                 }
                                             },
                                             modifier = Modifier.heightIn(min = 48.dp),
-                                        ) { Text("移除封面") }
+                                        ) { Text(context.getString(R.string.fix_playlists_sheet_8)) }
                                     }
                                     TextButton(
                                         enabled = !busy,
                                         onClick = { confirmDelete = true },
                                         modifier = Modifier.heightIn(min = 48.dp),
-                                    ) { Text("删除歌单", color = MaterialTheme.colorScheme.error) }
+                                    ) { Text(context.getString(R.string.fix_playlists_sheet_9), color = MaterialTheme.colorScheme.error) }
                                 }
                             } else {
                                 Text(
@@ -516,7 +536,7 @@ internal fun PlaylistsSheet(
                                                 }
                                             },
                                             modifier = Modifier.heightIn(min = 48.dp),
-                                        ) { Text(if (item.subscribed) "取消订阅" else "订阅") }
+                                        ) { Text(if (item.subscribed) context.getString(R.string.fix_playlists_sheet_10) else context.getString(R.string.fix_playlists_sheet_11)) }
                                     }
                                     if (item.public && profile.playlistCopy) {
                                         TextButton(
@@ -525,7 +545,7 @@ internal fun PlaylistsSheet(
                                                 submit { read(withContext(Dispatchers.IO) { library.copy(epoch, profile, item.id) })?.let { update(it) } }
                                             },
                                             modifier = Modifier.heightIn(min = 48.dp),
-                                        ) { Text("复制为私密歌单") }
+                                        ) { Text(context.getString(R.string.fix_playlists_sheet_12)) }
                                     }
                                 }
                             }
@@ -542,14 +562,14 @@ internal fun PlaylistsSheet(
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Text(
-                                    text = "歌单还是空的",
+                                    text = context.getString(R.string.fix_playlists_sheet_13),
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "可在歌曲旁点 ＋ 添加到本歌单。",
+                                    text = context.getString(R.string.fix_playlists_sheet_14),
                                     fontSize = 13.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -561,7 +581,7 @@ internal fun PlaylistsSheet(
                                             onGoToLibrary()
                                         },
                                         modifier = Modifier.heightIn(min = 48.dp),
-                                    ) { Text("去曲库添加歌曲") }
+                                    ) { Text(context.getString(R.string.fix_playlists_sheet_15)) }
                                 }
                             }
                         }
@@ -572,41 +592,48 @@ internal fun PlaylistsSheet(
                     val isDownloaded = track.trackId in downloadedTrackIds
                     val unavailable = track.status != "active" || (isOffline && !isDownloaded)
                     val statusLabel = when (track.status) {
-                        "delisted" -> "已下架"
-                        "missing", "unavailable" -> "暂不可播放"
+                        "delisted" -> context.getString(R.string.fix_playlists_sheet_16)
+                        "missing", "unavailable" -> context.getString(R.string.fix_playlists_sheet_17)
                         else -> when {
-                            isOffline && isDownloaded -> "可离线播放"
-                            isOffline -> "离线不可播"
-                            isDownloaded -> "已离线"
+                            isOffline && isDownloaded -> context.getString(R.string.fix_playlists_sheet_18)
+                            isOffline -> context.getString(R.string.fix_playlists_sheet_19)
+                            isDownloaded -> context.getString(R.string.fix_playlists_sheet_20)
                             else -> ""
                         }
                     }
                     val subtitle = listOf(track.artist, statusLabel)
                         .filter(String::isNotBlank)
                         .joinToString(" · ")
-                        .ifBlank { "未知艺人" }
+                        .ifBlank { context.getString(R.string.fix_playlists_sheet_21) }
 
+                    val play = {
+                        val playable = draftTracks.withIndex().filter {
+                            it.value.status == "active" && (!isOffline || it.value.trackId in downloadedTrackIds)
+                        }
+                        val start = playable.indexOfFirst { it.index == index }
+                        if (start >= 0) onPlay(item.id, playable.map { it.value }, start)
+                    }
                     EasyMusicTrackRow(
                         title = track.title,
                         subtitle = subtitle,
-                        onClick = { if (!unavailable) onPlay(track) },
+                        onClick = play,
                         isUnavailable = unavailable,
                     ) {
                         if (!unavailable) {
                             TextButton(
-                                onClick = { onPlay(track) },
+                                onClick = play,
                                 modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("播放", fontSize = 13.sp) }
+                            ) { Text(context.getString(R.string.fix_playlists_sheet_22), fontSize = 13.sp) }
                         }
                         if (item.owned && !busy) {
-                            PlaybackItemMenu("歌单第 ${index + 1} 项，更多操作") { dismiss ->
-                                PlaybackMenuAction("上移", dismiss, {
+                            PlaybackItemMenu(context.getString(R.string.fix_playlists_sheet_23, (index + 1).toString())) { dismiss ->
+                                PlaybackMenuAction(context.getString(R.string.fix_playlists_sheet_24), dismiss, {
                                     editTracks(draftTracks.toMutableList().apply { add(index - 1, removeAt(index)) })
                                 }, enabled = index > 0)
-                                PlaybackMenuAction("下移", dismiss, {
+                                PlaybackMenuAction(context.getString(R.string.fix_playlists_sheet_25), dismiss, {
                                     editTracks(draftTracks.toMutableList().apply { add(index + 1, removeAt(index)) })
                                 }, enabled = index < draftTracks.lastIndex)
-                                PlaybackMenuAction("移除", dismiss, { editTracks(draftTracks.toMutableList().apply { removeAt(index) }) })
+                                PlaybackMenuAction(context.getString(R.string.fix_playlists_sheet_26), dismiss, { editTracks(draftTracks.toMutableList().apply { removeAt(index) }) })
                             }
                         }
                     }
@@ -619,7 +646,7 @@ internal fun PlaylistsSheet(
         var title by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { creating = false },
-            title = { Text("新建私密歌单") },
+            title = { Text(context.getString(R.string.fix_playlists_sheet_27)) },
             text = { EasyMusicTextField(value = title, onValueChange = { title = it }, label = stringResource(R.string.a11y_playlist_title)) },
             confirmButton = {
                 TextButton(
@@ -649,8 +676,8 @@ internal fun PlaylistsSheet(
     if (confirmDelete && summary != null) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text("删除歌单？") },
-            text = { Text("将删除「${summary.title}」及其曲序。") },
+            title = { Text(context.getString(R.string.fix_playlists_sheet_28)) },
+            text = { Text(context.getString(R.string.fix_playlists_sheet_29, (summary.title).toString())) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -664,7 +691,7 @@ internal fun PlaylistsSheet(
                         }
                     },
                     modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("删除") }
+                ) { Text(context.getString(R.string.fix_playlists_sheet_30)) }
             },
             dismissButton = {
                 TextButton(
@@ -680,10 +707,10 @@ internal fun PlaylistsSheet(
         val additions = available.filter { it.trackId in selected }
         AlertDialog(
             onDismissRequest = { chooseQueueTracks = false },
-            title = { Text("从播放队列添加曲目") },
+            title = { Text(context.getString(R.string.fix_playlists_sheet_31)) },
             text = {
                 LazyColumn(Modifier.fillMaxHeight(.55f)) {
-                    if (available.isEmpty()) item { Text("队列曲目已在歌单中") }
+                    if (available.isEmpty()) item { Text(context.getString(R.string.fix_playlists_sheet_32)) }
                     itemsIndexed(available, key = { _, track -> track.trackId }) { _, track ->
                         FilterChip(
                             selected = track.trackId in selected,
@@ -707,7 +734,7 @@ internal fun PlaylistsSheet(
                         chooseQueueTracks = false
                     },
                     modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("加入待保存修改") }
+                ) { Text(context.getString(R.string.fix_playlists_sheet_33)) }
             },
             dismissButton = {
                 TextButton(
@@ -720,27 +747,27 @@ internal fun PlaylistsSheet(
     reference?.let { latest ->
         AlertDialog(
             onDismissRequest = { reference = null },
-            title = { Text("最新歌单 · 版本 ${latest.playlist.version}") },
+            title = { Text(context.getString(R.string.fix_playlists_sheet_34, (latest.playlist.version).toString())) },
             text = {
                 Column {
                     Text(latest.playlist.title)
                     Text(latest.playlist.description)
-                    Text(if (latest.playlist.public) "公开" else "私密")
+                    Text(if (latest.playlist.public) context.getString(R.string.fix_playlists_sheet_35) else context.getString(R.string.fix_playlists_sheet_36))
                     Text(latest.tracks.take(10).joinToString("、") { it.title })
-                    Text("当前编辑仍可返回查看。")
+                    Text(context.getString(R.string.fix_playlists_sheet_37))
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = { reference = null },
                     modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("返回编辑") }
+                ) { Text(context.getString(R.string.fix_playlists_sheet_38)) }
             },
             dismissButton = {
                 TextButton(
                     onClick = { update(latest) },
                     modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("放弃编辑并载入") }
+                ) { Text(context.getString(R.string.fix_playlists_sheet_39)) }
             },
         )
     }

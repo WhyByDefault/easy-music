@@ -8,6 +8,8 @@
 - **复现**　[源码、归档命令与真机矩阵](../../../prototypes/m0-h/README.md) · [固定清单](../../../prototypes/m0-h/archive.json)。运行 `./scripts/local.sh --prototype`。双后台、队列恢复、离线状态均使用合成数据。正式认证、音频、设备能力及完整 A13 须另验。时间主题和四时段风景已确认延期，见[增量规格](../../specs/p2-h-refinement.md)。
 - **接手**　依赖图中下一项为 [#33](https://github.com/yongchangsong/easy-music/issues/33)。先核对本地提交、工作树和任务实际状态，不重复实施。交接不授予启动后续开发的权限。
 
+[Android 设计收敛与正式接入任务](design-convergence.md)列出共享浮岛、首页、曲库、跨页回归与最终联合验收的顺序。
+
 ## 任务与依赖
 
 M0-H 0.3.1 细节接入及联合验收范围已确认，见[正式增量规格](../../specs/p2-h-refinement.md)。第一批 P2-16–P2-19 对应 T01–T04，作为 [#46](https://github.com/WhyByDefault/easy-music/issues/46) 的子任务按顺序推进。实施时先明确选择 [#50](https://github.com/WhyByDefault/easy-music/issues/50) 的首页续播、全屏播放、切歌及收起真机检查点；P2-19 统一收口 A13、A14 的剩余验收。

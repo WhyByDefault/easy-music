@@ -1,6 +1,8 @@
 package app.easymusic.android.ui
 
+import app.easymusic.android.R
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -149,6 +151,7 @@ fun ServerOnboardingScreen(
     onCancel: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var state by rememberSaveable(initialAddress, stateSaver = ServerOnboardingStateSaver) {
         mutableStateOf(ServerOnboardingState(input = initialAddress))
     }
@@ -182,8 +185,8 @@ fun ServerOnboardingScreen(
         val u = username.trim()
         val p = password
         if (u.isEmpty() || p.isEmpty()) {
-            loginErrorTitle = "请完善登录信息"
-            loginErrorDetail = "请填写账号和密码"
+            loginErrorTitle = context.getString(R.string.fix_server_onboarding_screen_0)
+            loginErrorDetail = context.getString(R.string.fix_server_onboarding_screen_1)
             loginErrorRequestId = null
             return
         }
@@ -205,7 +208,7 @@ fun ServerOnboardingScreen(
                     onLoginSuccess(outcome.snapshot)
                 }
                 is LoginOutcome.Failure -> {
-                    loginErrorTitle = "账号或登录验证失败"
+                    loginErrorTitle = context.getString(R.string.fix_server_onboarding_screen_2)
                     loginErrorDetail = outcome.detail
                     loginErrorRequestId = outcome.requestId
                 }
@@ -233,13 +236,13 @@ fun ServerOnboardingScreen(
         if (isBusy) return
         clearLoginError()
         if (!isNetworkAvailable) {
-            loginErrorTitle = "当前已离线"
-            loginErrorDetail = "当前设备处于离线状态，无法连接音乐服务器，请恢复网络后重试。"
+            loginErrorTitle = context.getString(R.string.fix_server_onboarding_screen_3)
+            loginErrorDetail = context.getString(R.string.fix_server_onboarding_screen_4)
             return
         }
         if (state.input.isBlank() || username.isBlank() || password.isBlank()) {
-            loginErrorTitle = "请完善登录信息"
-            loginErrorDetail = "请填写后台地址、账号和密码"
+            loginErrorTitle = context.getString(R.string.fix_server_onboarding_screen_0)
+            loginErrorDetail = context.getString(R.string.fix_server_onboarding_screen_5)
             return
         }
         val detected = state.detectedServer
@@ -294,7 +297,7 @@ fun ServerOnboardingScreen(
                         enabled = !isBusy,
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        Text("‹ 返回")
+                        Text(context.getString(R.string.fix_server_onboarding_screen_6))
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -303,13 +306,13 @@ fun ServerOnboardingScreen(
             }
 
             Text(
-                text = "登录音乐服务器",
+                text = context.getString(R.string.fix_server_onboarding_screen_7),
                 fontSize = 25.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = "账号由服务器管理员创建，请使用已有个人账号登录。支持端口与反向代理路径，推荐使用 HTTPS。",
+                text = context.getString(R.string.fix_server_onboarding_screen_8),
                 modifier = Modifier.padding(vertical = 12.dp),
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -324,7 +327,7 @@ fun ServerOnboardingScreen(
                     color = MaterialTheme.colorScheme.surfaceVariant,
                 ) {
                     Text(
-                        text = "当前设备已离线，请先检查网络连接后再登录。",
+                        text = context.getString(R.string.fix_server_onboarding_screen_9),
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -339,7 +342,7 @@ fun ServerOnboardingScreen(
                     clearLoginError()
                     state = state.onInputChange(next)
                 },
-                label = "后台地址",
+                label = context.getString(R.string.fix_server_onboarding_screen_10),
                 placeholder = "https://music.example:8443/easymusic",
                 enabled = !isBusy,
                 isError = hasAddressError,
@@ -355,7 +358,7 @@ fun ServerOnboardingScreen(
                     username = it
                     clearLoginError()
                 },
-                label = "账号",
+                label = context.getString(R.string.fix_server_onboarding_screen_11),
                 enabled = !isBusy,
                 isError = hasCredentialError,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -367,7 +370,7 @@ fun ServerOnboardingScreen(
                     password = it
                     clearLoginError()
                 },
-                label = "密码",
+                label = context.getString(R.string.fix_server_onboarding_screen_12),
                 enabled = !isBusy,
                 isError = hasCredentialError,
                 visualTransformation = PasswordVisualTransformation(),
@@ -390,16 +393,16 @@ fun ServerOnboardingScreen(
 
             Spacer(Modifier.height(8.dp))
             EasyMusicPrimaryButton(
-                text = "登录",
+                text = context.getString(R.string.fix_server_onboarding_screen_13),
                 onClick = ::submitForm,
                 loading = isBusy,
-                loadingText = if (state.isProbing) "正在检测后台…" else "正在登录…",
+                loadingText = if (state.isProbing) context.getString(R.string.fix_server_onboarding_screen_14) else context.getString(R.string.fix_server_onboarding_screen_15),
             )
 
             if (savedServers.isNotEmpty() && onSelectSavedServer != null) {
                 Spacer(Modifier.height(20.dp))
                 Text(
-                    text = "已有后台快捷切换",
+                    text = context.getString(R.string.fix_server_onboarding_screen_16),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -443,7 +446,7 @@ fun ServerOnboardingScreen(
                                     )
                                 }
                                 Text(
-                                    text = "切换 ›",
+                                    text = context.getString(R.string.fix_server_onboarding_screen_17),
                                     fontSize = 13.sp,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
@@ -479,20 +482,21 @@ internal fun CleartextConfirmationDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    val context = LocalContext.current
     val isPublicIpDebug = policy == CleartextHostPolicy.REQUIRE_PUBLIC_IP_DEBUG_CONFIRMATION
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (isPublicIpDebug) "高风险：确认调试公网明文 HTTP" else "确认明文 HTTP 连接") },
+        title = { Text(if (isPublicIpDebug) context.getString(R.string.fix_server_onboarding_screen_18) else context.getString(R.string.fix_server_onboarding_screen_19)) },
         text = {
             Text(
                 text = if (isPublicIpDebug) {
-                    "【仅限调试过渡】当前地址是公网 IP 明文 HTTP（${originKey.orEmpty()}），" +
-                        "账号密码、会话令牌与请求内容将在公网明文传输，存在严重窃听与中间人劫持风险。" +
-                        "正式版已彻底禁止此项，请尽快改用 HTTPS。仅在确认仅用于受控调试时继续；修改协议、主机或端口后将重新确认。"
+                    context.getString(R.string.fix_server_onboarding_screen_20, (originKey.orEmpty()).toString()) +
+                        context.getString(R.string.fix_server_onboarding_screen_21) +
+                        context.getString(R.string.fix_server_onboarding_screen_22)
                 } else {
-                    "当前地址使用未加密的 HTTP（${originKey.orEmpty()}），" +
-                        "网络传输内容可能被监听。推荐改用 HTTPS；若确认仅在受信任局域网使用（且不经不可信网络或公网 VPN 路由），可继续检测。" +
-                        "修改协议、主机或端口后将重新确认。"
+                    context.getString(R.string.fix_server_onboarding_screen_23, (originKey.orEmpty()).toString()) +
+                        context.getString(R.string.fix_server_onboarding_screen_24) +
+                        context.getString(R.string.fix_server_onboarding_screen_25)
                 },
                 fontSize = 13.sp,
             )
@@ -502,7 +506,7 @@ internal fun CleartextConfirmationDialog(
                 onClick = onDismiss,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("取消")
+                Text(context.getString(R.string.fix_server_onboarding_screen_26))
             }
         },
         confirmButton = {
@@ -510,7 +514,7 @@ internal fun CleartextConfirmationDialog(
                 onClick = onConfirm,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text(if (isPublicIpDebug) "已知晓公网明文风险，继续调试" else "了解风险，继续检测")
+                Text(if (isPublicIpDebug) context.getString(R.string.fix_server_onboarding_screen_27) else context.getString(R.string.fix_server_onboarding_screen_28))
             }
         },
     )
@@ -523,6 +527,7 @@ internal fun LoginErrorFeedback(
     requestId: String?,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     if (detail.isNullOrBlank()) {
         Spacer(modifier)
         return
@@ -535,7 +540,7 @@ internal fun LoginErrorFeedback(
             }
             append(detail)
             if (!requestId.isNullOrBlank()) {
-                append("（追踪号：")
+                append(context.getString(R.string.fix_server_onboarding_screen_29))
                 append(requestId)
                 append("）")
             }

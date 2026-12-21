@@ -58,22 +58,26 @@ fun PlaybackQueueSheet(
     submit: (PlaybackController.() -> Unit) -> Unit,
     onDismiss: () -> Unit,
     offlineTrackIds: Set<String>? = null,
+    downloadedTrackIds: Set<String> = emptySet(),
+    onOpenDownloads: (() -> Unit)? = null,
 ) {
     val queue = state.queue
     val current = queue.currentItem
     val timer = state.sleepTimer
     val timerLabel = when {
-        timer == null -> "睡眠定时"
-        timer.minutes == null -> "定时：播完当前"
-        else -> "定时：${timer.minutes} 分钟"
+        timer == null -> stringResource(R.string.a11y_sleep_timer)
+        timer.minutes == null -> stringResource(R.string.player_timer_end)
+        else -> stringResource(R.string.player_timer_pause_in, timer.minutes)
     }
     var confirmClear by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val itemIds = queue.items.map { it.itemId }
     var previousIds by remember { mutableStateOf(itemIds) }
     var queueNotice by remember { mutableStateOf<String?>(null) }
+    var queueNoticeOffline by remember { mutableStateOf(false) }
     LaunchedEffect(itemIds) {
         if (itemIds != previousIds) {
+            queueNoticeOffline = false
             queueNotice = if (itemIds.size == previousIds.size) {
                 val changedIndex = itemIds.indices.first { itemIds[it] != previousIds[it] }
                 context.getString(R.string.a11y_queue_position_changed, changedIndex + 1, queue.items[changedIndex].title)
@@ -89,7 +93,24 @@ fun PlaybackQueueSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         queueNotice?.let {
-            Text(it, modifier = Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite })
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    it,
+                    modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                if (queueNoticeOffline && onOpenDownloads != null) {
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenDownloads()
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text(stringResource(R.string.home_open_downloads)) }
+                }
+            }
         }
         LazyColumn(
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.86f),
@@ -103,6 +124,12 @@ fun PlaybackQueueSheet(
                         style = MaterialTheme.typography.titleLarge,
                     )
                     TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.a11y_close)) }
+                }
+                if (offlineTrackIds != null) {
+                    Text(
+                        stringResource(R.string.queue_offline_count, queue.items.count { it.trackId in offlineTrackIds }),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 if (current != null) {
                     val currentTitle = stringResource(R.string.a11y_queue_now, current.title)
@@ -138,11 +165,11 @@ fun PlaybackQueueSheet(
                 }
                 QueueOptionsButton(label = timerLabel, enabled = current != null || timer != null) { dismiss ->
                     for (minutes in listOf(15, 30, 60)) {
-                        PlaybackMenuAction("$minutes 分钟", dismiss, { submit { setSleepTimer(minutes, targetEpoch = epoch) } })
+                        PlaybackMenuAction(stringResource(R.string.player_timer_minutes, minutes), dismiss, { submit { setSleepTimer(minutes, targetEpoch = epoch) } })
                     }
-                    PlaybackMenuAction("播完当前", dismiss, { submit { stopAfterCurrentTrack(targetEpoch = epoch) } })
+                    PlaybackMenuAction(stringResource(R.string.player_timer_end_short), dismiss, { submit { stopAfterCurrentTrack(targetEpoch = epoch) } })
                     PlaybackMenuAction(
-                        label = "关闭定时",
+                        label = stringResource(R.string.player_timer_cancel),
                         dismiss = dismiss,
                         onSelect = { submit { setSleepTimer(null, targetEpoch = epoch) } },
                         enabled = timer != null,
@@ -176,7 +203,13 @@ fun PlaybackQueueSheet(
                 val itemLabel = stringResource(R.string.a11y_queue_item, index + 1, item.title)
                 val currentLabel = stringResource(R.string.a11y_queue_current)
                 val offlineLabel = stringResource(R.string.a11y_queue_offline)
-                val titleColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                val unavailable = (offlineTrackIds != null || item.localOnly) &&
+                    item.trackId !in (offlineTrackIds ?: downloadedTrackIds)
+                val titleColor = when {
+                    selected -> MaterialTheme.colorScheme.primary
+                    unavailable -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -187,10 +220,19 @@ fun PlaybackQueueSheet(
                             .heightIn(min = 48.dp)
                             .semantics {
                                 contentDescription = itemLabel
-                                if (selected) stateDescription = currentLabel
+                                if (selected || unavailable) {
+                                    stateDescription = listOfNotNull(currentLabel.takeIf { selected },
+                                        offlineLabel.takeIf { unavailable }).joinToString(" · ")
+                                }
                             }
                             .clickable(role = Role.Button, onClickLabel = stringResource(R.string.a11y_queue_play, index + 1)) {
-                                submit { playQueueItem(item.itemId, targetEpoch = epoch) }
+                                if (unavailable) {
+                                    queueNoticeOffline = true
+                                    queueNotice = offlineLabel
+                                } else {
+                                    queueNoticeOffline = false
+                                    submit { playQueueItem(item.itemId, targetEpoch = epoch) }
+                                }
                             }
                             .padding(vertical = 8.dp, horizontal = 4.dp),
                     ) {
@@ -199,7 +241,7 @@ fun PlaybackQueueSheet(
                             text = buildString {
                                 if (selected) append("$currentLabel · ")
                                 append(item.artist)
-                                if (offlineTrackIds != null && item.trackId !in offlineTrackIds) append(" · $offlineLabel")
+                                if (unavailable) append(" · $offlineLabel")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -230,16 +272,16 @@ fun PlaybackQueueSheet(
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("清空播放队列？") },
-            text = { Text("当前播放将停止。") },
+            title = { Text(stringResource(R.string.player_queue_clear_title)) },
+            text = { Text(stringResource(R.string.player_queue_clear_body)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmClear = false
                     submit { clearQueue(targetEpoch = epoch) }
-                }) { Text("清空") }
+                }) { Text(stringResource(R.string.player_queue_clear)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("取消") }
+                TextButton(onClick = { confirmClear = false }) { Text(stringResource(R.string.a11y_cancel)) }
             },
         )
     }

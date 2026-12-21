@@ -169,6 +169,55 @@ private fun ScopedCallResult.Failure.toPlaybackFailure(): PlaybackFailure {
 }
 
 /**
+ * 追踪默认网络实例与在线状态，避免系统周期性回调 onCapabilitiesChanged 时重复触发重连核对。
+ */
+internal class NetworkAvailabilityTracker<T>(
+    private var defaultNetwork: T?,
+) {
+    private var available: Boolean = defaultNetwork != null
+
+    data class Update(
+        val networkChanged: Boolean = false,
+        val availabilityChanged: Boolean? = null,
+    )
+
+    fun onAvailable(network: T): Update {
+        val networkChanged = defaultNetwork != network
+        defaultNetwork = network
+        val availabilityChanged = if (!available) {
+            available = true
+            true
+        } else {
+            null
+        }
+        return Update(networkChanged = networkChanged, availabilityChanged = availabilityChanged)
+    }
+
+    fun onCapabilitiesChanged(network: T): Update? {
+        if (defaultNetwork != network) return null
+        val availabilityChanged = if (!available) {
+            available = true
+            true
+        } else {
+            null
+        }
+        return Update(availabilityChanged = availabilityChanged)
+    }
+
+    fun onLost(network: T): Update? {
+        if (defaultNetwork != network) return null
+        defaultNetwork = null
+        val availabilityChanged = if (available) {
+            available = false
+            false
+        } else {
+            null
+        }
+        return Update(networkChanged = true, availabilityChanged = availabilityChanged)
+    }
+}
+
+/**
  * 监听系统网络连接类型（Wi-Fi / 蜂窝网络）以自动套用对应音质偏好。
  */
 class AndroidNetworkRouteMonitor(
@@ -191,28 +240,28 @@ class AndroidNetworkRouteMonitor(
 
     fun start(onNetworkChanged: () -> Unit = {}, onAvailabilityChanged: (Boolean) -> Unit = {}) {
         onRouteChanged(currentRoute())
-        var defaultNetwork = activeNetwork()
-        onAvailabilityChanged(defaultNetwork != null)
+        val initialNetwork = activeNetwork()
+        val tracker = NetworkAvailabilityTracker(initialNetwork)
+        val lock = Any()
+        onAvailabilityChanged(initialNetwork != null)
         val manager = cm ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                if (defaultNetwork != network) return
+                val update = synchronized(lock) { tracker.onCapabilitiesChanged(network) } ?: return
                 onRouteChanged(classifyCapabilities(networkCapabilities))
-                onAvailabilityChanged(true)
+                update.availabilityChanged?.let(onAvailabilityChanged)
             }
 
             override fun onAvailable(network: Network) {
-                if (defaultNetwork != network) {
-                    defaultNetwork = network
-                    onNetworkChanged()
-                }
+                val update = synchronized(lock) { tracker.onAvailable(network) }
+                if (update.networkChanged) onNetworkChanged()
+                update.availabilityChanged?.let(onAvailabilityChanged)
             }
 
             override fun onLost(network: Network) {
-                if (defaultNetwork != network) return
-                defaultNetwork = null
+                val update = synchronized(lock) { tracker.onLost(network) } ?: return
                 onNetworkChanged()
-                onAvailabilityChanged(false)
+                update.availabilityChanged?.let(onAvailabilityChanged)
             }
         }
         try {

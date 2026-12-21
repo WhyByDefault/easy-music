@@ -1,7 +1,9 @@
 package app.easymusic.android.ui
 
+import app.easymusic.android.R
 import SessionMeta
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -71,12 +73,13 @@ fun LogoutConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    val context = LocalContext.current
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("确认退出登录") },
+        title = { Text(context.getString(R.string.fix_server_account_management_dialogs_0)) },
         text = {
             Text(
-                text = "退出「${profile.account.displayName}」（@${profile.account.username}）将清除本机登录凭据，并锁定该账号的离线下载与本地数据；重新登录同一账号后自动恢复。",
+                text = context.getString(R.string.fix_server_account_management_dialogs_1, (profile.account.displayName).toString(), (profile.account.username).toString()),
                 fontSize = 13.sp,
             )
         },
@@ -86,7 +89,7 @@ fun LogoutConfirmDialog(
                 enabled = !isBusy,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("取消")
+                Text(context.getString(R.string.fix_server_account_management_dialogs_2))
             }
         },
         confirmButton = {
@@ -95,7 +98,7 @@ fun LogoutConfirmDialog(
                 enabled = !isBusy,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text(if (isBusy) "正在退出…" else "确认退出")
+                Text(if (isBusy) context.getString(R.string.fix_server_account_management_dialogs_3) else context.getString(R.string.fix_server_account_management_dialogs_4))
             }
         },
     )
@@ -114,6 +117,7 @@ fun ReloginOrSwitchAccountDialog(
     onSessionChanged: () -> Unit,
     isNetworkAvailable: Boolean = true,
 ) {
+    val context = LocalContext.current
     val initialAddress = profile.address.displayUrl
     var onboardingState by remember(profile.instanceId) {
         mutableStateOf(
@@ -154,15 +158,15 @@ fun ReloginOrSwitchAccountDialog(
                 val notice = if (activeAcc != null && activeAcc.userId == profile.account.userId &&
                     outcome.snapshot.activeServer?.instanceId == profile.instanceId
                 ) {
-                    "已重新登录 @${activeAcc.username}，本机数据已恢复"
+                    context.getString(R.string.fix_server_account_management_dialogs_5, (activeAcc.username).toString())
                 } else {
-                    "已切换至 @${activeAcc?.username ?: submittedUsername}，原账号数据已安全锁定隔离"
+                    context.getString(R.string.fix_server_account_management_dialogs_6, (activeAcc?.username ?: submittedUsername).toString())
                 }
                 onSuccess(outcome.snapshot, notice)
             }
             is LoginOutcome.Failure -> {
                 if (coordinator.currentEpoch() != previousEpoch) onSessionChanged()
-                errorTitle = "登录验证失败"
+                errorTitle = context.getString(R.string.fix_server_account_management_dialogs_7)
                 errorDetail = outcome.detail
                 errorRequestId = outcome.requestId
             }
@@ -202,16 +206,16 @@ fun ReloginOrSwitchAccountDialog(
         if (isBusy) return
         clearErrors()
         if (!isNetworkAvailable) {
-            errorTitle = "当前已离线"
-            errorDetail = "当前设备处于离线状态，无法连接音乐服务器，请恢复网络后重试。"
+            errorTitle = context.getString(R.string.fix_server_account_management_dialogs_8)
+            errorDetail = context.getString(R.string.fix_server_account_management_dialogs_9)
             return
         }
         val trimmedAddress = onboardingState.input.trim()
         val u = username.trim()
         val p = password
         if (trimmedAddress.isEmpty() || u.isEmpty() || p.isEmpty()) {
-            errorTitle = "请完善登录信息"
-            errorDetail = "请填写后台地址、账号和密码"
+            errorTitle = context.getString(R.string.fix_server_account_management_dialogs_10)
+            errorDetail = context.getString(R.string.fix_server_account_management_dialogs_11)
             return
         }
         val sameAddress = trimmedAddress.trimEnd('/') == initialAddress.trimEnd('/')
@@ -286,7 +290,7 @@ fun ReloginOrSwitchAccountDialog(
                     enabled = !isBusy,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text("‹ 返回")
+                    Text(context.getString(R.string.fix_server_account_management_dialogs_12))
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -313,7 +317,7 @@ fun ReloginOrSwitchAccountDialog(
                     color = MaterialTheme.colorScheme.surfaceVariant,
                 ) {
                     Text(
-                        text = "当前设备已离线，请先检查网络连接后再登录。",
+                        text = context.getString(R.string.fix_server_account_management_dialogs_13),
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -328,7 +332,7 @@ fun ReloginOrSwitchAccountDialog(
                     clearErrors()
                     onboardingState = onboardingState.onInputChange(next)
                 },
-                label = "后台地址",
+                label = context.getString(R.string.fix_server_account_management_dialogs_14),
                 placeholder = "https://music.example:8443/easymusic",
                 enabled = !isBusy,
                 isError = probeErr != null,
@@ -344,7 +348,7 @@ fun ReloginOrSwitchAccountDialog(
                     username = it
                     clearErrors()
                 },
-                label = "账号",
+                label = context.getString(R.string.fix_server_account_management_dialogs_15),
                 enabled = !isBusy,
                 isError = probeErr == null && errorDetail != null,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -356,7 +360,7 @@ fun ReloginOrSwitchAccountDialog(
                     password = it
                     clearErrors()
                 },
-                label = "密码",
+                label = context.getString(R.string.fix_server_account_management_dialogs_16),
                 enabled = !isBusy,
                 isError = probeErr == null && errorDetail != null,
                 visualTransformation = PasswordVisualTransformation(),
@@ -379,10 +383,10 @@ fun ReloginOrSwitchAccountDialog(
 
             Spacer(Modifier.height(8.dp))
             EasyMusicPrimaryButton(
-                text = "登录",
+                text = context.getString(R.string.fix_server_account_management_dialogs_17),
                 onClick = ::submit,
                 loading = isBusy,
-                loadingText = if (onboardingState.isProbing) "正在检测后台…" else "正在登录…",
+                loadingText = if (onboardingState.isProbing) context.getString(R.string.fix_server_account_management_dialogs_18) else context.getString(R.string.fix_server_account_management_dialogs_19),
             )
         }
     }
@@ -413,6 +417,7 @@ fun UpdateServerAddressDialog(
     onUpdatedNeedRelogin: (ActiveSessionSnapshot) -> Unit,
     onAddDifferentServer: (String) -> Unit,
 ) {
+    val context = LocalContext.current
     var inputUrl by remember(profile.instanceId) { mutableStateOf(profile.address.displayUrl) }
     var confirmedOrigin by remember(profile.instanceId) { mutableStateOf(profile.cleartextConfirmedOrigin) }
     var pendingCleartext by remember { mutableStateOf<ServerAddress?>(null) }
@@ -452,7 +457,7 @@ fun UpdateServerAddressDialog(
                         }
                         is UpdateAddressOutcome.DifferentInstance -> {
                             val newId = outcome.detected.instanceId.orEmpty().take(12)
-                            errorMessage = "该地址属于另一台独立服务器实例（$newId），已保留当前后台配置与本机数据。请使用「独立添加该后台」新增连接。"
+                            errorMessage = context.getString(R.string.fix_server_account_management_dialogs_20, (newId).toString())
                             differentInstanceUrl = outcome.detected.address.displayUrl
                         }
                         is UpdateAddressOutcome.CleartextConfirmationRequired -> {
@@ -496,11 +501,11 @@ fun UpdateServerAddressDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isProbing) onDismiss() },
-        title = { Text("修改后台地址") },
+        title = { Text(context.getString(R.string.fix_server_account_management_dialogs_21)) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    text = "系统将匿名检测新地址并核验实例标识（${profile.instanceId.take(12)}）。仅同实例允许改址，改址后需重新登录原账号以恢复本机数据。",
+                    text = context.getString(R.string.fix_server_account_management_dialogs_22, (profile.instanceId.take(12)).toString()),
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -512,7 +517,7 @@ fun UpdateServerAddressDialog(
                         errorMessage = null
                         differentInstanceUrl = null
                     },
-                    label = "新后台地址",
+                    label = context.getString(R.string.fix_server_account_management_dialogs_23),
                     placeholder = "https://music.example:8443/easymusic",
                     enabled = !isProbing,
                     isError = errorMessage != null,
@@ -539,7 +544,7 @@ fun UpdateServerAddressDialog(
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
                     ) {
-                        Text("独立添加该后台")
+                        Text(context.getString(R.string.fix_server_account_management_dialogs_24))
                     }
                 }
             }
@@ -550,7 +555,7 @@ fun UpdateServerAddressDialog(
                 enabled = !isProbing,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("取消")
+                Text(context.getString(R.string.fix_server_account_management_dialogs_2))
             }
         },
         confirmButton = {
@@ -559,7 +564,7 @@ fun UpdateServerAddressDialog(
                 enabled = !isProbing,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text(if (isProbing) "正在核验…" else "核验并更新")
+                Text(if (isProbing) context.getString(R.string.fix_server_account_management_dialogs_25) else context.getString(R.string.fix_server_account_management_dialogs_26))
             }
         },
     )
@@ -572,13 +577,13 @@ fun UpdateServerAddressDialog(
                 pendingCleartext = null
                 pendingCleartextPolicy = null
             },
-            title = { Text(if (isPublicIpDebug) "高风险：确认调试公网明文新地址" else "确认明文 HTTP 新地址") },
+            title = { Text(if (isPublicIpDebug) context.getString(R.string.fix_server_account_management_dialogs_27) else context.getString(R.string.fix_server_account_management_dialogs_28)) },
             text = {
                 Text(
                     text = if (isPublicIpDebug) {
-                        "【仅限调试过渡】新地址是公网 IP 明文 HTTP（${cleartextAddr.cleartextOriginKey}），密码与会话令牌将在公网明文传输，存在严重窃听与劫持风险。正式版已禁用此项，请尽快改用 HTTPS。"
+                        context.getString(R.string.fix_server_account_management_dialogs_29, (cleartextAddr.cleartextOriginKey).toString())
                     } else {
-                        "新地址使用未加密的 HTTP（${cleartextAddr.cleartextOriginKey}），协议、主机或端口已变更，网络内容可能被监听。仅在受信任局域网下继续。"
+                        context.getString(R.string.fix_server_account_management_dialogs_30, (cleartextAddr.cleartextOriginKey).toString())
                     },
                     fontSize = 13.sp,
                 )
@@ -591,7 +596,7 @@ fun UpdateServerAddressDialog(
                     },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text("取消")
+                    Text(context.getString(R.string.fix_server_account_management_dialogs_2))
                 }
             },
             confirmButton = {
@@ -605,7 +610,7 @@ fun UpdateServerAddressDialog(
                     },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
-                    Text(if (isPublicIpDebug) "已知晓公网明文风险，继续调试" else "了解风险，继续核验")
+                    Text(if (isPublicIpDebug) context.getString(R.string.fix_server_account_management_dialogs_31) else context.getString(R.string.fix_server_account_management_dialogs_32))
                 }
             },
         )
@@ -620,6 +625,7 @@ fun DeviceSessionsDialog(
     onDismiss: () -> Unit,
     onSessionChanged: (ActiveSessionSnapshot, String) -> Unit,
 ) {
+    val context = LocalContext.current
     var sessions by remember { mutableStateOf<List<SessionMeta>>(emptyList()) }
     var nextCursor by remember { mutableStateOf<String?>(null) }
     var currentDeviceSessionId by remember(profile.instanceId, profile.currentSessionId) {
@@ -671,11 +677,11 @@ fun DeviceSessionsDialog(
 
     AlertDialog(
         onDismissRequest = { if (revokingId == null) onDismiss() },
-        title = { Text("已登录设备会话") },
+        title = { Text(context.getString(R.string.fix_server_account_management_dialogs_33)) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    text = "仅管理当前账号（@${profile.account.username}）的本人会话。撤销其他设备不影响本机使用；撤销本机将立即锁定本机数据。",
+                    text = context.getString(R.string.fix_server_account_management_dialogs_34, (profile.account.username).toString()),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -698,18 +704,18 @@ fun DeviceSessionsDialog(
                 }
                 when {
                     isLoading && sessions.isEmpty() -> {
-                        Text("正在加载设备会话…", fontSize = 13.sp)
+                        Text(context.getString(R.string.fix_server_account_management_dialogs_35), fontSize = 13.sp)
                     }
                     errorMessage != null && sessions.isEmpty() -> {
                         OutlinedButton(
                             onClick = { loadPage(null) },
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
-                            Text("重试加载")
+                            Text(context.getString(R.string.fix_server_account_management_dialogs_36))
                         }
                     }
                     sessions.isEmpty() -> {
-                        Text("暂无活跃设备会话", fontSize = 13.sp)
+                        Text(context.getString(R.string.fix_server_account_management_dialogs_37), fontSize = 13.sp)
                     }
                     else -> {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -730,8 +736,8 @@ fun DeviceSessionsDialog(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = buildString {
-                                                    append(sess.deviceName?.ifBlank { "未命名设备" } ?: "未命名设备")
-                                                    if (isCurrent) append("（当前设备）")
+                                                    append(sess.deviceName?.ifBlank { context.getString(R.string.fix_server_account_management_dialogs_38) } ?: context.getString(R.string.fix_server_account_management_dialogs_38))
+                                                    if (isCurrent) append(context.getString(R.string.fix_server_account_management_dialogs_39))
                                                 },
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.Medium,
@@ -759,12 +765,12 @@ fun DeviceSessionsDialog(
                                                             if (res.value.revokedCurrentSession) {
                                                                 onSessionChanged(
                                                                     res.value.snapshot,
-                                                                    "当前设备会话已撤销，本机数据已锁定",
+                                                                    context.getString(R.string.fix_server_account_management_dialogs_40),
                                                                 )
                                                                 onDismiss()
                                                             } else {
                                                                 sessions = sessions.filterNot { it.id == sess.id }
-                                                                statusMessage = "已撤销设备会话（${sess.id.take(10)}），当前设备保持在线"
+                                                                statusMessage = context.getString(R.string.fix_server_account_management_dialogs_41, (sess.id.take(10)).toString())
                                                             }
                                                         }
                                                         is ScopedCallResult.Failure -> {
@@ -781,7 +787,7 @@ fun DeviceSessionsDialog(
                                             enabled = revokingId == null,
                                             modifier = Modifier.heightIn(min = 48.dp),
                                         ) {
-                                            Text(if (revokingId == sess.id) "撤销中…" else "撤销")
+                                            Text(if (revokingId == sess.id) context.getString(R.string.fix_server_account_management_dialogs_42) else context.getString(R.string.fix_server_account_management_dialogs_43))
                                         }
                                     }
                                 }
@@ -795,7 +801,7 @@ fun DeviceSessionsDialog(
                                 enabled = !isLoading,
                                 modifier = Modifier.heightIn(min = 48.dp),
                             ) {
-                                Text(if (isLoading) "加载中…" else "加载更多")
+                                Text(if (isLoading) context.getString(R.string.fix_server_account_management_dialogs_44) else context.getString(R.string.fix_server_account_management_dialogs_45))
                             }
                         }
                     }
@@ -808,7 +814,7 @@ fun DeviceSessionsDialog(
                 enabled = revokingId == null,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("关闭")
+                Text(context.getString(R.string.fix_server_account_management_dialogs_46))
             }
         },
     )
@@ -822,6 +828,7 @@ fun ChangePasswordDialog(
     onDismiss: () -> Unit,
     onSessionUpdated: (ActiveSessionSnapshot, String) -> Unit,
 ) {
+    val context = LocalContext.current
     // 密码严禁持久化，仅存于内存态。
     var currentPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
@@ -839,15 +846,15 @@ fun ChangePasswordDialog(
     fun submit() {
         if (isSubmitting) return
         if (currentPassword.isEmpty()) {
-            errorMessage = "请输入当前密码"
+            errorMessage = context.getString(R.string.fix_server_account_management_dialogs_47)
             return
         }
         if (newPassword.codePointCount(0, newPassword.length) < SessionCoordinator.MIN_PASSWORD_CODE_POINTS) {
-            errorMessage = "新密码长度至少为 ${SessionCoordinator.MIN_PASSWORD_CODE_POINTS} 位"
+            errorMessage = context.getString(R.string.fix_server_account_management_dialogs_48, (SessionCoordinator.MIN_PASSWORD_CODE_POINTS).toString())
             return
         }
         if (newPassword != confirmPassword) {
-            errorMessage = "两次输入的新密码不一致"
+            errorMessage = context.getString(R.string.fix_server_account_management_dialogs_49)
             return
         }
         val cur = currentPassword
@@ -862,7 +869,7 @@ fun ChangePasswordDialog(
             clearSecrets()
             when (res) {
                 is ScopedCallResult.Success -> {
-                    onSessionUpdated(res.value, "密码已更新，当前设备凭据已轮换，其他设备会话已撤销")
+                    onSessionUpdated(res.value, context.getString(R.string.fix_server_account_management_dialogs_50))
                 }
                 is ScopedCallResult.Failure -> {
                     errorMessage = res.error.detail
@@ -882,11 +889,11 @@ fun ChangePasswordDialog(
                 onDismiss()
             }
         },
-        title = { Text("修改本人密码") },
+        title = { Text(context.getString(R.string.fix_server_account_management_dialogs_51)) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    text = "修改成功后将自动轮换当前设备凭据，并撤销其他已登录设备。",
+                    text = context.getString(R.string.fix_server_account_management_dialogs_52),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -897,7 +904,7 @@ fun ChangePasswordDialog(
                         currentPassword = it
                         errorMessage = null
                     },
-                    label = "当前密码",
+                    label = context.getString(R.string.fix_server_account_management_dialogs_53),
                     enabled = !isSubmitting,
                     isError = errorMessage != null,
                     visualTransformation = PasswordVisualTransformation(),
@@ -913,7 +920,7 @@ fun ChangePasswordDialog(
                         newPassword = it
                         errorMessage = null
                     },
-                    label = "新密码（至少 ${SessionCoordinator.MIN_PASSWORD_CODE_POINTS} 位）",
+                    label = context.getString(R.string.fix_server_account_management_dialogs_54, (SessionCoordinator.MIN_PASSWORD_CODE_POINTS).toString()),
                     enabled = !isSubmitting,
                     isError = errorMessage != null,
                     visualTransformation = PasswordVisualTransformation(),
@@ -929,7 +936,7 @@ fun ChangePasswordDialog(
                         confirmPassword = it
                         errorMessage = null
                     },
-                    label = "确认新密码",
+                    label = context.getString(R.string.fix_server_account_management_dialogs_55),
                     enabled = !isSubmitting,
                     isError = errorMessage != null,
                     visualTransformation = PasswordVisualTransformation(),
@@ -958,7 +965,7 @@ fun ChangePasswordDialog(
                 enabled = !isSubmitting,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("取消")
+                Text(context.getString(R.string.fix_server_account_management_dialogs_2))
             }
         },
         confirmButton = {
@@ -967,7 +974,7 @@ fun ChangePasswordDialog(
                 enabled = !isSubmitting,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text(if (isSubmitting) "正在提交…" else "确认修改")
+                Text(if (isSubmitting) context.getString(R.string.fix_server_account_management_dialogs_56) else context.getString(R.string.fix_server_account_management_dialogs_57))
             }
         },
     )
@@ -981,22 +988,23 @@ fun RemoveAccountDataDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    val context = LocalContext.current
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("确认移除账号本机数据") },
+        title = { Text(context.getString(R.string.fix_server_account_management_dialogs_58)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "将清除当前账号 @${profile.account.username} 在本设备上的全部离线与缓存数据：",
+                    text = context.getString(R.string.fix_server_account_management_dialogs_59, (profile.account.username).toString()),
                     fontSize = 13.sp,
                 )
-                StorageStatRow("离线下载", "${summary.downloadFileCount} 首（${formatStorageBytes(summary.downloadBytes)}）")
-                StorageStatRow("播放缓存", formatStorageBytes(summary.cacheBytes))
-                StorageStatRow("未同步播放事件（待办）", "${summary.pendingEventCount} 条")
-                StorageStatRow("本地队列 / 搜索历史", "${summary.queueItemCount} 首 / ${summary.searchHistoryCount} 条")
+                StorageStatRow(context.getString(R.string.fix_server_account_management_dialogs_60), context.getString(R.string.fix_server_account_management_dialogs_61, (summary.downloadFileCount).toString(), (formatStorageBytes(summary.downloadBytes)).toString()))
+                StorageStatRow(context.getString(R.string.fix_server_account_management_dialogs_62), formatStorageBytes(summary.cacheBytes))
+                StorageStatRow(context.getString(R.string.fix_server_account_management_dialogs_63), context.getString(R.string.fix_server_account_management_dialogs_64, (summary.pendingEventCount).toString()))
+                StorageStatRow(context.getString(R.string.fix_server_account_management_dialogs_65), context.getString(R.string.fix_server_account_management_dialogs_66, (summary.queueItemCount).toString(), (summary.searchHistoryCount).toString()))
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "此操作不可撤销：未同步的待报事件将丢失。仅影响所选账号，不影响同后台其他账号、其他后台及服务器上的任何资产。",
+                    text = context.getString(R.string.fix_server_account_management_dialogs_67),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -1008,7 +1016,7 @@ fun RemoveAccountDataDialog(
                 enabled = !isBusy,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("取消")
+                Text(context.getString(R.string.fix_server_account_management_dialogs_2))
             }
         },
         confirmButton = {
@@ -1021,7 +1029,7 @@ fun RemoveAccountDataDialog(
                 ),
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text(if (isBusy) "正在移除…" else "确认移除账号数据")
+                Text(if (isBusy) context.getString(R.string.fix_server_account_management_dialogs_68) else context.getString(R.string.fix_server_account_management_dialogs_69))
             }
         },
     )
@@ -1035,22 +1043,23 @@ fun DeleteServerDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
+    val context = LocalContext.current
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("确认删除后台") },
+        title = { Text(context.getString(R.string.fix_server_account_management_dialogs_70)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "将从本设备移除后台「${profile.address.displayUrl}」及其全部本机账号数据：",
+                    text = context.getString(R.string.fix_server_account_management_dialogs_71, (profile.address.displayUrl).toString()),
                     fontSize = 13.sp,
                 )
-                StorageStatRow("本机账号分区", "${summary.accountPartitionCount} 个")
-                StorageStatRow("合计离线下载", "${summary.downloadFileCount} 首（${formatStorageBytes(summary.downloadBytes)}）")
-                StorageStatRow("合计播放缓存", formatStorageBytes(summary.cacheBytes))
-                StorageStatRow("未同步播放事件（待办）", "${summary.pendingEventCount} 条")
+                StorageStatRow(context.getString(R.string.fix_server_account_management_dialogs_72), context.getString(R.string.fix_server_account_management_dialogs_73, (summary.accountPartitionCount).toString()))
+                StorageStatRow(context.getString(R.string.fix_server_account_management_dialogs_74), context.getString(R.string.fix_server_account_management_dialogs_61, (summary.downloadFileCount).toString(), (formatStorageBytes(summary.downloadBytes)).toString()))
+                StorageStatRow(context.getString(R.string.fix_server_account_management_dialogs_75), formatStorageBytes(summary.cacheBytes))
+                StorageStatRow(context.getString(R.string.fix_server_account_management_dialogs_63), context.getString(R.string.fix_server_account_management_dialogs_64, (summary.pendingEventCount).toString()))
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "此操作仅清除本机数据并移除该后台记录，不会删除服务器上的曲库、收藏、歌单或历史记录，也不影响其他已添加后台。",
+                    text = context.getString(R.string.fix_server_account_management_dialogs_76),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -1062,7 +1071,7 @@ fun DeleteServerDialog(
                 enabled = !isBusy,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("取消")
+                Text(context.getString(R.string.fix_server_account_management_dialogs_2))
             }
         },
         confirmButton = {
@@ -1075,7 +1084,7 @@ fun DeleteServerDialog(
                 ),
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text(if (isBusy) "正在删除…" else "确认删除后台")
+                Text(if (isBusy) context.getString(R.string.fix_server_account_management_dialogs_77) else context.getString(R.string.fix_server_account_management_dialogs_70))
             }
         },
     )

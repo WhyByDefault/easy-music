@@ -78,10 +78,14 @@ class PlayEventCoordinator(
         return stored
     }
 
-    /** 合并重复触发；切换期间至多等待当前网络调用超时，下一轮仍按最新作用域核验。 */
+    /** 合并重复触发；切换期间至多等待当前网络调用超时，下一轮仍按最新作用域核验。无待报事件时不空转通知。 */
     fun requestSync(epoch: Long, profile: SavedServerProfile): Boolean {
         if (!syncAllowed(epoch, profile)) return false
-        if (sessionCoordinator.withActivePartitionAccess(epoch, profile, requireOnline = true) { true } != true) return false
+        val hasPending = sessionCoordinator.withActivePartitionAccess(epoch, profile, requireOnline = true) {
+            sessionCoordinator.partitionStorage.readPendingEvents(profile.partitionKey)
+                .any { it.status == PlayEventStatus.PENDING }
+        } == true
+        if (!hasPending) return false
         synchronized(lock) {
             if (closed || epoch < latestSyncEpoch) return false
             latestSyncEpoch = epoch

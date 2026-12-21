@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -28,6 +29,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,86 +60,97 @@ fun EasyMusicAccountCard(
         color = colors.surface,
         border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.7f)),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isSignedIn) {
-                                colors.primary.copy(alpha = 0.14f)
-                            } else {
-                                colors.surfaceVariant
-                            },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.person_light),
-                        contentDescription = null,
-                        modifier = Modifier.size(28.dp),
-                        tint = if (isSignedIn) colors.primary else colors.onSurfaceVariant,
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = displayName,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = subtitle,
-                        fontSize = 13.sp,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
+        BoxWithConstraints(modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp)) {
+            val stackAction = maxWidth < 280.dp || LocalDensity.current.fontScale >= 1.4f
+            val action: @Composable (Modifier) -> Unit = { actionModifier ->
                 if (isSignedIn) {
                     OutlinedButton(
                         onClick = onLogoutClick,
-                        modifier = Modifier.heightIn(min = 48.dp),
+                        modifier = actionModifier.heightIn(min = 48.dp),
                         shape = RoundedCornerShape(24.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp),
                         border = BorderStroke(1.dp, colors.outline.copy(alpha = 0.42f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.onSurface),
                     ) {
-                        Text("退出登录", fontSize = 13.sp)
+                        Text(stringResource(R.string.account_sign_out), fontSize = 13.sp)
                     }
                 } else {
                     Button(
                         onClick = onSignInClick,
-                        modifier = Modifier.heightIn(min = 48.dp),
+                        modifier = actionModifier.heightIn(min = 48.dp),
                         shape = RoundedCornerShape(24.dp),
                         contentPadding = PaddingValues(horizontal = 16.dp),
                     ) {
-                        Text("登录服务器", fontSize = 13.sp)
+                        Text(stringResource(R.string.account_sign_in), fontSize = 13.sp)
                     }
                 }
             }
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isSignedIn) {
+                                    colors.primary.copy(alpha = 0.14f)
+                                } else {
+                                    colors.surfaceVariant
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.person_light),
+                            contentDescription = null,
+                            modifier = Modifier.size(28.dp),
+                            tint = if (isSignedIn) colors.primary else colors.onSurfaceVariant,
+                        )
+                    }
 
-            if (statusText.isNotBlank()) {
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Spacer(Modifier.width(66.dp))
-                    Text(
-                        text = statusText,
-                        fontSize = 12.sp,
-                        color = if (isSignedIn) colors.primary else colors.error,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = displayName,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = subtitle,
+                            fontSize = 13.sp,
+                            color = colors.onSurfaceVariant,
+                            maxLines = if (stackAction) Int.MAX_VALUE else 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (!stackAction) action(Modifier)
+                }
+
+                if (stackAction) {
+                    Spacer(Modifier.height(8.dp))
+                    action(Modifier.align(Alignment.End))
+                }
+
+                if (statusText.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!stackAction) Spacer(Modifier.width(66.dp))
+                        Text(
+                            text = statusText,
+                            fontSize = 12.sp,
+                            color = if (isSignedIn) colors.primary else colors.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }

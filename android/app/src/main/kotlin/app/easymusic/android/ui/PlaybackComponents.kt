@@ -1,22 +1,15 @@
 package app.easymusic.android.ui
 
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import android.provider.Settings
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -46,17 +38,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathMeasure
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,15 +54,10 @@ import app.easymusic.android.playback.QualityPreferences
 import app.easymusic.android.playback.formatAudioMimeLabel
 import app.easymusic.android.playback.formatMediaBytes
 import app.easymusic.android.ui.components.TrackCoverThumbnail
+import app.easymusic.android.ui.components.extractCoverTone
 import java.util.Locale
 
-/**
- * 悬浮迷你播放条（1:1 对齐 M0-H bar.png，参见 ADR 0009）：
- * - 位于底部导航栏上方，54 dp 单行紧凑排版，支持点按/上拖展开与左右滑切歌；
- * - 左侧 52 dp 上探圆角封面带亮绿 #00C878 环形进度描边；
- * - 中间在「标题 · 歌手」与当前歌词之间轮换（加载/错误/离线确认时优先展示状态）；
- * - 右侧提供收藏心形、播放/暂停图标与播放队列入口。
- */
+/** 首页、曲库和我的共享播放入口。 */
 @Composable
 fun MiniPlayerBar(
     state: PlaybackState,
@@ -97,207 +75,106 @@ fun MiniPlayerBar(
     favoriteBusy: Boolean = false,
     onToggleFavorite: () -> Unit = {},
     currentLyricLine: String? = null,
+    unavailable: Boolean = false,
+    onOpenDownloads: () -> Unit = {},
+    swipePreview: String? = null,
+    reduceMotion: Boolean = false,
 ) {
     val track = state.track ?: return
-    val context = LocalContext.current
-    val reduceMotion = remember(context) {
-        runCatching {
-            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
-        }.getOrDefault(false)
-    }
-    val progress = if (state.durationMs > 0L) {
-        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
-    }
-
-    val barShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
     val colors = MaterialTheme.colorScheme
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 54.dp)
-            .background(colors.onSurface.copy(alpha = 0.035f), barShape)
-            .then(expandModifier)
-            .then(horizontalSwipeModifier)
-            .clickable(onClickLabel = stringResource(R.string.a11y_expand), onClick = onExpand)
-            .padding(start = 16.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // 52 dp 封面（轻度上探出播放条上缘）+ 亮绿 #00C878 绕圆角封面的进度描边
-        Box(
-            modifier = Modifier
-                .size(52.dp)
-                .offset(y = (-10).dp),
+    val coverTone = remember(coverBitmap) { coverBitmap?.let(::extractCoverTone) }
+    val surface = coverTone?.let { lerp(colors.surface, it, 0.06f) } ?: colors.surface
+    val progress = if (state.durationMs > 0L) (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
+    val fontScale = LocalDensity.current.fontScale
+    val caption = swipePreview ?: when {
+        unavailable -> stringResource(R.string.mini_unavailable)
+        state.status == PlaybackStatus.AWAITING_FALLBACK_CONFIRM -> stringResource(R.string.mini_confirm)
+        state.status == PlaybackStatus.ERROR -> stringResource(R.string.mini_retry)
+        state.status == PlaybackStatus.LOADING -> stringResource(
+            if (state.playWhenReady) R.string.a11y_audio_loading else R.string.a11y_audio_loading_paused,
+        )
+        state.status == PlaybackStatus.PAUSED && state.durationMs > 0 ->
+            listOf(
+                track.artist.takeIf { fontScale < 1.4f && it.isNotBlank() },
+                "${formatDurationMs(state.positionMs)} / ${formatDurationMs(state.durationMs)}",
+            ).filterNotNull().joinToString(" · ")
+        state.status == PlaybackStatus.PLAYING && !currentLyricLine.isNullOrBlank() -> "♪  $currentLyricLine"
+        else -> track.artist
+    }
+    val playing = state.playWhenReady && state.status in setOf(PlaybackStatus.PLAYING, PlaybackStatus.LOADING)
+    val (icon, action, onAction) = when {
+        unavailable -> Triple(R.drawable.thin_download, R.string.mini_downloads, onOpenDownloads)
+        state.status == PlaybackStatus.ERROR -> Triple(R.drawable.thin_retry, R.string.a11y_retry, onRetry)
+        state.status == PlaybackStatus.COMPLETED -> Triple(R.drawable.play_arrow_round, R.string.a11y_replay, onRetry)
+        state.status == PlaybackStatus.AWAITING_FALLBACK_CONFIRM -> Triple(R.drawable.play_arrow_round, R.string.mini_confirm, onExpand)
+        playing -> Triple(R.drawable.pause_round, R.string.a11y_pause, onTogglePlayPause)
+        else -> Triple(R.drawable.play_arrow_round, R.string.a11y_play, onTogglePlayPause)
+    }
+    BoxWithConstraints(modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp)) {
+        val compact = maxWidth < 344.dp || fontScale >= 1.4f
+        val shape = RoundedCornerShape(18.dp)
+        Surface(
+            shape = shape,
+            color = surface,
+            shadowElevation = 5.dp,
+            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.65f)),
         ) {
-            if (!hideCover) {
-                TrackCoverThumbnail(
-                    cover = coverBitmap,
-                    size = 52.dp,
-                    cornerRadius = 6.dp,
-                    isHighlighted = state.status == PlaybackStatus.PLAYING,
-                )
-                if (progress > 0f) {
-                    val progressColor = Color(0xFF00C878)
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val strokeWidth = 2.dp.toPx()
-                        val half = strokeWidth / 2f
-                        val path = Path().apply {
-                            addRoundRect(
-                                RoundRect(
-                                    left = half,
-                                    top = half,
-                                    right = size.width - half,
-                                    bottom = size.height - half,
-                                    cornerRadius = CornerRadius(5.dp.toPx()),
-                                ),
-                            )
+            Box {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 66.dp)
+                        .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        Modifier.weight(1f).heightIn(min = 48.dp)
+                            .then(expandModifier).then(horizontalSwipeModifier)
+                            .clickable(onClickLabel = stringResource(R.string.a11y_expand), onClick = onExpand),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(46.dp).clip(RoundedCornerShape(11.dp))) {
+                            if (!hideCover) {
+                                if (coverBitmap == null) {
+                                    VinylMissingCoverPlaceholder(isPlaying = false, reduceMotion = true)
+                                } else {
+                                    TrackCoverThumbnail(cover = coverBitmap, size = 46.dp, cornerRadius = 11.dp)
+                                }
+                            }
                         }
-                        val measure = PathMeasure().apply { setPath(path, forceClosed = true) }
-                        val segment = Path()
-                        measure.getSegment(0f, measure.length * progress, segment, startWithMoveTo = true)
-                        drawPath(segment, color = progressColor, style = Stroke(width = strokeWidth))
+                        Column(Modifier.padding(start = 10.dp, end = 2.dp)) {
+                            Text(track.title, fontSize = 14.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (caption.isNotBlank()) {
+                                Text(caption, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 1,
+                                    color = if (state.status == PlaybackStatus.ERROR && !unavailable) colors.error else colors.onSurfaceVariant,
+                                    overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    if (showFavorite && !compact && !unavailable) {
+                        FavoriteHeartButton(track.title, isFavorite, !favoriteBusy, onToggleFavorite,
+                            reduceMotion = reduceMotion, inactiveTint = colors.onSurface,
+                            favoriteTint = colors.primary, iconSizeDp = 20)
+                    }
+                    IconButton(onClick = onAction, modifier = Modifier.size(48.dp)) {
+                        Box(Modifier.size(34.dp).background(colors.onSurface.copy(alpha = 0.08f), CircleShape),
+                            contentAlignment = Alignment.Center) {
+                            Icon(painterResource(icon), stringResource(action), Modifier.size(20.dp))
+                            if (state.status == PlaybackStatus.LOADING && !unavailable) {
+                                CircularProgressIndicator(modifier = Modifier.fillMaxSize(), strokeWidth = 2.dp)
+                            }
+                        }
+                    }
+                    IconButton(onClick = onOpenQueue, modifier = Modifier.size(48.dp)) {
+                        Icon(painterResource(R.drawable.thin_queue), stringResource(R.string.a11y_queue), Modifier.size(22.dp))
+                    }
+                }
+                if (state.durationMs > 0L) {
+                    Box(Modifier.align(Alignment.BottomCenter).padding(horizontal = 18.dp, vertical = 4.dp)
+                        .fillMaxWidth().height(2.dp).background(colors.outlineVariant, CircleShape)) {
+                        Box(Modifier.fillMaxWidth(progress).height(2.dp).background(colors.primary, CircleShape))
                     }
                 }
             }
-        }
-
-        val urgentStatus = when (state.status) {
-            PlaybackStatus.LOADING -> if (state.playWhenReady) stringResource(R.string.a11y_audio_loading) else stringResource(R.string.a11y_audio_loading_paused)
-            PlaybackStatus.AWAITING_FALLBACK_CONFIRM -> "等待确认超预算音质回退…"
-            PlaybackStatus.ERROR -> state.errorDetail ?: stringResource(R.string.a11y_playback_failed)
-            else -> null
-        }
-        val showLyric = urgentStatus == null &&
-            state.status == PlaybackStatus.PLAYING &&
-            !currentLyricLine.isNullOrBlank() &&
-            ((state.positionMs / 1000L) % 16L) >= 8L
-        val titleArtist = if (track.artist.isNotBlank()) "${track.title}  ·  ${track.artist}" else track.title
-        val caption = when {
-            urgentStatus != null -> urgentStatus
-            showLyric -> currentLyricLine!!
-            else -> titleArtist
-        }
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 12.dp, end = 2.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            AnimatedContent(
-                targetState = caption,
-                transitionSpec = {
-                    if (reduceMotion) {
-                        fadeIn(snap()) togetherWith fadeOut(snap())
-                    } else {
-                        (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { -it } + fadeOut())
-                    }
-                },
-                label = "迷你条轮换",
-            ) { textValue ->
-                val styled = buildAnnotatedString {
-                    append(textValue)
-                    val split = textValue.indexOf("  ·  ")
-                    if (split > 0 && urgentStatus == null && !showLyric) {
-                        addStyle(
-                            SpanStyle(
-                                color = colors.onSurfaceVariant,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Normal,
-                            ),
-                            start = split,
-                            end = length,
-                        )
-                    }
-                }
-                Text(
-                    text = styled,
-                    modifier = if (reduceMotion) Modifier else Modifier.basicMarquee(
-                        iterations = Int.MAX_VALUE,
-                        initialDelayMillis = 850,
-                        velocity = 36.dp,
-                    ),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (state.status == PlaybackStatus.ERROR) colors.error else colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-
-        if (showFavorite) {
-            FavoriteHeartButton(
-                trackTitle = track.title,
-                isFavorite = isFavorite,
-                enabled = !favoriteBusy,
-                onClick = onToggleFavorite,
-                reduceMotion = reduceMotion,
-                inactiveTint = colors.onSurface,
-                favoriteTint = Color(0xFF00C878),
-                iconSizeDp = 23,
-            )
-        }
-
-        when (state.status) {
-            PlaybackStatus.ERROR, PlaybackStatus.COMPLETED -> {
-                OutlinedButton(
-                    onClick = onRetry,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text(if (state.status == PlaybackStatus.COMPLETED) stringResource(R.string.a11y_replay) else stringResource(R.string.a11y_retry), fontSize = 12.sp)
-                }
-            }
-            PlaybackStatus.AWAITING_FALLBACK_CONFIRM -> {
-                OutlinedButton(
-                    onClick = onExpand,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text("确认", fontSize = 12.sp)
-                }
-            }
-            PlaybackStatus.LOADING, PlaybackStatus.PLAYING, PlaybackStatus.PAUSED, PlaybackStatus.IDLE -> {
-                val willPlay = when (state.status) {
-                    PlaybackStatus.LOADING -> state.playWhenReady
-                    PlaybackStatus.PLAYING -> true
-                    PlaybackStatus.PAUSED, PlaybackStatus.IDLE -> false
-                    else -> false
-                }
-                val iconRes = if (willPlay) R.drawable.pause_round else R.drawable.play_arrow_round
-                val label = stringResource(if (willPlay) R.string.a11y_pause else R.string.a11y_play)
-                IconButton(
-                    onClick = onTogglePlayPause,
-                    modifier = Modifier.size(48.dp).semantics { contentDescription = label },
-                ) {
-                    Crossfade(
-                        targetState = iconRes,
-                        animationSpec = if (reduceMotion) snap() else tween(130),
-                        label = "迷你条播放图标",
-                    ) { resId ->
-                        Icon(
-                            painter = painterResource(resId),
-                            contentDescription = null,
-                            modifier = Modifier.size(30.dp),
-                            tint = colors.onSurface,
-                        )
-                    }
-                }
-            }
-        }
-
-        IconButton(
-            onClick = onOpenQueue,
-            modifier = Modifier.size(48.dp),
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.thin_queue),
-                contentDescription = stringResource(R.string.a11y_queue),
-                modifier = Modifier.size(24.dp),
-                tint = colors.onSurface,
-            )
         }
     }
 }
@@ -313,18 +190,19 @@ fun QualityFallbackConfirmDialog(
     onConfirm: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    val context = LocalContext.current
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text("确认超预算回退音质") },
+        title = { Text(context.getString(R.string.fix_playback_components_0)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "曲目：${pending.track.title} · ${pending.track.artist}",
+                    text = context.getString(R.string.fix_playback_components_1, (pending.track.title).toString(), (pending.track.artist).toString()),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                 )
                 Text(
-                    text = "当前请求档位为 ${pending.requestedQuality.label}，但${pending.reasonDetail}。",
+                    text = context.getString(R.string.fix_playback_components_2, (pending.requestedQuality.label).toString(), (pending.reasonDetail).toString()),
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -337,7 +215,7 @@ fun QualityFallbackConfirmDialog(
                         val formatLabel = formatAudioMimeLabel(pending.fallbackContentType)
                         val sizeLabel = formatMediaBytes(pending.fallbackBytes)
                         Text(
-                            text = "若回退至 ${pending.fallbackQuality.label}（$formatLabel · $sizeLabel），将超出您当前选择的音质流量预算。",
+                            text = context.getString(R.string.fix_playback_components_3, (pending.fallbackQuality.label).toString(), (formatLabel).toString(), (sizeLabel).toString()),
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                         )
@@ -350,7 +228,7 @@ fun QualityFallbackConfirmDialog(
                 onClick = onConfirm,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("确认使用${pending.fallbackQuality.shortLabel}播放")
+                Text(context.getString(R.string.fix_playback_components_4, (pending.fallbackQuality.shortLabel).toString()))
             }
         },
         dismissButton = {
@@ -358,7 +236,7 @@ fun QualityFallbackConfirmDialog(
                 onClick = onCancel,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("取消")
+                Text(context.getString(R.string.fix_playback_components_5))
             }
         },
     )
@@ -375,6 +253,7 @@ fun QualityPreferencesCard(
     onUpdatePreferences: (QualityPreferences) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -387,13 +266,13 @@ fun QualityPreferencesCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "本机音质偏好",
+                    text = context.getString(R.string.fix_playback_components_6),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = "当前网络：${currentRoute.label}",
+                    text = context.getString(R.string.fix_playback_components_7, (currentRoute.label).toString()),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -401,9 +280,9 @@ fun QualityPreferencesCard(
             Spacer(Modifier.height(4.dp))
             Text(
                 text = if (serverSupportsTranscode) {
-                    "当前后台支持在线 AAC 转码，按网络环境独立生效。"
+                    context.getString(R.string.fix_playback_components_8)
                 } else {
-                    "当前后台未开启在线转码；选定压缩档位若无法直传，回退原音前会先请您确认。"
+                    context.getString(R.string.fix_playback_components_9)
                 },
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -411,19 +290,19 @@ fun QualityPreferencesCard(
             Spacer(Modifier.height(10.dp))
 
             QualityRowSelector(
-                label = "Wi-Fi 播放",
+                label = context.getString(R.string.fix_playback_components_10),
                 selected = preferences.wifi,
                 onSelect = { onUpdatePreferences(preferences.copy(wifi = it)) },
             )
             Spacer(Modifier.height(8.dp))
             QualityRowSelector(
-                label = "蜂窝网络播放",
+                label = context.getString(R.string.fix_playback_components_11),
                 selected = preferences.cellular,
                 onSelect = { onUpdatePreferences(preferences.copy(cellular = it)) },
             )
             Spacer(Modifier.height(8.dp))
             QualityRowSelector(
-                label = "离线下载",
+                label = context.getString(R.string.fix_playback_components_12),
                 selected = preferences.download,
                 onSelect = { onUpdatePreferences(preferences.copy(download = it)) },
             )

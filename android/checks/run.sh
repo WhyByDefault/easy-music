@@ -100,6 +100,7 @@ cp android/contract/Wire.kt \
     android/app/src/main/kotlin/app/easymusic/android/catalog/CatalogModels.kt \
     android/app/src/main/kotlin/app/easymusic/android/catalog/CatalogApiClient.kt \
     android/app/src/main/kotlin/app/easymusic/android/catalog/CatalogBrowser.kt \
+    android/app/src/main/kotlin/app/easymusic/android/catalog/CatalogPlayback.kt \
     android/app/src/main/kotlin/app/easymusic/android/lyrics/PlaybackLyrics.kt \
     android/app/src/main/kotlin/app/easymusic/android/reconnect/BackendIdentityVerifier.kt \
     android/app/src/main/kotlin/app/easymusic/android/playhistory/PlayEventApiClient.kt \
@@ -119,6 +120,8 @@ cp android/contract/Wire.kt \
     android/checks/AccountManagementCheck.kt \
     android/checks/CatalogBrowseCheck.kt \
     android/checks/LyricsCheck.kt \
+    android/app/src/main/kotlin/app/easymusic/android/ui/HomeSelection.kt \
+    android/checks/HomeSelectionCheck.kt \
     android/checks/PlaybackQualityCheck.kt \
     android/checks/PlayEventOutboxCheck.kt \
     android/checks/PlaybackEventSamplerCheck.kt \
@@ -137,6 +140,7 @@ java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" AccountManagementCheckKt
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" CatalogBrowseCheckKt
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" LyricsCheckKt
+java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" HomeSelectionCheckKt
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" PlaybackQualityCheckKt
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" PlaybackEventSamplerCheckKt
 java -cp "$out/client.jar:$ANDROID_HOME/platforms/android-35/android.jar${KOTLIN_LIB:+:$KOTLIN_LIB/*}" DownloadCheckKt

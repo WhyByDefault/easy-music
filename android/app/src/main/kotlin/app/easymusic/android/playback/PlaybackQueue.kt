@@ -75,15 +75,27 @@ internal fun QueueSnapshot.moveItem(itemId: String, toIndex: Int): QueueSnapshot
     return copy(items = reordered, currentIndex = reordered.indexOfFirst { it.itemId == currentItem?.itemId })
 }
 
-internal fun QueueSnapshot.adjacentItemId(step: Int, autoAdvance: Boolean = false): String? {
-    val current = currentItem?.itemId ?: return null
-    if (autoAdvance && repeatMode == QueueRepeatMode.ONE) return current
-    val index = if (shuffle) shuffleOrder.indexOf(current) else currentIndex
-    val adjacentIndex = index + step
-    val target = when {
-        adjacentIndex in items.indices -> adjacentIndex
-        repeatMode == QueueRepeatMode.ALL && (autoAdvance || items.size > 1) -> if (step > 0) 0 else items.lastIndex
-        else -> return null
+internal fun QueueSnapshot.adjacentItemId(
+    step: Int,
+    autoAdvance: Boolean = false,
+    canPlay: (QueueItem) -> Boolean = { true },
+): String? {
+    val current = currentItem ?: return null
+    if (autoAdvance && repeatMode == QueueRepeatMode.ONE) {
+        return current.itemId.takeIf { canPlay(current) }
     }
-    return if (shuffle) shuffleOrder.getOrNull(target) else items.getOrNull(target)?.itemId
+    val byId = if (shuffle) items.associateBy { it.itemId } else emptyMap()
+    var index = if (shuffle) shuffleOrder.indexOf(current.itemId) else currentIndex
+    repeat(items.size) {
+        index += step
+        if (index !in items.indices) {
+            if (repeatMode != QueueRepeatMode.ALL) return null
+            index = if (step > 0) 0 else items.lastIndex
+        }
+        val target = if (shuffle) shuffleOrder.getOrNull(index)?.let(byId::get) else items[index]
+        if (target != null && (autoAdvance || target.itemId != current.itemId) && canPlay(target)) {
+            return target.itemId
+        }
+    }
+    return null
 }

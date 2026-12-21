@@ -1,12 +1,62 @@
 import app.easymusic.android.partition.QueueItem
 import app.easymusic.android.partition.QueueSnapshot
+import app.easymusic.android.partition.QueueRepeatMode
+import app.easymusic.android.playback.adjacentItemId
+import app.easymusic.android.playback.NetworkAvailabilityTracker
 import app.easymusic.android.playback.PlaybackEventSampler
 import app.easymusic.android.playback.selectItem
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
+private fun checkPlayableQueueTraversal() {
+    val queue = QueueSnapshot(
+        items = listOf(
+            QueueItem("a", "downloaded", "A", "Artist"),
+            QueueItem("b", "remote", "B", "Artist"),
+            QueueItem("c", "downloaded", "A", "Artist"),
+            QueueItem("d", "remote", "D", "Artist"),
+        ),
+        currentIndex = 0,
+    )
+    val downloaded: (QueueItem) -> Boolean = { it.trackId == "downloaded" }
+    check(queue.adjacentItemId(1, canPlay = downloaded) == "c")
+    val tail = queue.selectItem("c")
+    check(tail.adjacentItemId(1, canPlay = downloaded) == null)
+    check(tail.adjacentItemId(-1, canPlay = downloaded) == "a")
+    check(tail.copy(repeatMode = QueueRepeatMode.ALL).adjacentItemId(1, canPlay = downloaded) == "a")
+    check(tail.copy(repeatMode = QueueRepeatMode.ONE).adjacentItemId(1, autoAdvance = true, canPlay = downloaded) == "c")
+    check(tail.copy(repeatMode = QueueRepeatMode.ALL).adjacentItemId(1) { it.itemId == "c" } == null)
+    check(queue.copy(shuffle = true, shuffleOrder = listOf("a", "d", "c", "b"))
+        .adjacentItemId(1, canPlay = downloaded) == "c")
+}
+
+private fun checkNetworkAvailabilityTracker() {
+    val online = NetworkAvailabilityTracker("wifi")
+    repeat(10) {
+        val update = checkNotNull(online.onCapabilitiesChanged("wifi"))
+        check(!update.networkChanged && update.availabilityChanged == null)
+    }
+    check(online.onCapabilitiesChanged("stale") == null)
+    check(online.onLost("stale") == null)
+    val lost = checkNotNull(online.onLost("wifi"))
+    check(lost.networkChanged && lost.availabilityChanged == false)
+    val recovered = online.onAvailable("cell")
+    check(recovered.networkChanged && recovered.availabilityChanged == true)
+    val steady = checkNotNull(online.onCapabilitiesChanged("cell"))
+    check(!steady.networkChanged && steady.availabilityChanged == null)
+    val switched = online.onAvailable("wifi-2")
+    check(switched.networkChanged && switched.availabilityChanged == null)
+
+    val offline = NetworkAvailabilityTracker<String>(null)
+    val firstOnline = offline.onAvailable("wifi")
+    check(firstOnline.networkChanged && firstOnline.availabilityChanged == true)
+    println("网络可用性状态迁移检查通过（能力抖动不重复触发重连核对）")
+}
+
 fun main() {
+    checkNetworkAvailabilityTracker()
+    checkPlayableQueueTraversal()
     val item = QueueItem("queue-item", "track-a", "测试曲目", "测试歌手")
     val initial = QueueSnapshot(listOf(item), currentIndex = 0)
     var tickMs = 0L

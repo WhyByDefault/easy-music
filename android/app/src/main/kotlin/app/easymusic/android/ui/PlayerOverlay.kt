@@ -80,6 +80,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -130,6 +131,7 @@ import app.easymusic.android.lyrics.splitCreditMoments
 import app.easymusic.android.partition.QueueRepeatMode
 import app.easymusic.android.playback.AudioEffectPreset
 import app.easymusic.android.playback.AudioEffectState
+import app.easymusic.android.playback.NetworkRoute
 import app.easymusic.android.playback.PlaybackState
 import app.easymusic.android.playback.PlaybackStatus
 import app.easymusic.android.playback.formatAudioMimeLabel
@@ -623,11 +625,13 @@ private fun PlayerDetailsPage(
 ) {
     val track = playback.track ?: return
     val artists = detailTrack?.metadata?.artists?.value?.joinToString(" / ")?.ifBlank { track.artist } ?: track.artist
-    val album = detailTrack?.metadata?.album?.value?.takeIf { it.isNotBlank() } ?: track.album ?: "未知专辑"
+    val album = detailTrack?.metadata?.album?.value?.takeIf { it.isNotBlank() } ?: track.album ?: stringResource(R.string.player_unknown_album)
     val genre = detailTrack?.metadata?.genre?.value?.takeIf { it.isNotBlank() }
-    val actualQuality = playback.actualQualityDisplay()
-        ?: if (playback.status == PlaybackStatus.LOADING) "检测中…" else "待播放"
-    val requestedQuality = playback.requestedQuality?.label ?: "-"
+    val actualQuality = playback.playerActualQualityLabel() ?: stringResource(
+        if (playback.status == PlaybackStatus.LOADING) R.string.player_quality_checking else R.string.player_quality_pending,
+    )
+    val requestedQuality = playback.requestedQuality?.playerLabel() ?: "—"
+    val route = if (playback.networkRoute == NetworkRoute.WIFI) "Wi-Fi" else stringResource(R.string.player_quality_cellular)
     val durationText = if (playback.durationMs > 0L) formatDurationMs(playback.durationMs) else "--:--"
 
     Column(
@@ -684,7 +688,7 @@ private fun PlayerDetailsPage(
             }
             DetailMetaRow(stringResource(R.string.a11y_duration), durationText)
             DetailMetaRow(stringResource(R.string.a11y_actual_quality), actualQuality)
-            DetailMetaRow(stringResource(R.string.a11y_requested_quality), "$requestedQuality（${playback.networkRoute.label}）")
+            DetailMetaRow(stringResource(R.string.a11y_requested_quality), stringResource(R.string.player_quality_with_route, requestedQuality, route))
             if (!playback.contentType.isNullOrBlank()) {
                 val formatLabel = buildString {
                     append(formatAudioMimeLabel(playback.contentType))
@@ -767,6 +771,7 @@ private fun PlayerDetailsPage(
 
 @Composable
 private fun DetailMetaRow(label: String, value: String) {
+    val labelWeight = if (LocalDensity.current.fontScale >= 1.3f) 0.4f else 0.29f
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -777,14 +782,14 @@ private fun DetailMetaRow(label: String, value: String) {
             text = label,
             fontSize = 14.sp,
             color = Color.White.copy(alpha = 0.65f),
-            modifier = Modifier.width(64.dp),
+            modifier = Modifier.weight(labelWeight),
         )
         Text(
             text = value,
             fontSize = 14.sp,
             style = TextStyle(fontFeatureSettings = "tnum"),
             color = Color.White,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f - labelWeight),
         )
     }
 }
@@ -905,6 +910,7 @@ private fun PlayerCoverPage(
             ) {
                 AnimatedContent(
                     targetState = track.trackId to coverBitmap,
+                    contentKey = { it.first },
                     transitionSpec = {
                         if (reduceMotion) {
                             fadeIn(snap()) togetherWith fadeOut(snap())
@@ -960,13 +966,7 @@ private fun PlayerCoverPage(
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White,
                         )
-                        val qualityBadge = playback.actualQualityDisplay() ?: playback.selectedQuality?.shortLabel
-                        val badgeText = when {
-                            playback.isLocal && !qualityBadge.isNullOrBlank() -> "$qualityBadge · 离线"
-                            playback.isLocal -> "离线"
-                            !qualityBadge.isNullOrBlank() -> qualityBadge
-                            else -> null
-                        }
+                        val badgeText = playback.playerActualQualityLabel()
                         Row(
                             modifier = Modifier.padding(top = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1046,7 +1046,7 @@ private fun PlayerCoverPage(
                     offsetMs = offsetMs,
                     showWordTiming = showWordTiming,
                     showBilingual = showBilingual,
-                    isPlaying = !isError && willPlay,
+                    isPlaying = playback.status == PlaybackStatus.PLAYING,
                     playbackFailed = isError,
                     reduceMotion = reduceMotion,
                     onClick = onJumpToLyrics,
@@ -1089,7 +1089,7 @@ private fun PlayerCoverPage(
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.thin_wave),
-                                        contentDescription = "音效，当前${audioEffectState.preset.label}",
+                                        contentDescription = stringResource(R.string.player_effect_current, audioEffectState.preset.playerLabel()),
                                         modifier = Modifier.size(21.dp),
                                         tint = if (effectActive) LyricAccentDark else LocalContentColor.current,
                                     )
@@ -1111,7 +1111,9 @@ private fun PlayerCoverPage(
                                 Box(modifier = Modifier.size(30.dp), contentAlignment = Alignment.Center) {
                                     Icon(
                                         painter = painterResource(R.drawable.thin_download),
-                                        contentDescription = if (isDownloaded) "已下载" else "下载歌曲",
+                                        contentDescription = stringResource(
+                                            if (isDownloaded) R.string.home_status_downloaded else R.string.player_download_action,
+                                        ),
                                         modifier = Modifier.size(24.dp),
                                     )
                                     if (isDownloaded) {
@@ -1269,8 +1271,8 @@ private fun PlayerCoverPage(
                                 )
                                 val badge = when (mode) {
                                     ListeningModeOption.SINGLE_LOOP -> "1"
-                                    ListeningModeOption.RANDOM_ROAM -> "随"
-                                    ListeningModeOption.LIST_REPEAT -> "全"
+                                    ListeningModeOption.RANDOM_ROAM -> stringResource(R.string.player_shuffle_glyph)
+                                    ListeningModeOption.LIST_REPEAT -> stringResource(R.string.player_repeat_glyph)
                                     ListeningModeOption.DEFAULT_ORDER -> null
                                 }
                                 if (badge != null) {
@@ -1567,7 +1569,7 @@ private fun PlayerLyricsPage(
     }
     val effectivePlaying = !isError && willPlay
     val trackKey = "${playback.partitionKey?.shortTag.orEmpty()}:${track.trackId}:${playback.playbackSeq}"
-    var following by remember(trackKey) { mutableStateOf(true) }
+    var following by rememberSaveable(trackKey) { mutableStateOf(true) }
 
     Box(
         modifier = Modifier
@@ -1730,7 +1732,7 @@ private fun PlayerLyricsPage(
                                 showWordTiming = showWordTiming,
                                 showBilingual = showBilingual,
                                 isLightStyle = lightLyrics,
-                                isPlaying = effectivePlaying,
+                                isPlaying = playback.status == PlaybackStatus.PLAYING,
                                 playbackFailed = isError,
                                 following = following,
                                 onFollowingChange = { following = it },
@@ -1756,7 +1758,7 @@ private fun PlayerLyricsPage(
                                     modifier = Modifier
                                         .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
                                         .clip(CircleShape)
-                                        .heightIn(min = 40.dp)
+                                        .heightIn(min = 48.dp)
                                         .clickable(role = Role.Button) { following = true },
                                 ) {
                                     Row(
@@ -1821,7 +1823,7 @@ private fun PlayerLyricsPage(
                                 .clearAndSetSemantics {},
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("词", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = lyricInk)
+                            Text(stringResource(R.string.player_lyric_tools_glyph), fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = lyricInk)
                         }
                     }
 
@@ -1895,13 +1897,13 @@ private fun TimedLyricsScrollArea(
     val isDragged by listState.interactionSource.collectIsDraggedAsState()
     val lyricTime = lyricPosition(positionMs, offsetMs)
 
-    // 手动拖动后立即暂停自动跟随并保持驻留，直到点击歌词行、「回到当前句」或 TalkBack 自定义动作
+    // 手动拖动后立即暂停自动跟随并保持驻留，直到点击歌词行、「回到当前句」或读屏自定义动作。
     LaunchedEffect(isDragged) {
         if (isDragged) {
             onFollowingChange(false)
         }
     }
-    LaunchedEffect(activeIndex, inIntro, following, isDragged) {
+    LaunchedEffect(activeIndex, inIntro, following, isDragged, reduceMotion) {
         if (following && !isDragged && split.body.isNotEmpty()) {
             val target = when {
                 inIntro -> 0
@@ -1916,7 +1918,7 @@ private fun TimedLyricsScrollArea(
         }
     }
 
-    val resumeActionLabel = stringResource(R.string.a11y_resume_follow)
+    val followActionLabel = stringResource(if (following) R.string.a11y_pause_follow else R.string.a11y_resume_follow)
     val currentLabel = stringResource(R.string.a11y_current_lyric)
     LazyColumn(
         state = listState,
@@ -1924,8 +1926,8 @@ private fun TimedLyricsScrollArea(
             .fillMaxSize()
             .semantics {
                 customActions = listOf(
-                    CustomAccessibilityAction(resumeActionLabel) {
-                        onFollowingChange(true)
+                    CustomAccessibilityAction(followActionLabel) {
+                        onFollowingChange(!following)
                         true
                     },
                 )
@@ -1948,22 +1950,7 @@ private fun TimedLyricsScrollArea(
         // 制作信息分层置顶：不进入卡拉 OK 主高亮
         if (split.credits.isNotEmpty()) {
             item(key = "credits") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 14.dp),
-                    horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
-                ) {
-                    Text(
-                        text = split.credits.joinToString("  ·  "),
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        color = lyricInk.copy(alpha = if (isLightStyle) 0.62f else 0.52f),
-                        textAlign = if (centered) TextAlign.Center else TextAlign.Start,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    HorizontalDivider(color = lyricInk.copy(alpha = 0.12f))
-                }
+                LyricCredits(split.credits, lyricInk, accent, isLightStyle, centered)
             }
         }
 
@@ -1992,11 +1979,11 @@ private fun TimedLyricsScrollArea(
                 ?: (moment.atMs + 4000L)
             // 使用真实字号阶梯替代 scale(1.18)，保持折行清晰不糊边
             val displaySize = if (current) fontSizeSp + 4 else fontSizeSp
-            // 精确 WCAG AA 对比度：浅底 0.62f (>=4.66:1) / 深底 0.48f (>=4.93:1)
+            // 暗幕仍可能混入亮色封面，未唱歌词使用更高不透明度保留对比。
             val inactiveAlpha = when {
                 !following -> if (isLightStyle) 0.78f else 0.74f
                 isLightStyle -> 0.62f
-                else -> 0.48f
+                else -> 0.66f
             }
             val lines = if (showBilingual) moment.lines else moment.lines.take(1)
 
@@ -2039,12 +2026,12 @@ private fun TimedLyricsScrollArea(
                         }
                     } else {
                         val biSize = (fontSizeSp - 3).coerceIn(12, 16)
-                        // 精确 WCAG AA：浅底 0.62f (>=4.66:1) / 深底 0.46f (>=4.61:1)，通过字号与字重区分层级
+                        // 译文通过字号与字重区分层级。
                         val biAlpha = when {
                             current -> if (isLightStyle) 0.80f else 0.76f
                             !following -> if (isLightStyle) 0.68f else 0.62f
                             isLightStyle -> 0.62f
-                            else -> 0.46f
+                            else -> 0.64f
                         }
                         if (current && showWordTiming && lyricLine.words.isNotEmpty()) {
                             val progress = computeLineKaraokeProgress(lyricLine, moment.atMs, nextAtMs, lyricTime)
@@ -2073,6 +2060,37 @@ private fun TimedLyricsScrollArea(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LyricCredits(credits: List<String>, ink: Color, accent: Color, light: Boolean, centered: Boolean) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var clipped by remember(credits) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+        horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
+    ) {
+        Text(
+            text = remember(credits) { credits.joinToString("  ·  ") },
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            color = ink.copy(alpha = if (light) 0.62f else 0.66f),
+            textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+            maxLines = if (expanded) Int.MAX_VALUE else 3,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { if (!expanded) clipped = it.hasVisualOverflow },
+        )
+        if (clipped || expanded) {
+            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(
+                    stringResource(if (expanded) R.string.player_credits_collapse else R.string.player_credits_expand),
+                    color = accent,
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        HorizontalDivider(color = ink.copy(alpha = 0.12f))
     }
 }
 
@@ -2118,7 +2136,7 @@ private fun InterludeDots(
 }
 
 @Composable
-private fun VinylMissingCoverPlaceholder(
+internal fun VinylMissingCoverPlaceholder(
     isPlaying: Boolean,
     reduceMotion: Boolean,
 ) {

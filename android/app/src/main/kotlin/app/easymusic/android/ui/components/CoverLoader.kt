@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import java.io.File
 import java.util.Collections
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
@@ -63,14 +64,16 @@ class PartitionCoverLoader(
             return existing.await()
         }
         return try {
+            var invalidRemotePayload = false
             val decoded = withContext(Dispatchers.IO) {
                 if (localFile != null) {
                     decodeBoundedFileBitmap(localFile, maxSidePx)
                 } else if (!coverId.isNullOrBlank() && canFetchOnline && isStillCurrent()) {
                     fetchSemaphore.withPermit {
                         if (!isStillCurrent()) return@withPermit null
-                        remoteCoverFetch(coverId)?.let { bytes ->
-                            decodeBoundedCoverBitmap(bytes, maxSidePx)
+                        val bytes = remoteCoverFetch(coverId) ?: return@withPermit null
+                        decodeBoundedCoverBitmap(bytes, maxSidePx).also { bitmap ->
+                            if (bitmap == null) invalidRemotePayload = true
                         }
                     }
                 } else {
@@ -81,13 +84,17 @@ class PartitionCoverLoader(
                 if (decoded != null) {
                     cache.put(key, decoded)
                     missingKeys.remove(key)
-                } else if (localFile == null && canFetchOnline) {
+                } else if (invalidRemotePayload && localFile == null && canFetchOnline) {
+                    // 仅对已返回但无法解码的坏图片写入 missingKeys；临时网络/服务失败允许后续重试。
                     missingKeys.add(key)
                 }
             }
             val result = if (isStillCurrent()) decoded else null
             own.complete(result)
             result
+        } catch (c: CancellationException) {
+            own.complete(null)
+            throw c
         } catch (t: Throwable) {
             own.completeExceptionally(t)
             null

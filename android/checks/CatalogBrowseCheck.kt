@@ -5,6 +5,8 @@ import app.easymusic.android.catalog.CatalogPageOutcome
 import app.easymusic.android.catalog.CatalogQueryValidator
 import app.easymusic.android.catalog.SearchQueryValidation
 import app.easymusic.android.catalog.TrackFilter
+import app.easymusic.android.catalog.collectPlayableTracks
+import app.easymusic.android.catalog.collectRootFolders
 import app.easymusic.android.partition.PartitionStorage
 import app.easymusic.android.security.ByteCipher
 import app.easymusic.android.security.CredentialStore
@@ -156,10 +158,11 @@ private class FakeCatalogApiClient : CatalogApiClient {
             return ApiCallResult.Failure(ApiError.HttpFailure(503, "folder_tracks_unavailable", "暂时无法加载文件夹曲目"))
         }
         val dataset = if (revision == 1) tracksRev1 else tracksRev2
-        val filtered = if (filter.artistId == "artist_lin") {
-            dataset.filter { it.metadata.artists?.value?.contains("林俊杰") == true }
-        } else {
-            dataset
+        val filtered = when {
+            filter.artistId == "artist_lin" -> dataset.filter { it.metadata.artists?.value?.contains("林俊杰") == true }
+            filter.albumId == "album_same_a" -> tracksRev1.take(2)
+            filter.albumId == "album_same_b" -> tracksRev1.takeLast(1)
+            else -> dataset
         }
         val offset = parseCursor(cursor) ?: return cursorError(cursor)
         val pageItems = filtered.drop(offset).take(limit)
@@ -217,6 +220,10 @@ private class FakeCatalogApiClient : CatalogApiClient {
             CatalogGroupKind.ARTIST -> listOf(
                 MemberCatalogGroup("artist_jay", "周杰伦", 4L, null, null, null, null),
                 MemberCatalogGroup("artist_lin", "林俊杰", 1L, null, null, null, null),
+            )
+            CatalogGroupKind.ALBUM -> listOf(
+                MemberCatalogGroup("album_same_a", "同名专辑", 2L, listOf("周杰伦"), null, null, null),
+                MemberCatalogGroup("album_same_b", "同名专辑", 1L, listOf("林俊杰"), null, null, null),
             )
             CatalogGroupKind.FOLDER -> if (parentId == null) {
                 listOf(MemberCatalogGroup("folder_root", "source-1", 5L, null, "source-1", "", null))
@@ -356,11 +363,64 @@ fun main() {
             "服务端重启导致游标失效必须自动从第 1 页重读: $restartStaleRes"
         }
 
+        // 播放全部仅在跨页读取完成后交付，保留曲序，去重且略过不可播项。
+        val albumTracks = (1..25).map { i ->
+            testTrack("album-item-$i", "同名歌曲").let {
+                it.copy(metadata = it.metadata.copy(disc = CatalogNumber(if (i <= 12) 1 else 2, "embedded"),
+                    track = CatalogNumber(((i - 1) % 12 + 1).toLong(), "embedded")))
+            }
+        }
+        val first = albumTracks.take(12)
+        val all = collectPlayableTracks(first, "second") { cursor ->
+            when (cursor) {
+                "second" -> CatalogPageOutcome.Loaded(albumTracks.subList(11, 24), "third")
+                "third" -> CatalogPageOutcome.Loaded(listOf(albumTracks.last()), null)
+                else -> error("收到非预期游标")
+            }
+        }
+        check(all is CatalogPageOutcome.Loaded && all.items.map { it.id } == albumTracks.map { it.id })
+        val unavailable = albumTracks[12].copy(status = "unavailable")
+        val recovered = collectPlayableTracks(first, "old") { cursor ->
+            when (cursor) {
+                "old" -> CatalogPageOutcome.Loaded(listOf(unavailable, albumTracks.last()), "new", staleReloaded = true)
+                "new" -> CatalogPageOutcome.Loaded(listOf(albumTracks[23]), null)
+                else -> error("收到非预期游标")
+            }
+        }
+        check(recovered is CatalogPageOutcome.Loaded && recovered.items == listOf(albumTracks.last(), albumTracks[23]))
+        check(collectPlayableTracks(first, "loop") { CatalogPageOutcome.Loaded(emptyList(), "loop") } is CatalogPageOutcome.Failure)
+        check(collectPlayableTracks(first, "fail") { CatalogPageOutcome.Failure("分页失败") } is CatalogPageOutcome.Failure)
+        check(collectPlayableTracks(first, "stale") { CatalogPageOutcome.StaleDiscarded } == CatalogPageOutcome.StaleDiscarded)
+        val cancelled = runCatching { collectPlayableTracks(first, "next") { throw java.util.concurrent.CancellationException() } }
+        check(cancelled.exceptionOrNull() is java.util.concurrent.CancellationException)
+        println("曲库完整分页播放、双碟顺序、去重、不可用、失效游标和取消检查通过")
+
         // 5. 分组浏览与文件夹层级浏览
         val artistsPage = browser.loadGroupsPage(switchedA.epoch, switchedA.activeServer!!, CatalogGroupKind.ARTIST, parentId = null, limit = 1, cursor = null)
         check(artistsPage is CatalogPageOutcome.Loaded && artistsPage.items.size == 1 && artistsPage.nextCursor != null)
+        val sameName = browser.loadGroupsPage(switchedA.epoch, switchedA.activeServer!!, CatalogGroupKind.ALBUM)
+        check(sameName is CatalogPageOutcome.Loaded && sameName.items.map { it.name }.distinct().size == 1 && sameName.items.map { it.id }.distinct().size == 2)
+        val firstAlbum = browser.loadTracksPage(switchedA.epoch, switchedA.activeServer!!, TrackFilter(albumId = sameName.items[0].id))
+        val secondAlbum = browser.loadTracksPage(switchedA.epoch, switchedA.activeServer!!, TrackFilter(albumId = sameName.items[1].id))
+        check(firstAlbum is CatalogPageOutcome.Loaded && secondAlbum is CatalogPageOutcome.Loaded &&
+            firstAlbum.items.size == 2 && secondAlbum.items.size == 1 &&
+            firstAlbum.items.none { first -> secondAlbum.items.any { it.id == first.id } })
+        println("同名专辑按不同服务端 ID 查询，不合并曲序")
         val foldersRoot = browser.loadGroupsPage(switchedA.epoch, switchedA.activeServer!!, CatalogGroupKind.FOLDER, parentId = null, limit = 10, cursor = null)
         check(foldersRoot is CatalogPageOutcome.Loaded && foldersRoot.items.single().id == "folder_root")
+        val root = MemberCatalogGroup("root", "根", 7L, null, "alias", "", null)
+        val root2 = MemberCatalogGroup("root2", "另一根", 1L, null, "alias2", "", null)
+        val child = MemberCatalogGroup("child", "子目录", 3L, null, "alias", "child", "root")
+        val rootsOnly = collectRootFolders { cursor ->
+            when (cursor) {
+                null -> CatalogPageOutcome.Loaded(listOf(child), "next")
+                "next" -> CatalogPageOutcome.Loaded(listOf(root, root2), null)
+                else -> error("收到非预期游标")
+            }
+        }
+        check(rootsOnly is CatalogPageOutcome.Loaded && rootsOnly.items == listOf(root, root2) && rootsOnly.total == 2L)
+        check(collectRootFolders { CatalogPageOutcome.Loaded(listOf(child), "loop") } is CatalogPageOutcome.Failure)
+        println("未筛选目录分页只保留真实根目录，子目录及目录树曲目独立浏览")
         val foldersChild = browser.loadGroupsPage(switchedA.epoch, switchedA.activeServer!!, CatalogGroupKind.FOLDER, parentId = "folder_root", limit = 10, cursor = null)
         check(foldersChild is CatalogPageOutcome.Loaded && foldersChild.items.single().relativePath == "Mandopop")
 

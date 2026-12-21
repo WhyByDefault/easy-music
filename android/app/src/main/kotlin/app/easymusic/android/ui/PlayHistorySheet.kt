@@ -1,6 +1,8 @@
 package app.easymusic.android.ui
 
+import app.easymusic.android.R
 import PlayEventRecord
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -60,6 +62,7 @@ internal fun PlayHistorySheet(
     downloadedTrackIds: Set<String> = emptySet(),
     onGoToLibrary: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var rows by remember { mutableStateOf(emptyList<HistoryRow>()) }
     var cursor by remember { mutableStateOf<String?>(null) }
@@ -138,7 +141,7 @@ internal fun PlayHistorySheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "播放历史",
+                        text = context.getString(R.string.fix_play_history_sheet_0),
                         modifier = Modifier.weight(1f),
                         fontSize = 22.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -147,7 +150,7 @@ internal fun PlayHistorySheet(
                     TextButton(
                         onClick = onDismiss,
                         modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("收起") }
+                    ) { Text(context.getString(R.string.fix_play_history_sheet_1)) }
                 }
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -162,13 +165,13 @@ internal fun PlayHistorySheet(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "待同步 $pending 条 · 已拒绝 $failed 条",
+                                text = context.getString(R.string.fix_play_history_sheet_2, (pending).toString(), (failed).toString()),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = if (online) "联网时自动补报本地播放记录" else "当前离线，连网后可回读服务端历史",
+                                text = if (online) context.getString(R.string.fix_play_history_sheet_3) else context.getString(R.string.fix_play_history_sheet_4),
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -178,7 +181,7 @@ internal fun PlayHistorySheet(
                             onClick = onRequestSync,
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
-                            Text(if (syncing) "正在同步…" else "同步", fontSize = 13.sp)
+                            Text(if (syncing) context.getString(R.string.fix_play_history_sheet_5) else context.getString(R.string.fix_play_history_sheet_6), fontSize = 13.sp)
                         }
                     }
                 }
@@ -197,14 +200,14 @@ internal fun PlayHistorySheet(
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                text = "暂无有效播放历史",
+                                text = context.getString(R.string.fix_play_history_sheet_7),
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "播放曲目后将在此记录最近收听轨迹。",
+                                text = context.getString(R.string.fix_play_history_sheet_8),
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -216,7 +219,7 @@ internal fun PlayHistorySheet(
                                         onGoToLibrary()
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text("去曲库听歌") }
+                                ) { Text(context.getString(R.string.fix_play_history_sheet_9)) }
                             }
                         }
                     }
@@ -226,16 +229,16 @@ internal fun PlayHistorySheet(
             items(rows, key = { it.record.eventId }) { row ->
                 val isDownloaded = row.record.trackId in downloadedTrackIds
                 val availability = when {
-                    !online && isDownloaded -> "可离线播放"
-                    !online -> "离线不可播"
-                    isDownloaded -> "已离线"
+                    !online && isDownloaded -> context.getString(R.string.fix_play_history_sheet_10)
+                    !online -> context.getString(R.string.fix_play_history_sheet_11)
+                    isDownloaded -> context.getString(R.string.fix_play_history_sheet_12)
                     else -> ""
                 }
                 val subtitle = listOf(row.record.playedAt, availability)
                     .filter(String::isNotBlank)
                     .joinToString(" · ")
                 EasyMusicTrackRow(
-                    title = row.title.ifBlank { "曲目暂不可用" },
+                    title = row.title.ifBlank { context.getString(R.string.fix_play_history_sheet_13) },
                     subtitle = subtitle,
                     onClick = {},
                     isUnavailable = row.title.isBlank() || (!online && !isDownloaded),
@@ -262,14 +265,14 @@ internal fun PlayHistorySheet(
                                 enabled = !loading,
                                 onClick = { load(next) },
                                 modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("加载更多") }
+                            ) { Text(context.getString(R.string.fix_play_history_sheet_14)) }
                         }
                         if (error != null) {
                             TextButton(
                                 enabled = !loading,
                                 onClick = { load(null) },
                                 modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("重试读取") }
+                            ) { Text(context.getString(R.string.fix_play_history_sheet_15)) }
                         }
                     }
                 }

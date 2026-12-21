@@ -5,6 +5,7 @@ import app.easymusic.android.partition.PartitionKey
 import app.easymusic.android.partition.PendingPlayEvent
 import app.easymusic.android.partition.QueueRepeatMode
 import app.easymusic.android.partition.QueueSnapshot
+import app.easymusic.android.partition.QueueItem
 import app.easymusic.android.security.SanitizedLogger
 import app.easymusic.android.session.ActiveSessionSnapshot
 import app.easymusic.android.session.ApiError
@@ -180,6 +181,8 @@ class PlaybackController(
     private var attemptsRemaining = 1
     private var lastCheckpointNanos = System.nanoTime()
     private var lastMove: QueueMove? = null
+    private var rowPlaybackSource: String? = null
+    private var rowPlaybackItems: Set<String> = emptySet()
     private var sleepTask: ScheduledFuture<*>? = null
     private val eventSampler = PlaybackEventSampler(eventClockNanos)
     private var effectivePlayRetryTask: ScheduledFuture<*>? = null
@@ -267,14 +270,26 @@ class PlaybackController(
         overrideQuality: AudioQuality? = null,
         localOnly: Boolean = false,
         asynchronous: Boolean = false,
+        rowSource: String? = null,
+        forceStart: Boolean = false,
     ) {
         val tracks = queueTracks.ifEmpty { listOf(track) }
         val currentIndex = startIndex.coerceIn(0, tracks.lastIndex)
         val items = tracks.mapIndexed { index, item -> (if (index == currentIndex) track else item).newQueueItem(localOnly) }
         val scope = Scope(epoch, profile)
+        var toggleSequence: Long? = null
         val probe = synchronized(stateLock) {
             if (released || !coordinator.isCurrent(epoch, scope.partition)) return
+            if (!canPlayItem(scope, items[currentIndex])) return
             val previous = queueForLocked(scope) ?: return
+            val current = previous.currentItem
+            if (!forceStart && rowSource != null && rowSource == rowPlaybackSource && current != null &&
+                current.itemId in rowPlaybackItems && current.trackId == track.trackId &&
+                playbackScope?.epoch == epoch && playbackScope?.partition == scope.partition
+            ) {
+                toggleSequence = state.playbackSeq
+                return@synchronized null
+            }
             val queue = previous.copy(
                 items = items, currentIndex = currentIndex, positionMs = 0L, durationMs = 0L, effectivePlay = null,
             )
@@ -282,9 +297,14 @@ class PlaybackController(
             if (!persistQueueLocked(scope, queue)) return
             val sameScope = playbackScope?.epoch == scope.epoch && playbackScope?.partition == scope.partition
             lastMove = null
+            rowPlaybackSource = rowSource
+            rowPlaybackItems = if (rowSource == null) emptySet() else items.mapTo(HashSet()) { it.itemId }
             beginPlaybackLocked(scope, queue, overrideQuality, keepSleepTimer = sameScope)
         }
-        if (asynchronous) launchProbe(probe) else runProbe(probe)
+        toggleSequence?.let { togglePlayPause(it) }
+        if (probe != null) {
+            if (asynchronous) launchProbe(probe) else runProbe(probe)
+        }
     }
 
     fun enqueueNext(epoch: Long, profile: SavedServerProfile, track: PlaybackTrack, localOnly: Boolean = false): Boolean =
@@ -325,20 +345,39 @@ class PlaybackController(
         return scope
     }
 
+    private fun requiresLocalAudio(profile: SavedServerProfile, localOnly: Boolean) =
+        localOnly || !state.networkAvailable || !profile.health.allowsProtectedNetwork
+
+    private fun canPlayItem(scope: Scope, item: QueueItem): Boolean {
+        val profile = coordinator.currentSnapshot().activeServer ?: return false
+        if (profile.partitionKey != scope.partition) return false
+        return !requiresLocalAudio(profile, item.localOnly) ||
+            (profile.health.allowsOfflineDataAccess &&
+                findLocalAudio(scope.epoch, profile, item.trackId)?.file?.isFile == true)
+    }
+
     fun playQueueItem(itemId: String, targetEpoch: Long? = null) =
         playFromQueue(targetEpoch, null) { itemId.takeIf { id -> items.any { it.itemId == id } } }
 
-    fun skipNext(targetEpoch: Long? = null, expectedSeq: Long? = null) =
-        playFromQueue(targetEpoch, expectedSeq) { adjacentItemId(1) }
+    fun skipNext(targetEpoch: Long? = null, expectedSeq: Long? = null, expectedItemId: String? = null) =
+        skipAdjacent(1, targetEpoch, expectedSeq, expectedItemId)
 
-    fun skipPrevious(targetEpoch: Long? = null, expectedSeq: Long? = null) =
-        playFromQueue(targetEpoch, expectedSeq) { adjacentItemId(-1) }
+    fun skipPrevious(targetEpoch: Long? = null, expectedSeq: Long? = null, expectedItemId: String? = null) =
+        skipAdjacent(-1, targetEpoch, expectedSeq, expectedItemId)
 
-    private fun playFromQueue(targetEpoch: Long?, expectedSeq: Long?, select: QueueSnapshot.() -> String?) {
+    private fun skipAdjacent(step: Int, epoch: Long?, seq: Long?, expectedItemId: String?) =
+        playFromQueue(epoch, seq) { canPlay ->
+            adjacentItemId(step, canPlay = canPlay)?.takeIf { expectedItemId == null || it == expectedItemId }
+        }
+
+    private fun playFromQueue(targetEpoch: Long?, expectedSeq: Long?, select: QueueSnapshot.((QueueItem) -> Boolean) -> String?) {
         val probe = synchronized(stateLock) {
             if (!matchesSequenceLocked(expectedSeq)) return
             val scope = activeScopeLocked(targetEpoch) ?: return
-            val itemId = state.queue.select() ?: return
+            val canPlay: (QueueItem) -> Boolean = { canPlayItem(scope, it) }
+            val itemId = state.queue.select(canPlay) ?: return
+            val target = state.queue.items.firstOrNull { it.itemId == itemId } ?: return
+            if (!canPlay(target)) return
             val queue = state.queue.selectItem(itemId)
             if (!persistQueueLocked(scope, queue)) return
             beginPlaybackLocked(scope, queue)
@@ -1084,7 +1123,7 @@ class PlaybackController(
             engineStarted = false
             enginePrepared = false
             val stopAfterCurrent = state.sleepTimer?.let { it.minutes == null } == true
-            val next = if (state.playWhenReady && !stopAfterCurrent) state.queue.adjacentItemId(1, autoAdvance = true) else null
+            val next = if (state.playWhenReady && !stopAfterCurrent) state.queue.adjacentItemId(1, autoAdvance = true) { canPlayItem(scope, it) } else null
             val nextQueue = next?.let(state.queue::selectItem)
             if (nextQueue != null && persistQueueLocked(scope, nextQueue)) {
                 beginPlaybackLocked(scope, nextQueue)

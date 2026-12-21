@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.stringResource
 import app.easymusic.android.R
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -50,6 +51,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
@@ -59,6 +61,7 @@ import app.easymusic.android.ui.components.rememberTrackCover
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -162,7 +165,7 @@ internal fun PlayerModalSheets(
                     PlayerBottomSheet.LYRIC_OFFSET -> stringResource(R.string.a11y_lyric_offset)
                     PlayerBottomSheet.LYRIC_STYLE -> stringResource(R.string.a11y_lyric_style)
                     PlayerBottomSheet.LISTENING_MODE -> stringResource(R.string.a11y_listening_mode)
-                    PlayerBottomSheet.AUDIO_EFFECT -> "音效"
+                    PlayerBottomSheet.AUDIO_EFFECT -> stringResource(R.string.player_effect_title)
                     PlayerBottomSheet.MORE -> track.title
                     PlayerBottomSheet.QUALITY -> stringResource(R.string.a11y_quality)
                     PlayerBottomSheet.SLEEP_TIMER -> stringResource(R.string.a11y_sleep_timer)
@@ -301,11 +304,9 @@ internal fun PlayerModalSheets(
                     }
 
                     PlayerBottomSheet.LYRIC_STYLE -> {
-                        val previewLines = remember(lyricsState, track.title, track.artist) {
-                            extractStylePreviewLines(lyricsState, track.title, track.artist)
-                        }
+                        val previewLines = extractStylePreviewLines(lyricsState, track.title, track.artist)
                         val coverPreview = rememberTrackCover(track.trackId, track.coverId, maxSidePx = 256)
-                        LyricStyleCardsRow(
+                        LyricStyleCards(
                             title = track.title,
                             previewLines = previewLines,
                             coverBitmap = coverPreview,
@@ -347,7 +348,12 @@ internal fun PlayerModalSheets(
 
                     PlayerBottomSheet.AUDIO_EFFECT -> {
                         Text(
-                            text = audioEffectState.statusNote,
+                            text = stringResource(when {
+                                !audioEffectState.supported -> R.string.player_effect_unavailable
+                                audioEffectState.active -> R.string.player_effect_active
+                                audioEffectState.preset != AudioEffectPreset.OFF -> R.string.player_effect_waiting
+                                else -> R.string.player_effect_off_desc
+                            }),
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = 8.dp),
@@ -367,7 +373,7 @@ internal fun PlayerModalSheets(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = preset.label,
+                                        text = preset.playerLabel(),
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = if (selectable) {
@@ -377,7 +383,12 @@ internal fun PlayerModalSheets(
                                         },
                                     )
                                     Text(
-                                        text = preset.description,
+                                        text = stringResource(when (preset) {
+                                            AudioEffectPreset.OFF -> R.string.player_effect_off_desc
+                                            AudioEffectPreset.VOCAL -> R.string.player_effect_vocal_desc
+                                            AudioEffectPreset.BASS -> R.string.player_effect_bass_desc
+                                            AudioEffectPreset.BRIGHT -> R.string.player_effect_bright_desc
+                                        }),
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -395,13 +406,11 @@ internal fun PlayerModalSheets(
                     PlayerBottomSheet.MORE -> {
                         val timer = playback.sleepTimer
                         val timerSummary = when {
-                            timer == null -> "关闭"
-                            timer.minutes == null -> "播完当前"
-                            else -> "${timer.minutes} 分钟"
+                            timer == null -> stringResource(R.string.player_timer_off)
+                            timer.minutes == null -> stringResource(R.string.player_timer_end_short)
+                            else -> stringResource(R.string.player_timer_minutes, timer.minutes)
                         }
-                        val qualitySummary = playback.actualQualityDisplay()
-                            ?: playback.selectedQuality?.shortLabel
-                            ?: "-"
+                        val qualitySummary = playback.playerActualQualityLabel() ?: "—"
 
                         ListItem(
                             headlineContent = { Text(stringResource(R.string.a11y_add_playlist, track.title)) },
@@ -448,7 +457,7 @@ internal fun PlayerModalSheets(
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         ListItem(
                             headlineContent = {
-                                Text("停止播放", color = MaterialTheme.colorScheme.error)
+                                Text(stringResource(R.string.player_stop), color = MaterialTheme.colorScheme.error)
                             },
                             colors = itemColors,
                             modifier = Modifier.clickable {
@@ -462,7 +471,7 @@ internal fun PlayerModalSheets(
                     PlayerBottomSheet.QUALITY -> {
                         if (playback.isLocal) {
                             Text(
-                                text = "当前正在播放本机离线下载文件（${playback.actualQualityDisplay() ?: "离线"}），无需切换在线音质。",
+                                text = stringResource(R.string.player_quality_local_hint),
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(bottom = 16.dp),
@@ -470,9 +479,9 @@ internal fun PlayerModalSheets(
                         } else {
                             Text(
                                 text = if (serverSupportsTranscode) {
-                                    "当前后台支持在线转码，选择后将从当前位置切流。"
+                                    stringResource(R.string.player_quality_transcode_hint)
                                 } else {
-                                    "当前后台未开启在线转码，压缩档位无法直传时将在回退原音前请您确认。"
+                                    stringResource(R.string.player_quality_no_transcode_hint)
                                 },
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -490,7 +499,7 @@ internal fun PlayerModalSheets(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(quality.label, fontSize = 15.sp)
+                                        Text(quality.playerLabel(), fontSize = 15.sp)
                                     }
                                     RadioButton(selected = playback.selectedQuality == quality, onClick = null)
                                 }
@@ -513,7 +522,7 @@ internal fun PlayerModalSheets(
                                     },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("$minutes 分钟后暂停", modifier = Modifier.weight(1f), fontSize = 15.sp)
+                                Text(stringResource(R.string.player_timer_pause_in, minutes), modifier = Modifier.weight(1f), fontSize = 15.sp)
                                 RadioButton(selected = currentTimer?.minutes == minutes, onClick = null)
                             }
                         }
@@ -527,7 +536,7 @@ internal fun PlayerModalSheets(
                                 },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("播完当前曲目后暂停", modifier = Modifier.weight(1f), fontSize = 15.sp)
+                            Text(stringResource(R.string.player_timer_end), modifier = Modifier.weight(1f), fontSize = 15.sp)
                             RadioButton(selected = currentTimer != null && currentTimer.minutes == null, onClick = null)
                         }
                         Row(
@@ -540,7 +549,7 @@ internal fun PlayerModalSheets(
                                 },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("关闭睡眠定时", modifier = Modifier.weight(1f), fontSize = 15.sp)
+                            Text(stringResource(R.string.player_timer_cancel), modifier = Modifier.weight(1f), fontSize = 15.sp)
                             RadioButton(selected = currentTimer == null, onClick = null)
                         }
                         Spacer(Modifier.height(12.dp))
@@ -552,7 +561,7 @@ internal fun PlayerModalSheets(
 }
 
 @Composable
-private fun LyricStyleCardsRow(
+private fun LyricStyleCards(
     title: String,
     previewLines: List<String>,
     coverBitmap: ImageBitmap?,
@@ -561,91 +570,94 @@ private fun LyricStyleCardsRow(
 ) {
     val followBlur = remember(coverBitmap) { coverBitmap?.let { createBlurredBackdropBitmap(it) } }
     val atmosphere = remember(coverBitmap) { analyzeCoverAtmosphere(coverBitmap) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 24.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    val largeText = LocalDensity.current.fontScale >= 1.3f
+    val cardsPerRow = if (largeText) 2 else 4
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp).selectableGroup(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        LyricStyleOption.entries.forEach { option ->
-            val ink = option.ink
-            val shape = RoundedCornerShape(10.dp)
-            val isSelected = selected == option
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .selectable(selected = isSelected, role = Role.RadioButton) { onChoose(option) },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(0.66f)
-                        .clearAndSetSemantics {}
-                        .clip(shape)
-                        .background(if (option == LyricStyleOption.FOLLOW_PLAYER) atmosphere.baseTone else option.background)
-                        .border(
-                            width = if (isSelected) 2.dp else 1.dp,
-                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
-                            shape = shape,
-                        ),
-                ) {
-                    if (option == LyricStyleOption.FOLLOW_PLAYER && followBlur != null) {
-                        Image(
-                            bitmap = followBlur,
-                            contentDescription = null,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop,
-                            alpha = 0.72f,
-                        )
+        LyricStyleOption.entries.chunked(cardsPerRow).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { option ->
+                    val ink = option.ink
+                    val shape = RoundedCornerShape(10.dp)
+                    val isSelected = selected == option
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .selectable(selected = isSelected, role = Role.RadioButton) { onChoose(option) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        0f to Color.Black.copy(alpha = atmosphere.lyricOverlayAlpha),
-                                        1f to atmosphere.baseTone.copy(alpha = 0.84f),
-                                    ),
+                                .fillMaxWidth()
+                                .then(if (largeText) Modifier.height(108.dp) else Modifier.aspectRatio(0.66f))
+                                .clearAndSetSemantics {}
+                                .clip(shape)
+                                .background(if (option == LyricStyleOption.FOLLOW_PLAYER) atmosphere.baseTone else option.background)
+                                .border(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                    shape = shape,
                                 ),
-                        )
-                    }
-                    Column(modifier = Modifier.padding(7.dp)) {
-                        Text(
-                            text = title,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = ink,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        previewLines.take(4).forEachIndexed { lineIndex, text ->
-                            Text(
-                                text = text,
-                                fontSize = 8.sp,
-                                lineHeight = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontWeight = if (lineIndex == 1) FontWeight.Bold else FontWeight.Normal,
-                                color = if (lineIndex == 1) option.accent else ink.copy(alpha = if (option.isLight) 0.62f else 0.56f),
-                            )
+                        ) {
+                            if (option == LyricStyleOption.FOLLOW_PLAYER && followBlur != null) {
+                                Image(
+                                    bitmap = followBlur,
+                                    contentDescription = null,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop,
+                                    alpha = 0.72f,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                0f to Color.Black.copy(alpha = atmosphere.lyricOverlayAlpha),
+                                                1f to atmosphere.baseTone.copy(alpha = 0.84f),
+                                            ),
+                                        ),
+                                )
+                            }
+                            Column(modifier = Modifier.padding(7.dp)) {
+                                Text(
+                                    text = title,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ink,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                previewLines.take(4).forEachIndexed { lineIndex, text ->
+                                    Text(
+                                        text = text,
+                                        fontSize = 8.sp,
+                                        lineHeight = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        fontWeight = if (lineIndex == 1) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (lineIndex == 1) option.accent else ink.copy(alpha = if (option.isLight) 0.62f else 0.56f),
+                                    )
+                                }
+                            }
                         }
+                        Text(
+                            text = stringResource(when (option) {
+                                LyricStyleOption.FOLLOW_PLAYER -> R.string.a11y_style_follow
+                                LyricStyleOption.DARK_LIGHTWEIGHT -> R.string.a11y_style_dark
+                                LyricStyleOption.LIGHT_LIGHTWEIGHT -> R.string.a11y_style_light
+                                LyricStyleOption.PAPER_EDITORIAL -> R.string.a11y_style_paper
+                            }),
+                            modifier = Modifier.padding(top = 6.dp),
+                            fontSize = 11.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                        )
                     }
                 }
-                Text(
-                    text = stringResource(when (option) {
-                        LyricStyleOption.FOLLOW_PLAYER -> R.string.a11y_style_follow
-                        LyricStyleOption.DARK_LIGHTWEIGHT -> R.string.a11y_style_dark
-                        LyricStyleOption.LIGHT_LIGHTWEIGHT -> R.string.a11y_style_light
-                        LyricStyleOption.PAPER_EDITORIAL -> R.string.a11y_style_paper
-                    }),
-                    modifier = Modifier.padding(top = 6.dp),
-                    fontSize = 11.sp,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
     }
@@ -698,6 +710,7 @@ private fun ChoiceRow(
     }
 }
 
+@Composable
 private fun extractStylePreviewLines(
     lyricsState: LyricsLoadState,
     trackTitle: String,
@@ -712,8 +725,36 @@ private fun extractStylePreviewLines(
         is LyricDocument.Plain -> loaded.text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(4).toList()
         else -> emptyList()
     }
-    return if (realLines.isNotEmpty()) realLines else listOf("样式预览", "高亮歌词示例", "跟随播放进度", "清晰易读排版")
+    return realLines.ifEmpty { listOf(stringResource(R.string.player_preview_placeholder)) }
 }
+
+@Composable
+internal fun AudioQuality.playerLabel(short: Boolean = false): String = when {
+    this == AudioQuality.ORIGINAL -> stringResource(R.string.player_quality_original)
+    short -> shortLabel
+    else -> label
+}
+
+@Composable
+internal fun PlaybackState.playerActualQualityLabel(): String? {
+    val quality = actualQuality?.playerLabel(short = true)
+    val state = when {
+        isLocal -> stringResource(R.string.player_quality_offline)
+        isPassthrough -> stringResource(R.string.player_quality_passthrough)
+        else -> null
+    }
+    return listOfNotNull(quality, state).joinToString(" · ").ifEmpty { null }
+}
+
+@Composable
+internal fun AudioEffectPreset.playerLabel(): String = stringResource(
+    when (this) {
+        AudioEffectPreset.OFF -> R.string.player_effect_off
+        AudioEffectPreset.VOCAL -> R.string.player_effect_vocal
+        AudioEffectPreset.BASS -> R.string.player_effect_bass
+        AudioEffectPreset.BRIGHT -> R.string.player_effect_bright
+    },
+)
 
 @Composable
 private fun formatLyricOffsetShort(offsetMs: Long): String = when {

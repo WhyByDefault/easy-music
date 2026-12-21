@@ -164,26 +164,26 @@ internal fun FavoritesSheet(
                 val isDownloaded = track.trackId in downloadedTrackIds
                 val statusLabel = when (track.status) {
                     "active" -> when {
-                        isOffline && isDownloaded -> "可离线播放"
-                        isOffline -> "离线不可播"
-                        isDownloaded -> "已离线"
+                        isOffline && isDownloaded -> context.getString(R.string.fix_favorites_sheet_0)
+                        isOffline -> context.getString(R.string.fix_favorites_sheet_1)
+                        isDownloaded -> context.getString(R.string.fix_favorites_sheet_2)
                         else -> ""
                     }
-                    "delisted" -> "已下架"
-                    "missing" -> "曲目缺失"
-                    else -> "暂不可用"
+                    "delisted" -> context.getString(R.string.fix_favorites_sheet_3)
+                    "missing" -> context.getString(R.string.fix_favorites_sheet_4)
+                    else -> context.getString(R.string.fix_favorites_sheet_5)
                 }
                 val unavailable = track.status != "active" || (isOffline && !isDownloaded)
                 val subtitle = buildList {
                     if (track.artist.isNotBlank()) add(track.artist)
                     if (statusLabel.isNotBlank()) add(statusLabel)
-                    if (removeFailed == track.trackId) add("取消收藏失败，请重试")
+                    if (removeFailed == track.trackId) add(context.getString(R.string.fix_favorites_sheet_6))
                 }.joinToString(" · ")
 
                 val removeLabel = stringResource(R.string.a11y_remove_favorite, track.title)
                 EasyMusicTrackRow(
                     title = track.title,
-                    subtitle = subtitle.ifBlank { "未知艺人" },
+                    subtitle = subtitle.ifBlank { context.getString(R.string.fix_favorites_sheet_7) },
                     onClick = { if (!unavailable) onPlay(track) },
                     isUnavailable = unavailable,
                 ) {
@@ -236,7 +236,7 @@ internal fun FavoritesSheet(
                     ) {
                         if (loadFailed) {
                             Text(
-                                text = "收藏读取失败，请重试",
+                                text = context.getString(R.string.fix_favorites_sheet_8),
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.error,
                             )
@@ -248,7 +248,7 @@ internal fun FavoritesSheet(
                                 loading = true
                                 scope.launch { loadPage(nextCursor) }
                             },
-                        ) { Text(if (loadFailed) "重试" else stringResource(R.string.a11y_load_more)) }
+                        ) { Text(if (loadFailed) context.getString(R.string.fix_favorites_sheet_9) else stringResource(R.string.a11y_load_more)) }
                     }
                 }
             }

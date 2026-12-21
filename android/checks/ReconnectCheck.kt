@@ -313,6 +313,11 @@ fun main() {
             while (events.isSyncing(active.epoch, profile) && System.nanoTime() < deadline) Thread.sleep(10)
             check(events.entries(active.epoch, profile).single().status == PlayEventStatus.CONFIRMED)
             check(submitted.get() == 1)
+            val emptySyncNotifications = java.util.concurrent.atomic.AtomicInteger(0)
+            events.addListener { emptySyncNotifications.incrementAndGet() }
+            check(!events.requestSync(active.epoch, profile))
+            Thread.sleep(50)
+            check(emptySyncNotifications.get() == 0 && submitted.get() == 1)
         }
     }
     println("PASS 自动与手动补报均等待重连身份核对后才发送")
